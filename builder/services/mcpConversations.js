@@ -49,6 +49,7 @@ const VERSIONS = ['active', 'published'];
 const simulationLimits = require('./simulationLimits');
 const conversationAudience = require('../runtime/conversationAudience');
 const { mergeMetadata } = require('../runtime/conversationMeta');
+const internal = require('../../access/internal');
 
 function drizzle() {
   return db.getDrizzle();
@@ -141,9 +142,10 @@ async function startConversation({ slug, by, version, label, startCrew, fields, 
   const tag = Math.random().toString(36).slice(2, 10);
   const ownerUserId = `sim-${String(by).toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${tag}`;
 
-  const res = await fetch(selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations`, base), {
+  const url = selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations`, base);
+  const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(await internal.headersFor(url, by)) },
     body: JSON.stringify({ ownerUserId, source: 'simulation', ...(seedMemory ? { seedMemory } : {}) }),
   });
   const created = await res.json().catch(() => ({}));
@@ -223,9 +225,10 @@ async function sendMessage({ conversationId, text, base, timeoutMs }) {
   const { id, sim, slug } = await loadSimulation(conversationId);
   await countUse('turns');
 
-  const res = await fetch(selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations/${id}/messages`, base), {
+  const url = selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations/${id}/messages`, base);
+  const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(await internal.headersFor(url, sim.by)) },
     body: JSON.stringify({ ownerUserId: sim.ownerUserId, userMessage: message, version: sim.version }),
     ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
@@ -325,11 +328,12 @@ async function readState({ conversationId, base }) {
   if (!user || !user.externalId) throw new Error('the conversation has no owner');
 
   const version = (meta.simulation && meta.simulation.version) || 'active';
-  const res = await fetch(selfUrl(
+  const url = selfUrl(
     `/api/agents/${encodeURIComponent(meta.agentSlug)}/conversations/${id}/memory`
     + `?ownerUserId=${encodeURIComponent(user.externalId)}&version=${version}`,
     base,
-  ));
+  );
+  const res = await fetch(url, { headers: await internal.headersFor(url, meta.simulation && meta.simulation.by) });
   const memory = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(memory.error || `could not read the memory (${res.status})`);
 

@@ -3112,3 +3112,11 @@ chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
   `/api/admin/users/:id`) and Alfred's chat delete are unchanged.
 - **Tests:** `node scripts/test-customer-deletion.js` (in-process Postgres; with
   `TEST_PG_URL` = a local Postgres also the two-connection race).
+
+### 72. Builder sign-in and the stream of an outsider (board #1027, #1028)
+
+Where an environment sets `LYBI_ACCESS`, the Builder, Admin and the Builder MCP
+open only to a signed-in Lybi person (the MCP: through their personal link), a
+customer's page reads `GET /api/agents/:slug/chat` instead of the project
+document, and what a turn streams to anyone without a Builder session is a
+whitelist the SERVER chooses. Everything about it: `BUILDER_ACCESS.md`.

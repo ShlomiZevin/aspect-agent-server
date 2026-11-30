@@ -129,6 +129,9 @@ async function verify(idToken) {
     email: String(payload.email).toLowerCase(),
     name: payload.name || payload.email,
     picture: payload.picture || null,
+    // The Workspace the account belongs to — only when Google itself says the
+    // address is verified. What the Builder's domain rule checks (access/people.js).
+    hd: payload.email_verified === true && payload.hd ? String(payload.hd).toLowerCase() : null,
   };
 }
 

@@ -38,6 +38,7 @@ const { safeError } = require('../../services/safeError');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
+const redact = require('../../access/redact');
 
 const KEEP_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
@@ -319,7 +320,7 @@ function expressCatchAll() {
         area: 'server',
         code: 'route_error',
         ...errorFactsFromUrl(req.originalUrl),
-        detail: { route: `${req.method} ${String(req.originalUrl || '').split('?')[0].slice(0, 200)}` },
+        detail: { route: `${req.method} ${redact(String(req.originalUrl || '').split('?')[0]).slice(0, 200)}` },
       });
     }
     next(err);

@@ -26,6 +26,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { authHeaders } = require('./lib/envKey');
+
 const STAGING = 'https://lybi-server-700084613835.me-west1.run.app';
 const SHLOMI_DOMAIN = 'ws_8bhctox2mqhlzb43'; // Builder domain "Shlomi" on staging
 const args = process.argv.slice(2);
@@ -56,7 +58,7 @@ async function call(method, url, body) {
   if (DRY && method !== 'GET') { console.log(`[dry] ${method} ${url}`); return { status: 200, text: '', json: null }; }
   const r = await fetch(SERVER + url, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...authHeaders(SERVER) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();

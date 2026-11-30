@@ -1,0 +1,182 @@
+/**
+ * Which door every address has while the lock is on. Default-deny: an
+ * address that is not here needs a Builder session, so a new route is closed
+ * until someone opens it here on purpose.
+ *
+ * Doors:
+ *   public    anyone
+ *   own       the route checks by itself (management center, Gate)
+ *   open      open FOR NOW by decision — listed, not forgotten
+ *   customer  anyone, through access/runtimeGuard.js: outsiders reach only
+ *             live conversations, the published version, no overrides
+ *   staff     a Builder session, or a service key with scope 'full'
+ *   builder   a Builder session only
+ *   service   a service key with scope 'full' only
+ *   mcp       a personal MCP link (the key is in the address)
+ *   mcp-door  the MCP's address without a key
+ *   hidden    does not exist here (Aspect's own products): 404 for everyone
+ *
+ * On a staff / customer rule: `internal` = our own server may call it,
+ * `read` = a service key with scope 'read' may GET it, `ticket` = a GET may
+ * carry a file ticket.
+ *
+ * First match wins. `:x` is one path segment; a trailing `/**` is the path
+ * itself and everything under it. Matching follows Express: the raw path,
+ * case-insensitive, one optional trailing slash.
+ */
+
+const policy = require('./policy');
+
+const panel = which => (policy.OUTSIDER_PANELS[which] === 'read' ? 'customer' : 'staff');
+const v1 = policy.V1_CHATS === 'open' ? 'open' : 'staff';
+
+const RULES = [
+  // ── The lock itself, and what any client may know ─────────────────
+  ['GET', '/health', 'public'],
+  ['GET', '/api/access/config', 'public'],
+  ['POST', '/api/access/sign-in', 'public'],
+  ['*', '/api/access/**', 'builder'],
+  ['GET', '/api/models', 'public'],
+
+  // ── The Builder MCP ───────────────────────────────────────────────
+  ['*', '/builder/mcp/k/**', 'mcp'],
+  ['*', '/builder/mcp/**', 'mcp-door'],
+
+  // ── Their own sign-in ─────────────────────────────────────────────
+  ['*', '/api/manage/**', 'own'],
+  ['*', '/api/gate/**', 'own'],
+
+  // ── Lybi's website forms ──────────────────────────────────────────
+  ['POST', '/api/lybi/contact', 'public'],
+
+  // ── The customer chat: /go, /live, the embed, partners' own chats ─
+  ['POST', '/api/auth/login', 'public'],
+  ['GET', '/api/agents/:slug/chat', 'public'],
+  ['POST', '/api/agents/:slug/conversations', 'customer', { internal: true }],
+  ['GET', '/api/agents/:slug/conversations', 'customer'],
+  ['PATCH', '/api/agents/:slug/conversations/:id', 'customer'],
+  ['DELETE', '/api/agents/:slug/conversations/:id', 'customer'],
+  ['POST', '/api/agents/:slug/conversations/:id/messages', 'customer', { internal: true }],
+  ['GET', '/api/agents/:slug/conversations/:id/messages', 'customer'],
+  ['DELETE', '/api/agents/:slug/conversations/:id/messages/:messageId', 'customer'],
+  ['POST', '/api/agents/:slug/conversations/:id/stop', 'customer'],
+  ['GET', '/api/agents/:slug/conversations/:id/live', 'customer'],
+  ['GET', '/api/agents/:slug/conversations/:id/live-brain', panel('brain')],
+  ['GET', '/api/agents/:slug/conversations/:id/profiler', panel('profiler')],
+  // A block before the conversation exists has no owner: detector ids only.
+  ['POST', '/api/agents/:slug/protection-events', 'public'],
+  ['POST', '/api/agents/:slug/protection-events/:id/mistake', 'public'],
+  ['POST', '/api/errors/client-drop', 'public'],
+
+  // ── Open for now, by decision ─────────────────────────────────────
+  // The LYBI board and the control center: AI sessions read and write them.
+  ['*', '/api/tasks/**', 'open'],
+  ['*', '/api/assignees', 'open'],
+  ['POST', '/api/comments/:id/like', 'open'],
+  ['*', '/api/notifications/**', 'open'],
+  ['GET', '/api/board/stream', 'open'],
+  ['*', '/api/agenda-comments/**', 'open'],
+  // Review notes on pages shared by link.
+  ['*', '/api/page-comments/**', 'open'],
+  ['*', '/api/doc-comments/**', 'open'],
+
+  // ── Aspect's own products: not on a Lybi server ───────────────────
+  ['*', '/api/bi/**', 'hidden'],
+  ['*', '/api/insights/**', 'hidden'],
+  ['*', '/api/admin/intelligence/**', 'hidden'],
+  ['*', '/api/modules/**', 'hidden'],
+  ['*', '/api/otto/**', 'hidden'],
+  ['*', '/api/aspect-finance/**', 'hidden'],
+  ['*', '/intelligence/**', 'hidden'],
+  ['*', '/:client/intelligence/data/:name', 'hidden'],
+  ['*', '/zolstock/**', 'hidden'],
+  ['*', '/api/taskboard/**', 'hidden'],
+  ['*', '/api/release-notes/**', 'hidden'],
+  ['*', '/api/management/**', 'hidden'],
+  ['*', '/api/auth/signin/**', 'hidden'],
+  ['POST', '/api/aspect/contact', 'hidden'],
+  ['*', '/webhook/**', 'hidden'],
+
+  // ── The clock and the scheduler (Cloud Scheduler) ─────────────────
+  ['POST', '/api/admin/triggers/tick', 'service'],
+  ['POST', '/api/admin/scheduler/tick', 'service'],
+
+  // ── Lybi HQ ───────────────────────────────────────────────────────
+  ['GET', '/api/hq/media/:id/file', 'builder', { ticket: true }],
+  ['GET', '/api/hq/workers/files/:id/open', 'builder', { ticket: true }],
+  ['GET', '/api/hq/reports/:id/view', 'builder', { ticket: true }],
+  ['*', '/api/hq/**', 'builder'],
+
+  // ── The Builder: files a browser opens by itself ──────────────────
+  ['GET', '/api/builder/spec-files/:id/download', 'staff', { ticket: true }],
+  ['GET', '/api/builder/alfred/chats/:chatId/files/:fileId/content', 'staff', { ticket: true }],
+  ['GET', '/api/kb/:kbId/files/:fileId/download', 'staff', { ticket: true }],
+
+  // ── What copying an agent reads (a 'read' service key) ────────────
+  ['GET', '/api/builder/projects/**', 'staff', { read: true }],
+  ['GET', '/api/builder/workspaces', 'staff', { read: true }],
+  ['GET', '/api/builder/alfred/agents/:id/log', 'staff', { read: true }],
+  ['GET', '/api/library/**', 'staff', { read: true }],
+  ['GET', '/api/agents/:slug/conversations/:id/memory', 'staff', { internal: true }],
+
+  ['*', '/api/simulations/**', 'staff', { internal: true }],
+  ['*', '/api/load-tests/**', 'staff', { internal: true }],
+
+  // ── The V1 chats — one switch (access/policy.js) ──────────────────
+  ['*', '/api/finance-assistant/**', v1],
+  ['*', '/api/conversation/**', v1],
+  ['*', '/api/user/**', v1],
+  ['GET', '/api/agents/:slug/crew', v1],
+  ['GET', '/api/agents/:slug/feedback/tags/**', v1],
+  ['POST', '/api/agents/:slug/feedback/general', v1],
+  ['*', '/api/messages/:id/feedback', v1],
+  ['*', '/api/feedback/:id', v1],
+  ['*', '/api/chat-attachments/**', v1],
+  ['POST', '/api/voice/transcribe', v1],
+  ['POST', '/api/data-query/**', v1],
+
+  // ── The rest of the Builder and Admin, named so the battery can tell
+  //    "closed on purpose" from "nobody thought about it" ─────────────
+  ['*', '/api/builder/**', 'staff'],
+  ['*', '/api/agents/**', 'staff'],
+  ['*', '/api/errors/**', 'staff'],
+  ['*', '/api/llm-usage/**', 'staff'],
+  ['*', '/api/pinecone/**', 'staff'],
+  ['*', '/api/library/**', 'staff'],
+  ['*', '/api/kb/**', 'staff'],
+  ['*', '/api/dynamic-kb/**', 'staff'],
+  ['*', '/api/admin/**', 'staff'],
+  ['*', '/api/playground/**', 'staff'],
+  ['*', '/api/podcast/**', 'staff'],
+  ['*', '/api/demo-mockups/**', 'staff'],
+];
+
+/** The rule of an address that is not listed. */
+const DEFAULT = { id: '(unlisted)', access: 'staff', internal: false, read: false, ticket: false };
+
+const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function compile([method, pattern, access, opts = {}]) {
+  const deep = pattern.endsWith('/**');
+  const base = deep ? pattern.slice(0, -3) : pattern;
+  const body = base.split('/').map(s => (s.startsWith(':') ? '[^/]+' : escape(s))).join('/');
+  return {
+    id: `${method} ${pattern}`,
+    method,
+    re: new RegExp(`^${body}${deep ? '(?:/.*)?' : '/?'}$`, 'i'),
+    access,
+    internal: !!opts.internal,
+    read: !!opts.read,
+    ticket: !!opts.ticket,
+  };
+}
+
+const COMPILED = RULES.map(compile);
+
+/** The rule for one request. HEAD is GET. */
+function ruleFor(method, path) {
+  const m = method === 'HEAD' ? 'GET' : method;
+  return COMPILED.find(r => (r.method === '*' || r.method === m) && r.re.test(path)) || DEFAULT;
+}
+
+module.exports = { ruleFor, RULES, COMPILED, DEFAULT };

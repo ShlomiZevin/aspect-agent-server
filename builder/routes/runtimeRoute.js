@@ -31,6 +31,7 @@ const { suspensionOf } = require('../runtime/userSuspension');
 const { mergeMetadata } = require('../runtime/conversationMeta');
 const streamSurface = require('../runtime/streamSurface');
 const customerDeletion = require('../services/customerDeletion');
+const access = require('../../access');
 
 const router = express.Router({ mergeParams: true });
 
@@ -79,9 +80,15 @@ async function isSuspended(userId) {
   return !!u && suspensionOf(u.metadata).suspended;
 }
 
-async function resolveUserId(ownerUserId) {
+/**
+ * The user (internal id) a request acts for. While the access lock exists
+ * its guard has already settled it (access/runtimeGuard.js: the conversation
+ * first, and no account is ever re-created); the rest is the lock being off.
+ */
+async function resolveUserId(ownerUserId, req) {
   const d = drizzle();
   if (!ownerUserId) throw new Error('Missing ownerUserId');
+  if (req.ownerRowId !== undefined) return req.ownerRowId;
   const existing = await d.select().from(users)
     .where(eq(users.externalId, String(ownerUserId)))
     .limit(1);
@@ -114,7 +121,7 @@ router.post('/:slug/conversations', async (req, res) => {
     const { ownerUserId, seedMemory, source } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     const agentId = await resolveLegacyAgentId(slug);
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
     const owner = await userRowOf(userId);
     if (owner && suspensionOf(owner.metadata).suspended) return res.status(403).json({ error: SUSPENDED_MESSAGE, code: 'user_suspended' });
     const surface = source === 'live' ? 'live' : source === 'simulation' ? 'simulation' : 'builder-preview';
@@ -193,7 +200,10 @@ router.get('/:slug/conversations', async (req, res) => {
       name: (c.metadata && c.metadata.name) || null,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
-      metadata: c.metadata,
+      // A customer's page needs one thing of it: the crew the conversation is in.
+      metadata: access.isOutsider(req)
+        ? { currentCrewId: (c.metadata && c.metadata.currentCrewId) || null }
+        : c.metadata,
     })) });
   } catch (err) {
     console.error('[builder] GET conversations failed:', safeError(err));
@@ -395,7 +405,7 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
     const { convId } = req.params;
     const { ownerUserId } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const blob = await builderMemory.loadMemory(userId, Number(convId));
     res.json({
@@ -429,7 +439,7 @@ router.patch('/:slug/conversations/:convId/memory', async (req, res) => {
     const { ownerUserId, field, value, domain, kind, clear } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     if (!field) return res.status(400).json({ error: 'Missing field' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const section = kind === 'thinking' ? 'thinking' : 'memory';
     const blob = await builderMemory.loadMemory(userId, Number(convId));
@@ -466,7 +476,7 @@ router.get('/:slug/conversations/:convId/live-brain', async (req, res) => {
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolvePanelsForClient } = require('../runtime/liveBrainDispatcher');
@@ -571,7 +581,7 @@ router.get('/:slug/conversations/:convId/profiler', async (req, res) => {
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolveProfilerPanelsForClient } = require('../runtime/profilerDispatcher');
@@ -648,7 +658,7 @@ router.post('/:slug/conversations/:convId/profiler/refresh', async (req, res) =>
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const { refreshProfilerPanels } = require('../runtime/profilerDispatcher');
 
     const mode = version === 'viewing' ? 'viewing'
@@ -683,7 +693,7 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     if (!question || !String(question).trim()) return res.status(400).json({ error: 'Missing question' });
 
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolveProfilerPanelsForClient } = require('../runtime/profilerDispatcher');
@@ -976,7 +986,7 @@ router.post('/:slug/conversations/:convId/proactive', async (req, res) => {
   };
 
   try {
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
     const result = await errorCenter.withContext({ agentSlug: slug, conversationId: Number(convId), lane: 'trigger' }, () => runProactive({
       agentSlug: slug,
       ownerUserId,
@@ -1050,10 +1060,12 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
   // `surface` (#1011): the login-gated customer chat sends 'go' and gets
   // only what it renders — builder/runtime/streamSurface.js is the one
   // place that decides. Without it the stream is exactly as before.
+  // Where the access lock is on, the SERVER decides who may have the full
+  // stream (#1028); what the browser asks for can only make it smaller.
   const emit = streamSurface.emitterFor(req.body && req.body.surface, (type, payload) => {
     res.write(`data: ${JSON.stringify({ type, ...payload })}\n\n`);
     if (res.flush) res.flush();
-  });
+  }, { outsider: access.isOutsider(req) });
 
   // The reply row of this turn, once reserved — the error center links to it.
   let replyMessageId = null;
@@ -1061,7 +1073,7 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
     const d = drizzle();
 
     // Resolve internal user id (memory persistence + future logging).
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
 
     // A suspended user (#909) gets a clear note and nothing else: the
     // message isn't stored and no add-on runs.

@@ -46,6 +46,8 @@ const manageAccess = require('../services/manageAccess');
 const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
 const manageUsers = require('../services/manageUsers');
+const access = require('../../access');
+const people = require('../../access/people');
 
 // Loaded on first use: it pulls the Aspect sign-in stack (modules,
 // conversations, insights) that nothing else here needs. We use only its
@@ -81,6 +83,8 @@ router.post('/auth/google', async (req, res) => {
       // Say which address it was, so a wrong Google account is obvious.
       return res.status(403).json({ error: 'No access for this address', code: 'no_access', email: identity.email });
     }
+    // One sign-in for both: someone the Builder also lets in (#1027) is remembered there too.
+    if (access.settings.enabled() && await people.allowedBy(identity)) await people.recordSignIn(identity);
     const { token, expiresAt } = await manageSession.issue(identity);
     res.json({ token, expiresAt, me: await meOf({ ...identity, ...grants }) });
   } catch (err) {

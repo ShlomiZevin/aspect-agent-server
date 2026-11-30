@@ -119,6 +119,15 @@ if (process.env.NODE_ENV === 'development') {
   }));
 }
 
+// ─── The access lock (Lybi environments only) ──────────────────────
+// Off unless the environment sets LYBI_ACCESS — then nothing below exists
+// except GET /api/access/config. On, every request passes the gate, before
+// its body is read. See access/ and docs/guides/BUILDER_ACCESS.md.
+const access = require('./access');
+access.settings.check();
+if (access.settings.enabled()) app.use(access.gate);
+app.use('/api/access', access.router);
+
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 app.use(express.static('public'));
@@ -150,6 +159,9 @@ app.use('/api/builder/ai-bundle', require('./builder/routes/aiBundleRoute'));
 // install, no folder, no connector. Mounted OUTSIDE /api deliberately —
 // this URL is typed and pasted by people, so it stays short.
 // See builder/routes/mcpRoute.js.
+// With the lock: each person's own link is the same door under their key,
+// so every address the pages print carries it (access/gate.js checks it).
+if (access.settings.enabled()) app.use('/builder/mcp/k/:key', require('./builder/routes/mcpRoute'));
 app.use('/builder/mcp', require('./builder/routes/mcpRoute'));
 // The Spec — project spec text + files attached to an agent's Spec (#870).
 app.use('/api/builder', require('./builder/routes/specRoute'));
@@ -160,6 +172,12 @@ app.use('/api/builder', require('./builder/routes/projectsRoute'));
 // future customer-facing v2 chat can call the same endpoints with
 // version: 'active'. Today only the builder UI calls these (with
 // version: 'viewing'). See docs/guides/BUILDER_V2_RUNTIME_PLAN.md.
+// With the lock: whose conversation it is, and what an outsider may ask of
+// it — in front of every router on this prefix.
+if (access.settings.enabled()) app.use('/api/agents', access.runtimeGuard);
+// …and what a customer's page needs to know about an agent before it starts
+// (without the lock those pages read the Builder's own document, as before).
+if (access.settings.enabled()) app.use('/api/agents', require('./builder/routes/chatInfoRoute'));
 // Triggers (proactive) — mounted BEFORE runtimeRoute on the same
 // prefix. Its paths (/:slug/triggers/*) don't collide with any runtime
 // path today, but ordering it first keeps it that way if runtimeRoute
@@ -4581,8 +4599,9 @@ app.patch('/api/admin/users/:userId', async (req, res) => {
 // Create new user manually
 app.post('/api/admin/users', async (req, res) => {
   try {
-    const userData = req.body;
-    const newUser = await adminService.createUser(userData);
+    const { privateId: _ignored, ...userData } = req.body || {};
+    // On a Lybi environment a new account's id never holds the phone number.
+    const newUser = await adminService.createUser({ ...userData, privateId: access.settings.enabled() });
     res.status(201).json(newUser);
   } catch (err) {
     console.error('❌ Error creating user:', err.message);

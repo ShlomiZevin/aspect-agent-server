@@ -22,6 +22,7 @@
  */
 
 const environments = require('../environments');
+const outgoing = require('../../access/outgoing');
 const agentCopy = require('./agentCopy');
 const builderProjects = require('./builderProjects');
 const db = require('../../services/db.pg');
@@ -132,13 +133,23 @@ const NOT_CARRIED = 'Not carried (data, per environment): conversations, message
 
 // ─── GET /environments/:env/agents ─────────────────────────────────
 
+/** One JSON read of another environment's server — with our read key for it, when it needs one. */
+async function readEnv(env, pathAndQuery) {
+  const r = await fetch(`${env.server}${pathAndQuery}`, { signal: AbortSignal.timeout(30000), headers: outgoing.headersFor(env) });
+  if (r.status === 401 || r.status === 403) {
+    throw new Error(`it needs a read key this server does not have (or an outdated one) — tell the person to ask Shlomi`);
+  }
+  if (!r.ok) throw new Error(`it answered ${r.status}`);
+  return r.json();
+}
+
 async function listAgentsText({ envId, origin, base }) {
   const { env } = sourceOf(envId, origin);
   let list; let ws;
   try {
     [list, ws] = await Promise.all([
-      fetch(`${env.server}/api/builder/projects/list?ownerUserId=copy`, { signal: AbortSignal.timeout(30000) }).then(r => r.json()),
-      fetch(`${env.server}/api/builder/workspaces`, { signal: AbortSignal.timeout(30000) }).then(r => r.json()),
+      readEnv(env, '/api/builder/projects/list?ownerUserId=copy'),
+      readEnv(env, '/api/builder/workspaces'),
     ]);
   } catch (err) {
     throw new CopyRefused(502, `Could not read ${env.name}'s agent list: ${err.message}.`);

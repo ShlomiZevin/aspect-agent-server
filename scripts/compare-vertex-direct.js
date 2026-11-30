@@ -57,6 +57,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { authHeaders } = require('./lib/envKey');
+
 const STAGING = 'https://lybi-server-700084613835.me-west1.run.app';
 const ROOT = path.join(__dirname, '..');
 const args = process.argv.slice(2);
@@ -96,7 +98,7 @@ function stableFields(mem) {
 // SERVER MODE
 // ═══════════════════════════════════════════════════════════════════════
 async function getJson(url) {
-  const r = await fetch(url);
+  const r = await fetch(url, { headers: authHeaders(url) });
   const t = await r.text();
   try { return { status: r.status, json: JSON.parse(t), text: t }; } catch { return { status: r.status, json: null, text: t }; }
 }
@@ -106,7 +108,7 @@ async function streamTurn(server, convId, userMessage, overrideAgentBody) {
   const t0 = Date.now();
   const res = await fetch(`${server}/api/agents/${SLUG}/conversations/${convId}/messages`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...authHeaders(server) },
     body: JSON.stringify({ ownerUserId: OWNER, userMessage, version: 'active', overrideAgentBody }),
   });
   const turn = {
@@ -201,7 +203,7 @@ async function serverMode() {
       const order = (rep + si) % 2 === 0 ? routes : [...routes].reverse();
       for (const route of order) {
         const c = await (await fetch(`${server}/api/agents/${SLUG}/conversations`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
+          method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders(server) },
           body: JSON.stringify({ ownerUserId: OWNER, source: 'builder' }),
         })).json();
         const conv = { route, rep, scenario: sc.id, conversationId: c.conversationId, turns: [] };

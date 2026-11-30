@@ -199,7 +199,7 @@ function check(name, cond, extra = '') {
   check('a changed payload fails', (await manageSession.verify(`${v}.${forgedP}.${sig}`)) === null);
   check('a changed signature fails', (await manageSession.verify(`${v}.${p}.${sig.slice(0, -2)}xx`)) === null);
   check('another version / junk / nothing fails',
-    (await manageSession.verify(`v2.${p}.${sig}`)) === null && (await manageSession.verify('abc')) === null && (await manageSession.verify(null)) === null);
+    (await manageSession.verify(`v1.${p}.${sig}`)) === null && (await manageSession.verify(`v3.${p}.${sig}`)) === null && (await manageSession.verify('abc')) === null && (await manageSession.verify(null)) === null);
   const realNow = Date.now;
   Date.now = () => realNow() + 31 * 86400000;
   check('an expired token fails', (await manageSession.verify(a.token)) === null);

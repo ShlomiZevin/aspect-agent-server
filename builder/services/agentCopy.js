@@ -54,6 +54,7 @@
  */
 
 const vectorStore = require('../../services/kb.vectorStore.service');
+const outgoing = require('../../access/outgoing');
 
 const SKIP_IN_COMPARE = new Set(['ownerUserId', 'updatedAt']);
 
@@ -165,11 +166,14 @@ const earliest = versions => asDate((versions || []).map(v => v.createdAt).filte
 async function getJson(apiUrl, pathAndQuery) {
   let r;
   try {
-    r = await fetch(`${apiUrl}${pathAndQuery}`, { signal: AbortSignal.timeout(30000) });
+    r = await fetch(`${apiUrl}${pathAndQuery}`, { signal: AbortSignal.timeout(30000), headers: outgoing.headersForServer(apiUrl) });
   } catch (err) {
     throw new Error(`could not reach ${apiUrl} (${err.message})`);
   }
   if (r.status === 404) return null;
+  if (r.status === 401 || r.status === 403) {
+    throw new Error(`${apiUrl} needs a read key (LYBI_ENV_KEY_<ENV>) that is missing or no longer valid`);
+  }
   if (!r.ok) throw new Error(`${apiUrl}${pathAndQuery.split('?')[0]} answered ${r.status}`);
   return r.json();
 }

@@ -192,7 +192,12 @@ assignee and to Shlomi.
 
 **What it deliberately does NOT have:**
 
-- **No auth.** Pre-launch platform; decided, not an oversight.
+- **No auth of its own.** Where the access lock exists (#1027,
+  `BUILDER_ACCESS.md`) the gate in front of the server checks each person's
+  personal link before this router runs, and `writer()` takes the person from
+  it. Build every own address from `urls(req).base` — it carries the key —
+  never from `origin`, unless the address is public. Elsewhere: no auth, as
+  decided for the pre-launch platform.
 - **No body validator.** `alfred/services/bodyValidator.js` is a
   hand-maintained mirror of the real spec. Gating writes on it would make
   the newest platform capability the one thing this door rejects. Safety

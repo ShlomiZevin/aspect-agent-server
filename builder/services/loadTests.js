@@ -44,6 +44,7 @@ const db = require('../../services/db.pg');
 const { eq, and, desc } = require('drizzle-orm');
 const { testRuns } = require('../../db/schema');
 const simulationJobs = require('./simulationJobs');
+const internal = require('../../access/internal');
 const models = require('../../services/models.service');
 
 const TYPE = 'load_test';
@@ -594,7 +595,7 @@ async function releaseRun({ slug, by, body, publicBase }) {
     // The dedicated simulation service runs it; turns still go to OUR address.
     const res = await fetch(`${remote}/api/load-tests`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await internal.headersFor(`${remote}/api/load-tests`, by)) },
       body: JSON.stringify({ slug, by, body: { ...b, _forwarded: true, publicBase: b.publicBase || publicBase } }),
     });
     const out = await res.json().catch(() => ({}));

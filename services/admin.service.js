@@ -373,7 +373,11 @@ class AdminService {
 
     // Create user with generated externalId. Include tenant in the key so the
     // same phone in different tenants can each get a manual_ id.
-    const externalIdParts = ['manual', tenantValue || 'no-tenant', phone, Date.now()];
+    // `privateId` (asked by Lybi's own doors): a random part instead of the
+    // phone — the id sits in browser storage and in request addresses.
+    const externalIdParts = userData.privateId
+      ? ['manual', tenantValue || 'no-tenant', require('crypto').randomBytes(12).toString('hex')]
+      : ['manual', tenantValue || 'no-tenant', phone, Date.now()];
     const externalId = externalIdParts.join('_');
 
     const now = new Date();

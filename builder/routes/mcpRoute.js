@@ -77,6 +77,11 @@ const crewTree = require('../services/crewTree');
 const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
 const protectionEvents = require('../services/protectionEvents');
+const access = require('../../access');
+const people = require('../../access/people');
+const writeLog = require('../../access/writeLog');
+const { KEY_IN_TEXT } = require('../../access/keys');
+const { PERSONAL_NOTE } = require('../../access/mcpPage');
 
 /**
  * The team's shared knowledge repository (task #893) — notes, recipes and
@@ -91,6 +96,21 @@ const KNOWLEDGE_REPO = process.env.LYBI_KNOWLEDGE_REPO || 'https://github.com/Sh
 // small. Safe to apply again even if the app already parsed JSON —
 // express.json() skips a request whose body it has already read.
 router.use(express.json({ limit: '10mb' }));
+
+/** Whose personal link this request came through (access/gate.js), or null. */
+const linkOwner = req => (req.access && req.access.principal.kind === 'mcp' ? req.access.principal : null);
+
+// A personal link must not end up inside an agent, a task, a file or a KB.
+router.use((req, res, next) => {
+  if (!access.settings.enabled() || ['GET', 'HEAD'].includes(req.method) || !req.body) return next();
+  if (!KEY_IN_TEXT.test(JSON.stringify(req.body))) return next();
+  res.status(400).type('text/plain').send(
+    'Nothing was saved: what you sent contains a personal Lybi link, which is a secret like a password, so take it out (write "your personal Lybi link" instead) and send it again.',
+  );
+});
+
+// With the lock, the bundle of our source is read through this same door.
+if (access.settings.enabled()) router.use('/ai-bundle', require('./aiBundleRoute'));
 
 /** Ids follow the same shape the Builder itself mints. */
 function newId(prefix) {
@@ -175,7 +195,9 @@ function urls(req) {
  * Plain text renders the identical Markdown and nothing refuses it.
  */
 function sendText(res, body, type = 'text/plain') {
-  res.type(`${type}; charset=utf-8`).send(body);
+  // The old address, while it still answers, says how to switch (access/mcpPage.js).
+  const notice = (res.locals && res.locals.mcpNotice) || '';
+  res.type(`${type}; charset=utf-8`).send(notice ? notice + body : body);
 }
 
 // ─── The entry document ────────────────────────────────────────────
@@ -188,8 +210,9 @@ function sendText(res, body, type = 'text/plain') {
  * and look. A machine-readable index would be read no better and would
  * tell it less.
  */
-function entryDoc({ base, origin }) {
+function entryDoc({ base, origin }, { personal = false } = {}) {
   const repo = KNOWLEDGE_REPO;
+  const bundle = access.settings.enabled() ? `${base}/ai-bundle` : `${origin}/api/builder/ai-bundle`;
   const everydayModel = modelsService.EVERYDAY_MODEL;
   return `# Lybi — building agents
 
@@ -197,7 +220,7 @@ You are being asked to help someone build, change and debug an agent on
 Lybi. This page is everything you need to start. Read it, then go and
 look things up.
 
-${environments.environmentsSection(origin)}
+${personal ? PERSONAL_NOTE : ''}${environments.environmentsSection(origin)}
 ## What an agent is
 
 An agent is a JSON body stored on our server — not code. It has fields it
@@ -253,11 +276,11 @@ while you were thinking.
 
 - Work over URLs, exactly like a chat with no files. Nothing is lost.
 - Download our source once, if you would rather grep it locally:
-  \`GET ${origin}/api/builder/ai-bundle\` returns every Builder V2 file as
+  \`GET ${bundle}\` returns every Builder V2 file as
   \`{ version, files: [ { path, content } ] }\` — about 90 of them. Worth
   it for a long session, unnecessary for one change.
 
-If you already have a copy, \`GET ${origin}/api/builder/ai-bundle/version\`
+If you already have a copy, \`GET ${bundle}/version\`
 returns the current version string. Compare it with the one in
 \`.lybi/bundle.json\`; if they differ, the copy is stale and the person
 should refresh it from the Builder's 🤖 button.
@@ -1148,7 +1171,7 @@ that conversation yet" beats a confident guess every time.
 }
 
 router.get('/', (req, res) => {
-  sendText(res, entryDoc(urls(req)));
+  sendText(res, entryDoc(urls(req), { personal: !!linkOwner(req) }));
 });
 
 /** Which environment this is and the others — see builder/environments.js. */
@@ -1234,6 +1257,8 @@ router.get('/agents/:slug/conversations', async (req, res) => {
   }
 });
 
+const WRITE_VIA = { session: 'in the Builder', mcp: 'their AI (personal link)', service: 'script' };
+
 router.get('/agents/:slug/log', async (req, res) => {
   try {
     const project = await builderProjects.hydrateProject({ agentSlug: req.params.slug });
@@ -1241,7 +1266,13 @@ router.get('/agents/:slug/log', async (req, res) => {
     if (!agent) {
       return res.status(404).type('text/plain').send(`No agent with slug "${req.params.slug}".`);
     }
-    sendText(res, await alfredTools.changeLogText({ agentId: agent.id, limit: req.query.limit }), 'text/plain');
+    const log = await alfredTools.changeLogText({ agentId: agent.id, limit: req.query.limit });
+    // Who called what on this agent (#1027) — recorded only where the lock exists.
+    const writes = access.settings.enabled() ? await writeLog.forAgent(agent.slug, req.query.limit) : [];
+    sendText(res, writes.length ? [
+      log, '', '## Who changed it (every write, newest first)', '',
+      ...writes.map(w => `- ${new Date(w.at).toISOString().slice(0, 16).replace('T', ' ')} UTC · ${w.who} · ${WRITE_VIA[w.via] || w.via} · ${w.method} ${w.path.replace(/^\/builder\/mcp(?:\/k\/[^/]+)?/, '')} · ${w.status < 400 ? 'done' : `refused (${w.status})`}`),
+    ].join('\n') : log, 'text/plain');
   } catch (err) {
     console.error('[builder-mcp] log failed:', err);
     res.status(500).type('text/plain').send(`Could not read the log: ${err.message}`);
@@ -2610,8 +2641,25 @@ async function resolvePerson(name) {
   return (await rosterNames()).find(n => n.toLowerCase() === wanted) || null;
 }
 
+/**
+ * The person a write is made by. Through a personal link it is the link's
+ * owner, whatever name was sent; otherwise the name sent, as before.
+ * `roster` = it must be a name on the board (tasks).
+ */
+async function writer(req, claimed, { roster = false } = {}) {
+  const owner = linkOwner(req);
+  if (!owner) return resolvePerson(claimed);
+  return people.rosterNameOf(owner.person, await rosterNames()) || (roster ? null : owner.name);
+}
+
 async function unknownPerson(res, name) {
   const names = await rosterNames();
+  const owner = linkOwner(res.req);
+  if (owner) {
+    return res.status(400).type('text/plain').send(
+      `${owner.email} is not on the LYBI board yet, so nothing can be opened or changed in their name. Tell the person to ask Shlomi to add them.`,
+    );
+  }
   return res.status(400).type('text/plain').send(
     `"${name || ''}" is not on the board. Ask the person which of these they are: ${names.join(', ')}.`,
   );
@@ -2682,7 +2730,7 @@ router.get('/tasks', async (req, res) => {
  */
 router.get('/tasks/attention', async (req, res) => {
   try {
-    const name = await resolvePerson(req.query.name);
+    const name = await (req.query.name ? resolvePerson(req.query.name) : writer(req, null, { roster: true }));
     if (!name) return unknownPerson(res, req.query.name);
 
     const ids = await commentsService.getTasksNeedingAttention(name);
@@ -2748,7 +2796,7 @@ router.get('/tasks/:id', async (req, res) => {
 router.post('/tasks', async (req, res) => {
   try {
     const b = req.body || {};
-    const opener = await resolvePerson(b.opener);
+    const opener = await writer(req, b.opener, { roster: true });
     if (!opener) return unknownPerson(res, b.opener);
 
     const title = String(b.title || '').trim();
@@ -2804,7 +2852,7 @@ router.post('/tasks', async (req, res) => {
 router.post('/tasks/:id/files', async (req, res) => {
   try {
     const b = req.body || {};
-    const by = await resolvePerson(b.by);
+    const by = await writer(req, b.by, { roster: true });
     if (!by) return unknownPerson(res, b.by);
     const fileName = String(b.fileName || '').trim();
     if (!fileName || /[\/\\]/.test(fileName)) {
@@ -2842,7 +2890,7 @@ router.delete('/tasks/:id/files/:fileId', async (req, res) => {
 router.patch('/tasks/:id', async (req, res) => {
   try {
     const b = req.body || {};
-    const name = await resolvePerson(b.name);
+    const name = await writer(req, b.name, { roster: true });
     if (!name) return unknownPerson(res, b.name);
 
     const t = await taskService.getTask(Number(req.params.id));
@@ -2906,7 +2954,7 @@ function simFail(res, err, what) {
 router.post('/agents/:slug/conversations', async (req, res) => {
   try {
     const b = req.body || {};
-    const by = await resolvePerson(b.name);
+    const by = await writer(req, b.name);
     if (!by) return unknownPerson(res, b.name);
     res.status(201).json(await mcpConversations.startConversation({
       slug: req.params.slug,
@@ -2968,7 +3016,7 @@ function simulationLine(j) {
 router.post('/simulations', async (req, res) => {
   try {
     const b = req.body || {};
-    const by = await resolvePerson(b.name);
+    const by = await writer(req, b.name);
     if (!by) return unknownPerson(res, b.name);
     const slug = String(b.agent || b.agentSlug || b.slug || '').trim();
     if (!slug) {
@@ -3091,7 +3139,7 @@ router.post('/load-tests/estimate', async (req, res) => {
 router.post('/load-tests', async (req, res) => {
   try {
     const b = req.body || {};
-    const by = await resolvePerson(b.name);
+    const by = await writer(req, b.name);
     if (!by) return unknownPerson(res, b.name);
     const slug = agentOf(b);
     if (!slug) return res.status(400).type('text/plain').send('Say which agent: { "agent": "<slug>" }. Fetch ../agents for the list.');
@@ -3112,7 +3160,7 @@ router.get('/load-tests/:id', async (req, res) => {
 
 router.post('/load-tests/:id/stop', async (req, res) => {
   try {
-    const by = await resolvePerson((req.body || {}).name);
+    const by = await writer(req, (req.body || {}).name);
     if (!by) return unknownPerson(res, (req.body || {}).name);
     res.json(loadTestDigest(await loadTests.stopRun(req.params.id, by)));
   } catch (err) {

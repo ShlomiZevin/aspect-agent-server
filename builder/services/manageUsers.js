@@ -33,6 +33,7 @@
 
 const db = require('../../services/db.pg');
 const manageAccess = require('./manageAccess');
+const access = require('../../access');
 const { suspensionOf, AUTO_SUSPEND_HOURS } = require('../runtime/userSuspension');
 
 const MAX_USERS = 1000;
@@ -219,7 +220,7 @@ async function createUser({ slug, name, phone, autoSuspendHours = null }) {
   }
   let made;
   try {
-    made = await admin().createUser({ name: n, phone: ph, tenant: agent.slug, subscription: 'demo', role: 'user', autoSuspendHours: hours });
+    made = await admin().createUser({ name: n, phone: ph, tenant: agent.slug, subscription: 'demo', role: 'user', autoSuspendHours: hours, privateId: access.settings.enabled() });
   } catch (err) {
     if (/already exists/.test(err.message)) throw new UserActionError('This agent already has a user with this name and phone', 409, 'user_exists');
     throw err;

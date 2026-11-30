@@ -56,6 +56,7 @@ const db = require('../../services/db.pg');
 const { eq, and, desc, asc, isNull } = require('drizzle-orm');
 const { testRuns } = require('../../db/schema');
 const mcpConversations = require('./mcpConversations');
+const internal = require('../../access/internal');
 const errorCenter = require('./errorCenter');
 const models = require('../../services/models.service');
 const simulationLimits = require('./simulationLimits');
@@ -224,7 +225,7 @@ async function releaseJob({ slug, by, body, publicBase, parentRunId, hold }) {
     // The dedicated simulation service runs it; this server only passes it on.
     const res = await fetch(`${remote}/api/simulations`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await internal.headersFor(`${remote}/api/simulations`, by)) },
       body: JSON.stringify({ slug, by, body: { ...b, _forwarded: true } }),
     });
     const out = await res.json().catch(() => ({}));
