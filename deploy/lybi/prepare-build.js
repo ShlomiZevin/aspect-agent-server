@@ -192,7 +192,7 @@ function knownSecrets(root, envFile) {
     }
     for (const [k, v] of Object.entries(readEnv(file))) {
       if (!SECRET_NAME.test(k)) continue;
-      if (/PRIVATE_KEY$/.test(k) && v.length < 200) continue;   // a placeholder, not a key
+      if ((/PRIVATE_KEY$/.test(k) && v.length < 200) || /^your[_-]/i.test(v)) continue;   // a placeholder, not a key
       add(v, `${label}:${k}`);
       const inUrl = /^[a-z]+:\/\/[^:/@]+:([^@]+)@/i.exec(v);
       if (inUrl) { add(inUrl[1], `${label}:${k}`); try { add(decodeURIComponent(inUrl[1]), `${label}:${k}`); } catch { /* not encoded */ } }
