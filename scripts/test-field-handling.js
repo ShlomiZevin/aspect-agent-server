@@ -416,6 +416,31 @@ function engineTests() {
     check('a field without setup is never judged', r.rejected.length === 0 && r.writes[0].value === '[collected]' && !('handled' in b));
     const rr = H.accept({ memory: {}, handled: { full_name: { domain: null, steps: 'code', save: 'value', code: 'FULL_NAME-ABC123' } } }, [{ field: 'full_name', value: 'FULL_NAME-ABC123' }], { defs: def({ steps: 'code' }), source: 'rule' });
     check('a Rule (the author\'s own code) is not judged', rr.rejected.length === 0);
+    const two = [...def({ message: 'hide' }), { name: 'nickname', type: 'string', source: 'explicit' }, { name: 'state', type: 'enum', source: 'explicit' }];
+    for (const [what, field, value, refused] of [
+      ['a field without setup: the mark of another field', 'nickname', '[full_name hidden]', true],
+      ['…without its brackets', 'nickname', 'full_name hidden', true],
+      ['…inside a sentence', 'nickname', 'I am [full_name hidden]', true],
+      ['…a mark of a field we do not know any more', 'nickname', '[old_field hidden]', true],
+      ['…the removed mark', 'nickname', '[message removed]', true],
+      ['…the collected mark', 'nickname', '[collected]', true],
+      ['…a list with a mark in it', 'nickname', ['x', '[collected]'], true],
+      ['…a choice: the mark as written', 'state', '[collected]', true],
+      ['…an ordinary word', 'nickname', 'collected', false],
+      ['…ordinary words', 'nickname', 'message removed', false],
+      ['…an ordinary sentence with "hidden"', 'nickname', 'my hidden gem', false],
+      ['…brackets of its own', 'nickname', '[VIP] customer', false],
+      ['a choice called "collected" can be chosen', 'state', 'collected', false],
+      ['…a number', 'nickname', 12, false],
+      ['…yes / no', 'nickname', true, false],
+    ]) {
+      const x = { memory: {}, handled: { full_name: { domain: null, steps: 'value', save: 'value' } } };
+      const out = H.accept(x, [{ field, value }], { defs: two });
+      check(`${refused ? 'refused' : 'accepted'}: ${what}`, (out.rejected.length === 1) === refused && (out.writes.length === 0) === refused && !(field in x.handled), out);
+    }
+    check('a choice WITH setup called "collected" can be chosen too', H.accept({ memory: {} }, [{ field: 'state', value: 'collected' }], { defs: [{ ...two[2], handling: { steps: 'code' } }] }).rejected.length === 0);
+    check('free text with setup: "collected" alone is still the mark', H.accept({ memory: {} }, [{ field: 'full_name', value: 'Collected.' }], { defs: def({ steps: 'code' }) }).rejected.length === 1);
+    check('a Rule and a person are not judged for marks either', H.accept({ memory: {} }, [{ field: 'nickname', value: '[collected]' }], { defs: two, source: 'rule' }).rejected.length === 0);
     const other = [{ kind: 'thinking', field: 'full_name', value: '[collected]' }, { kind: 'summary', name: 's', entry: {} }, { kind: 'panel', panelId: 'p', entry: {} }];
     check('writes that are not fields pass as they are', JSON.stringify(H.accept({ memory: {} }, other, { defs: def({ steps: 'code' }) }).writes) === JSON.stringify(other));
   }

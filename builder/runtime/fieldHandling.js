@@ -261,21 +261,41 @@ const membersOf = v => (Array.isArray(v) ? v : [v]).filter(x => typeof x === 'st
 /** Every mark this conversation's messages may show, as it would come back. */
 function marksIn(blob, defs) {
   const names = new Set([...defs.filter(d => handlingOf(d)).map(d => d.name), ...Object.keys(stampsOf(blob) || {})]);
-  return [...[...names].map(hiddenMark), REMOVED_MESSAGE].map(norm);
+  return [...names].map(hiddenMark).map(norm);
+}
+
+/** Our marks as they are written, whatever field they name. */
+const MARK_WRITTEN = /\[(?:collected|message removed|[^\][]{1,80} hidden)\]/i;
+
+/**
+ * Is it one of our marks? Asked for EVERY field of an agent that has any field
+ * with setup: the marks stand in the messages all of them are collected from.
+ * As written they are never a value. Without the brackets only the mark of a
+ * field of this conversation counts, and only for free text: "collected" may
+ * be a real choice of a list, and the list itself was already checked.
+ */
+function markOf(value, marks, { def, handled }) {
+  for (const m of membersOf(value)) {
+    const text = String(m);
+    const n = norm(text);
+    if (MARK_WRITTEN.test(text)) return 'this is the mark left in a message or in place of a value, not a value';
+    if (def && def.type === 'enum') continue;
+    if (marks.some(x => ` ${n} `.includes(` ${x} `))) return 'this is the mark left in a message, not a value';
+    if (handled && (n === norm(COLLECTED) || n === norm(REMOVED_MESSAGE))) return 'this is the mark in place of a value, not a value';
+  }
+  return null;
 }
 
 /**
  * Is this only what we showed the model, coming back as if it were a value?
  * A reason in words, or null.
  */
-function writeBackOf(blob, name, rule, value, marks) {
+function writeBackOf(blob, name, rule, value) {
   const stamp = stampOf(blob, name);
   const current = valueIn(blob, name);
   for (const m of membersOf(value)) {
     const text = String(m);
     const n = norm(text);
-    if (text.toLowerCase().includes(COLLECTED) || n === norm(COLLECTED)) return 'this is the "collected" mark, not a value';
-    if (marks.some(x => ` ${n} `.includes(` ${x} `))) return 'this is the mark left in a message, not a value';
     if (stamp && stamp.code && text.toUpperCase().includes(stamp.code)) return 'this is the code the steps get, not a value';
     // The same as what is saved is no news. But where only a part is kept, the
     // same as THAT is what we showed, and taking it would make a part of a part.
@@ -306,7 +326,8 @@ function forget(blob, name) {
 
 /**
  * Let writes into the memory. Returns what may be applied; stamps the handled
- * fields on `blob`. Only fields with handling are looked at.
+ * fields on `blob`. Only fields with handling are looked at — except for our
+ * own marks, which no field of such an agent may take as a value.
  *
  * `source`
  *   'model'    an add-on's model answered it — checked for write-back, and the
@@ -342,12 +363,11 @@ function accept(blob, writes, { defs = [], source = 'model' } = {}) {
 
     const def = defs.find(d => d && d.name === w.field);
     const rule = ruleFor(blob, defs, w.field);
-    if (!rule) { forget(blob, w.field); out.push(w); continue; } // its own definition says: as always
-
     if (source === 'model') {
-      const reason = writeBackOf(blob, w.field, rule, w.value, marks);
+      const reason = markOf(w.value, marks, { def, handled: !!rule }) || (rule && writeBackOf(blob, w.field, rule, w.value));
       if (reason) { rejected.push({ field: w.field, value: w.value, allowed: [], reason }); continue; }
     }
+    if (!rule) { forget(blob, w.field); out.push(w); continue; } // its own definition says: as always
 
     const stamp = stampOf(blob, w.field);
     const current = valueIn(blob, w.field);
