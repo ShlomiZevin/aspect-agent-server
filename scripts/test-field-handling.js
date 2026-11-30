@@ -1048,6 +1048,17 @@ async function setupTests() {
   for (const x of crewBody.fields) delete x.handling;
   t = await call('POST', '/agents/acme/crews/cr', { body: crewBody });
   check('a crew save keeps them too', t.status === 200 && (await activeBody('crew', 'cr')).body.fields[0].handling.save === 'steps', t.text);
+  const born = h => ({ name: 'Born', slug: 'born', body: { fields: [{ id: 'f1', name: 'full_name', type: 'string', source: 'explicit', howToExtract: '', handling: h }] }, crew: { fields: [{ id: 'f2', name: 'kind', type: 'enum', source: 'explicit', howToExtract: '' }] } });
+  t = await call('POST', '/agents', born({ message: 'burn' }));
+  check('a new agent with a wrong setup is not created', t.status === 400 && /Nothing created/.test(t.text) && !(await one("SELECT 1 AS x FROM builder_agents WHERE slug = 'born'")), t.text);
+  const badCrew = born(undefined); badCrew.crew.fields[0].handling = { message: 'hide' };
+  t = await call('POST', '/agents', badCrew);
+  check('…nor with a wrong one in its crew', t.status === 400 && !(await one("SELECT 1 AS x FROM builder_agents WHERE slug = 'born'")), t.text);
+  t = await call('POST', '/agents', born({ steps: 'part', save: 'value' }));
+  const bornBody = (await one("SELECT v.body FROM builder_agents a JOIN builder_agent_versions v ON v.id = a.active_version_id WHERE a.slug = 'born'"))?.body;
+  check('a new agent with a setup is created with it, without the defaults', t.status === 200 && JSON.stringify(bornBody.fields[0].handling) === '{"steps":"part"}', [t.text, bornBody]);
+  quiet(true); t = await call('POST', '/agents', { name: 'Bare one' }); quiet(false);
+  check('a new agent with only a name is created as always', t.status === 200, t.text);
   server.close();
   void bpPath;
 

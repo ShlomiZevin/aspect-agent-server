@@ -1623,6 +1623,13 @@ router.post('/agents', async (req, res) => {
       );
     }
 
+    // Field setup (#1022): checked on a new agent like on any save.
+    const setups = [fieldSetup.keep(body, []), fieldSetup.keep(crew, [])];
+    const setupProblems = setups.flatMap(x => x.problems || []);
+    if (setupProblems.length) {
+      return res.status(400).type('text/plain').send(`Nothing created — field setup has problems:\n- ${setupProblems.join('\n- ')}`);
+    }
+
     const ids = {
       projectId:      newId('project'),
       agentId:        newId('agent'),
@@ -1638,10 +1645,10 @@ router.post('/agents', async (req, res) => {
       // name/slug/defaultCrewId last: they are decided here, not by the
       // caller, so they override anything that came in the body.
       agentBody: normalizeAgentBody(
-        { ...body, name: agentName, slug: agentSlug, defaultCrewId: ids.crewId },
+        { ...setups[0].body, name: agentName, slug: agentSlug, defaultCrewId: ids.crewId },
         { name: agentName, slug: agentSlug },
       ),
-      crewBody: normalizeCrewBody({ name: 'Main', ...crew }),
+      crewBody: normalizeCrewBody({ name: 'Main', ...setups[1].body }),
     });
 
     sendText(res, [
