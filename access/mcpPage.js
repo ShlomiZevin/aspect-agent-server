@@ -27,9 +27,9 @@ const howTo = app => `How to get one (about a minute):
 
 1. Open the Builder: ${app}/builder
 2. Sign in with the Lybi Google account (the address that ends in @lybi.ai).
-3. Open any agent and press "Work with your AI" in the top bar.
-4. Under "My AI link", press Copy.
-5. Paste that link into this chat. From then on the assistant works with it.
+3. At the top of the page, press "My AI link".
+4. Next to "Already in the middle of a chat?", press "Copy message".
+5. Paste it into this chat. From then on the assistant works with the link.
 
 The link is personal: it acts in that person's name. It should not be shared.`;
 
