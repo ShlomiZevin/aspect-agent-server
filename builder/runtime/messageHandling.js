@@ -8,7 +8,7 @@
  *                        lane and the panels; also of a stopped or failed
  *                        turn): act, and write down what really happened
  *
- * Only a message the CUSTOMER wrote in this conversation is ever touched, and
+ * Only a message the CUSTOMER wrote in this conversation is ever removed, and
  * only for a value a model collected — never for a value set by a person, a
  * Rule, a pinned field or one the conversation started with.
  *
@@ -28,6 +28,12 @@
  * (from the agent's own reply, usually). When its words are in no message of
  * the customer the result is 'recollected', not 'not_found': nothing is known
  * to have been missed.
+ *
+ * ── The reply ───────────────────────────────────────────────────────
+ * The agent usually says the value back ("Hello, Dana"), in the same turn, and
+ * every later turn would read it there. So for hide and for remove, the same
+ * words in the reply of that turn (and of the turn whose message was touched)
+ * are hidden too. A reply is never removed, and other turns' replies stay.
  *
  * The row stays (its id, its time, its place in the conversation); its text
  * goes. The turn's run records are blanked, later prompts with the text and
@@ -157,7 +163,7 @@ async function settleLeftovers(ctx) {
 
 /** Which run records are this turn's: [where, values] after the conversation id. */
 function ownRuns(ctx) {
-  if (ctx.assistantMessageId) return { where: 'conversation_id = $1 AND message_id = $2', value: Number(ctx.assistantMessageId) };
+  if (ctx.assistantMessageId) return { where: 'conversation_id = $1 AND message_id = $2', value: Number(ctx.assistantMessageId), replyId: Number(ctx.assistantMessageId) };
   // A proactive turn that stayed silent: its runs belong to no message.
   if (ctx.turnStartedAt) return { where: 'conversation_id = $1 AND message_id IS NULL AND started_at >= $2::timestamp', value: ctx.turnStartedAt.toISOString() };
   return null;
@@ -213,6 +219,7 @@ async function act(ctx, { changes, turnMessageId, own }) {
     }
 
     const at = new Date().toISOString();
+    const replies = await hideInReplies(client, { convId: conv.id, changes, results, turnMessageId, turnReplyId: own && own.replyId, at });
     for (const [id, t] of touched) {
       await client.query(
         `UPDATE messages SET content = $2, metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('fieldHandling', $3::jsonb) WHERE id = $1`,
@@ -227,8 +234,8 @@ async function act(ctx, { changes, turnMessageId, own }) {
         [turnMessageId, JSON.stringify({ at, results })]);
     }
 
-    if (touched.size) {
-      const victims = rows.filter(m => touched.has(m.id)).map(m => ({ ...m, content: original.get(m.id) })).sort((a, b) => a.id - b.id);
+    if (touched.size || replies.length) {
+      const victims = [...rows.filter(m => touched.has(m.id)).map(m => ({ ...m, content: original.get(m.id) })), ...replies].sort((a, b) => a.id - b.id);
       await cleanRuns(client, here, { convId: conv.id, victims, blank: true });
       await cleanTitle(client, { conv, victims });
       // The turn that collected it holds the value in its own answers, also
@@ -247,6 +254,37 @@ async function act(ctx, { changes, turnMessageId, own }) {
     }
     return results;
   });
+}
+
+/** The same words in the reply of the turn, hidden there. Returns the replies as they were. */
+async function hideInReplies(client, { convId, changes, results, turnMessageId, turnReplyId, at }) {
+  // A value collected AGAIN is not this turn's: other turns' replies stay.
+  const mine = changes.filter((c, i) => c.value !== undefined && results.some(r => r.field === c.field && r.result !== 'recollected') && changes.findIndex(x => x.field === c.field) === i);
+  if (!mine.length) return [];
+  const turns = [...new Set([turnMessageId, ...results.map(r => r.messageId)].filter(Boolean))];
+  const { rows } = await client.query(
+    `SELECT a.id, a.role, a.content, a.created_at::text AS created_at FROM messages a
+      WHERE a.conversation_id = $1 AND a.role = 'assistant' AND a.content <> '' AND (a.id = $3::int OR (
+            a.metadata->>'proactive' IS DISTINCT FROM 'true'
+        AND (SELECT max(u.id) FROM messages u WHERE u.conversation_id = $1 AND u.role = 'user' AND u.id < a.id) = ANY($2::int[])))
+      ORDER BY a.id`, [convId, turns, turnReplyId || null]);
+  const touched = [];
+  for (const reply of rows) {
+    let text = reply.content;
+    const fields = [];
+    for (const c of mine) {
+      const next = hideIn(text, c.value, c.field);
+      if (next !== text) { text = next; fields.push(c.field); }
+    }
+    if (!fields.length) continue;
+    await client.query(
+      `UPDATE messages SET content = $2, metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('fieldHandling', jsonb_build_object(
+          'how', 'hide', 'at', $4::text, 'fields', COALESCE(metadata->'fieldHandling'->'fields', '[]'::jsonb) || $3::jsonb)) WHERE id = $1`,
+      [reply.id, text, JSON.stringify(fields), at]);
+    touched.push(reply);
+    for (const r of results) if (fields.includes(r.field)) r.replyHidden = true;
+  }
+  return touched;
 }
 
 // ─── Reading ───────────────────────────────────────────────────────

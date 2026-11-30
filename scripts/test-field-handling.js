@@ -567,7 +567,7 @@ async function messageTests() {
     const t = await say('Hi, I am Dana Levi', runnableOf(remove), { answer: { full_name: 'Dana Levi' } });
     check('the whole text goes, the row stays', (await t.row()).content === MH.REMOVED_MESSAGE && resultsOf(t)[0].result === 'removed');
     check('the customer sees that it was removed', MH.textForCustomer(await t.row()) === MH.CUSTOMER_REMOVED);
-    check('the reply is the customer\'s, untouched', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'OK');
+    check('a reply without the words is untouched', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'OK');
   }
   {
     await world();
@@ -608,6 +608,56 @@ async function messageTests() {
     check('collected late: the message that holds the words goes, not this turn\'s', JSON.stringify(await contents()) === JSON.stringify([MH.REMOVED_MESSAGE, 'well?']), [await contents(), resultsOf(t)]);
   }
 
+  section('F. The reply of that turn');
+  for (const [how, want] of [['hide', 'Hi, I am [full_name hidden]'], ['remove', MH.REMOVED_MESSAGE]]) {
+    await world();
+    const r = runnableOf({ full_name: { message: how } }, { panels: false });
+    await say('hello', r, { answer: {} });
+    answers.talker = 'Earlier words, Dana Levi';
+    const t0 = await say('who knows', r, { answer: {} });
+    answers.talker = 'Hello Dana Levi! Nice, dana levi.';
+    const t = await say('Hi, I am Dana Levi', r, { answer: { full_name: 'Dana Levi' } });
+    const reply = async x => one('SELECT content, metadata FROM messages WHERE id = $1', [x.a]);
+    check(`${how}: the same words in the reply are hidden, the rest of it stays`, (await t.row()).content === want && (await reply(t)).content === 'Hello [full_name hidden]! Nice, [full_name hidden].', await reply(t));
+    check(`${how}: …its other metadata stays, and it says so in the result`, !!(await reply(t)).metadata.replyTiming && resultsOf(t)[0].replyHidden === true && (await t.row()).metadata.fieldHandling.results[0].replyHidden === true, await reply(t));
+    check(`${how}: the customer sees no field name in it`, MH.textForCustomer(await reply(t)) === `Hello ${MH.CUSTOMER_HIDDEN}! Nice, ${MH.CUSTOMER_HIDDEN}.`);
+    check(`${how}: another turn's reply stays, as the page says`, (await reply(t0)).content === 'Earlier words, Dana Levi');
+    answers.talker = 'ok';
+    const t2 = await say('what now?', r, { answer: {} });
+    check(`${how}: the next turn's history does not have it from this turn`, t2.calls.every(c => !/Hello Dana Levi|I am Dana Levi/.test(c.history)) && t2.calls.some(c => /Hello \[full_name hidden\]/.test(c.history)));
+  }
+  {
+    await world();
+    answers.talker = 'So, 12000 a month';
+    const t = await say('I earn twelve thousand', runnableOf({ income: { message: 'hide' } }), { answer: { income: 12000 } });
+    check('not found in the message but said in the reply: hidden there, and the message still says not found', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'So, [income hidden] a month'
+      && (await t.row()).content === 'I earn twelve thousand' && resultsOf(t)[0].result === 'not_found' && resultsOf(t)[0].replyHidden === true && (await runsOf(t)).every(x => x.run_data.blanked), resultsOf(t));
+  }
+  {
+    await world();
+    const r = runnableOf({ full_name: { message: 'remove', save: 'none' } });
+    answers.talker = 'ok';
+    await say('Hi, I am Dana Levi', r, { answer: { full_name: 'Dana Levi' } });
+    answers.talker = 'Sure, Dana Levi';
+    const t2 = await say('fees?', r, { answer: { full_name: 'Dana Levi' } });
+    check('collected again: that reply is another turn\'s, it stays', (await one('SELECT content FROM messages WHERE id = $1', [t2.a])).content === 'Sure, Dana Levi' && resultsOf(t2)[0].result === 'recollected');
+  }
+  {
+    await world();
+    const r = runnableOf({ full_name: { message: 'hide' } });
+    answers.talker = 'Hello Dana Levi';
+    const t1 = await say('Dana Levi speaking', r, { answer: {} });
+    answers.talker = 'ok';
+    await say('well?', r, { answer: { full_name: 'Dana Levi' } });
+    check('collected late: the reply to the message that held the words, too', (await one('SELECT content FROM messages WHERE id = $1', [t1.a])).content === 'Hello [full_name hidden]');
+  }
+  {
+    await world();
+    answers.talker = 'Hello Dana Levi';
+    const t = await say('Hi, I am Dana Levi', runnableOf({ full_name: { steps: 'nothing', save: 'none' } }), { answer: { full_name: 'Dana Levi' } });
+    check('message "keep": the reply is not touched', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'Hello Dana Levi');
+  }
+
   section('F. What must never be touched');
   {
     await world();
@@ -620,7 +670,7 @@ async function messageTests() {
     await E.query(`UPDATE messages SET content = 'I am Noa Bar' WHERE id = $1`, [o.id]);
     const t2 = await say('fine', runnableOf(hide), { answer: { full_name: 'Noa Bar' } });
     check('…also when the words are only there', (await one('SELECT content FROM messages WHERE id = $1', [o.id])).content === 'I am Noa Bar' && resultsOf(t2)[0].result === 'not_found', resultsOf(t2));
-    check('the agent\'s own messages', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'Hello Dana Levi');
+    check('a reply is never removed', (await one('SELECT content FROM messages WHERE id = $1', [t.a])).content === 'Hello [full_name hidden]');
   }
   {
     await world();
@@ -689,7 +739,7 @@ async function messageTests() {
     const r = runnableOf({ full_name: { message: how, steps: 'nothing', save } });
     await say('hello', r, { answer: {}, name: false });
     await E.query(`UPDATE conversations SET metadata = metadata || '{"name":"My name is Zelda Quark, hi"}'`);
-    answers.talker = 'Thanks, noted.';
+    answers.talker = 'Thanks Zelda Quark, noted.';
     answers.late = {};
     const text = 'My name is Zelda Quark, hi';
     const t = await say(text, r, { answer: { full_name: SECRET } });
@@ -725,7 +775,7 @@ async function messageTests() {
     await say('earlier, also Zelda Quark', r, { answer: {} });
     const t = await say('I am Zelda Quark', r, { answer: { full_name: 'Zelda Quark' } });
     const b = await blob();
-    check('stays, as the page says: the agent\'s replies', /Zelda Quark/.test((await one('SELECT content FROM messages WHERE id = $1', [t.a])).content));
+    check('stays, as the page says: replies of other turns', /Zelda Quark/.test((await one(`SELECT content FROM messages WHERE role = 'assistant' ORDER BY id LIMIT 1`)).content) && !/Zelda/.test((await one('SELECT content FROM messages WHERE id = $1', [t.a])).content));
     check('stays, as the page says: other messages', (await contents())[0] === 'earlier, also Zelda Quark' && (await contents())[1] === 'I am [full_name hidden]');
     check('stays, as the page says: summaries and panels', /Zelda Quark/.test(b.summary.S.text) && /Zelda Quark/.test(b.panels.lb.text), b.summary);
   }
