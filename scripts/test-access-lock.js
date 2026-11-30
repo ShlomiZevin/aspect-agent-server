@@ -472,6 +472,8 @@ async function lockCode() {
   check('ticket: not for a write', (await call('DELETE', `/api/builder/spec-files/1?ticket=${tk}`)).status === 401);
   check('ticket: not as a session', (await call('GET', closed, { token: tk })).status === 401);
   check('ticket: an internal token is not a ticket', (await call('GET', `/api/builder/spec-files/1/download?ticket=${int}`)).status === 401);
+  const { open } = require('../access/secret');
+  check('a statement signed for one purpose opens for that one only', (await open('int', int)) !== null && (await open('tkt', int)) === null && (await open('cus', int)) === null && (await open('int', tk)) === null);
   check('ticket: a session is not a ticket', (await call('GET', `/api/builder/spec-files/1/download?ticket=${N}`)).status === 401);
   T.people.get('noa@lybi.ai').blocked_at = new Date(); fresh();
   check('ticket: blocked person → 401', (await call('GET', `/api/builder/spec-files/1/download?ticket=${tk}`)).status === 401);
@@ -755,7 +757,7 @@ async function lockCode() {
   check('ours: the very same stream, untouched', emitterFor(undefined, emit, { outsider: false }) === emit && emitterFor(undefined, emit) === emit);
   for (const asked of [undefined, null, 'live', 'builder', 'full', {}, '__proto__', 'toString']) {
     const got = collect(asked, { outsider: true });
-    check(`outsider asking ${JSON.stringify(asked) ?? 'nothing'}: no prompt, output, KB text or new event`, !JSON.stringify(got).includes('xxxxx'));
+    check(`outsider asking ${JSON.stringify(asked) ?? 'nothing'}: no prompt, output, KB text or new event`, !JSON.stringify(got).includes('xxxxx') && got.every(([t]) => ['addon.output', 'addon.error', 'addon.websearch', 'brain.panel', 'profiler.panel', 'assistant.message', 'done'].includes(t)), got.map(([t]) => t).join());
   }
   const go = collect('go', { outsider: true });
   check("outsider asking 'go' gets exactly what 'go' always was", JSON.stringify(go) === JSON.stringify(collect('go', { outsider: false })));

@@ -69,7 +69,7 @@ function api() {
     return req.method === 'OPTIONS' ? res.sendStatus(204) : next();
   });
   const when = mw => (req, res, next) => (access.settings.enabled() ? mw(req, res, next) : next());
-  app.use((req, _res, next) => { if (failNext === 'down') { T.down = true; people._resetForTests(); } next(); });
+  app.use((req, _res, next) => { T.down = failNext === 'down'; if (T.down) people._resetForTests(); next(); });
   app.use(when(access.gate));
   app.use((_req, _res, next) => { T.down = false; next(); });
   app.use('/api/access', access.router);
