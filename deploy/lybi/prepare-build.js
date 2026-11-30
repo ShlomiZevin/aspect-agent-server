@@ -33,6 +33,7 @@ const EXCLUDE = [
   'verification',                             // test results
   '_livebrain_backup.json',
   'docs/guides/_noa-agents-deck.html',
+  'agents/aspect/data-spec',                  // Aspect customers' documents
   'scripts/cloud-sql', 'scripts/check-db-status.js',   // other environments' database scripts
 ];
 
@@ -236,7 +237,7 @@ function prepare({ root, envFile, project, out, dryRun = false, log = say }) {
     log(`   secrets    ok — checked against ${known.secrets.size} values from ${known.sources} env/key files`);
     return { dir, files };
   } catch (err) {
-    if (!out) fs.rmSync(dir, { recursive: true, force: true });
+    if (!out) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     throw err;
   }
 }
@@ -251,7 +252,7 @@ function main(argv) {
     const { dir, files } = prepare({ root: path.join(__dirname, '..', '..'), envFile, project, out: arg('out'), dryRun });
     if (dryRun) {
       process.stdout.write(`${files.join('\n')}\n`);
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     } else {
       process.stdout.write(`${dir.replace(/\\/g, '/')}\n`);
     }
