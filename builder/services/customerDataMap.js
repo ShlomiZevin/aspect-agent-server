@@ -134,7 +134,7 @@ const NOT_CUSTOMER = {
   builder_workspaces: 'owner = the builder',
   customer_deletions: 'the evidence of deletions: internal numbers and counts only',
   customer_note_seen: 'Aspect task board: release notes seen by a business user',
-  gate_records: 'bank records (external_ref); not linked to a user or a conversation — deleted through the gate, not here',
+  gate_records: 'bank records of before #1035 (external_ref); not linked to a user or a conversation, read only — nothing is added any more',
   hq_jobs: 'internal HQ workers; their own conversations table',
   hq_media: 'internal HQ workers; their own conversations table',
   hq_reports: 'internal HQ workers; their own conversations table',

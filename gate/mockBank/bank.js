@@ -2,11 +2,10 @@
  * The mock bank — stands in for the bank's side of Lybi Gate so the flow is
  * real end to end: Lybi calls it over HTTP like any bank API.
  *
- * It owns its own key pair (gate_mockbank_keys): Lybi gets only the PUBLIC
- * key; the PRIVATE key is read here and nowhere else. It opens the values
- * Lybi sealed for it, answers lookups with an invented customer, and confirms
- * handoffs WITHOUT echoing the opened values back (Lybi must never see them).
- * Every answer is invented and stable per person.
+ * It has an API secret (gate_mockbank_keys keeps its hash), answers lookups
+ * with an invented customer, and confirms handoffs WITHOUT echoing the values.
+ * Every answer is invented and stable per person. A row made before #1035 also
+ * holds the key pair that opens what was sealed back then; it stays there.
  */
 
 const crypto = require('crypto');
@@ -20,27 +19,12 @@ async function row() {
 const hash = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const newSecret = () => `mb_${crypto.randomBytes(24).toString('base64url')}`;
 
-/**
- * Make the bank's key pair on first use.
- * @returns {Promise<{ publicKeyPem: string, secret: string|null }>} secret only when just created
- */
-async function ensure() {
-  const r = await row();
-  if (r) return { publicKeyPem: r.public_key_pem, secret: null };
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const secret = newSecret();
-  await db.query(
-    `INSERT INTO gate_mockbank_keys (private_key_pem, public_key_pem, api_secret_hash) VALUES ($1, $2, $3)`,
-    [privateKey.export({ type: 'pkcs8', format: 'pem' }), publicKey.export({ type: 'spki', format: 'pem' }), hash(secret)],
-  );
-  return { publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }), secret };
-}
-
 /** A new API secret (the old one stops working). Returned once. */
 async function rotateSecret() {
-  await ensure();
   const secret = newSecret();
-  await db.query(`UPDATE gate_mockbank_keys SET api_secret_hash = $1 WHERE id = (SELECT max(id) FROM gate_mockbank_keys)`, [hash(secret)]);
+  const r = await row();
+  if (r) await db.query(`UPDATE gate_mockbank_keys SET api_secret_hash = $1 WHERE id = $2`, [hash(secret), r.id]);
+  else await db.query(`INSERT INTO gate_mockbank_keys (private_key_pem, public_key_pem, api_secret_hash) VALUES ('', '', $1)`, [hash(secret)]);
   return secret;
 }
 
@@ -48,22 +32,6 @@ async function authorized(header) {
   const m = /^Bearer\s+(\S+)\s*$/.exec(String(header || ''));
   const r = await row();
   return !!(m && r && crypto.timingSafeEqual(Buffer.from(hash(m[1])), Buffer.from(r.api_secret_hash)));
-}
-
-async function openAll(fields) {
-  const r = await row();
-  const key = crypto.createPrivateKey(r.private_key_pem);
-  const out = {};
-  for (const [name, f] of Object.entries(fields || {})) {
-    if (f && typeof f.enc === 'string') {
-      try {
-        out[name] = crypto.privateDecrypt({ key, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, Buffer.from(f.enc, 'base64')).toString('utf8');
-      } catch { out[name] = null; }
-    } else if (f && f.value != null) {
-      out[name] = String(f.value);
-    }
-  }
-  return out;
 }
 
 function validIlId(seed) {
@@ -77,8 +45,8 @@ function validIlId(seed) {
 
 /** An invented answer about one person, stable for the same passport / ref. */
 async function lookup(body) {
-  const opened = await openAll(body.fields);
-  const who = opened.passportNumber || opened.leadId || body.ref || 'unknown';
+  const f = body.fields;
+  const who = f.passportNumber || f.leadId || body.ref || 'unknown';
   const seed = [...String(who)].reduce((s, c) => (s * 31 + c.charCodeAt(0)) % 1000003, 7);
   const existing = seed % 3 !== 0;
   return {
@@ -91,15 +59,9 @@ async function lookup(body) {
   };
 }
 
-/** Confirm a handoff: which fields arrived and opened — never the values. */
+/** Confirm a handoff: how many fields arrived — never the values. */
 async function handoff(body) {
-  const opened = await openAll(body.fields);
-  const fields = Object.keys(body.fields || {});
-  return {
-    received: fields.length,
-    opened: fields.map(f => ({ field: f, sealed: !!(body.fields[f] && body.fields[f].enc), ok: opened[f] != null })),
-    reference: `BJ-${crypto.createHash('sha256').update(String(body.ref)).digest('hex').slice(0, 8).toUpperCase()}`,
-  };
+  return { received: Object.keys(body.fields).length, reference: `BJ-${hash(body.ref).slice(0, 8).toUpperCase()}` };
 }
 
-module.exports = { ensure, rotateSecret, authorized, lookup, handoff };
+module.exports = { rotateSecret, authorized, lookup, handoff };

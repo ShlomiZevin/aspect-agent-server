@@ -33,7 +33,7 @@ const file = path.join(__dirname, '..', env.db.credentialsFrom);
 if (!fs.existsSync(file)) fail(`missing ${env.db.credentialsFrom}`);
 const vars = Object.fromEntries(fs.readFileSync(file, 'utf8').split(/\r?\n/)
   .filter(l => /^[A-Z0-9_]+=/.test(l)).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-for (const k of ['DB_NAME', 'DB_USER', 'DB_PASSWORD', 'GATE_TOKEN_KEY', 'GATE_SECRET_KEY', 'GATE_SIGNING_KEY']) {
+for (const k of ['DB_NAME', 'DB_USER', 'DB_PASSWORD', 'GATE_SECRET_KEY']) {
   if (vars[k]) process.env[k] = vars[k];
 }
 // The environment's database over its public IP (the env file's DB_HOST is Cloud Run's socket).

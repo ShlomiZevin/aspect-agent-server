@@ -2,23 +2,24 @@
  * Lybi Gate — the bank's APIs that Lybi calls (gate_connections).
  *
  * kind 'lookup'  : a question in the middle of a conversation (e.g. "is this
- *                  person already a customer?"). The bank's ANSWER goes through
- *                  the same signed policy before anything else sees it, and is
- *                  stored as a record (source 'bank') under the record it was
- *                  about.
- * kind 'handoff' : the end of the journey — the record goes to the bank.
+ *                  person already a customer?"). The answer is checked and
+ *                  goes back to the caller.
+ * kind 'handoff' : the end of the journey — the customer's fields go to the bank.
  *
- * What leaves Lybi for each field in send_fields ('*' = every field) follows
- * the record's stored form — never a raw value unless the policy passes it:
- *   pass → { value } · token → { token, enc } · enc → { enc } · conv → { value, enc } · hide → not sent
+ * The values come from the caller of call() and live only for that call: none
+ * is stored or logged, in either direction. Nobody calls it yet: it waits for
+ * the agent link, which brings values that went through the agent's field
+ * setup (#1022). Only the fields the connection lists go out ('*' = all).
  *
- * The request body: { ref, fields: { <field>: {...} } }. Auth: one header
+ * The request: POST { ref, fields: { <field>: value } }. Never GET (customer
+ * values would end up in URLs, and so in access logs) and no redirects (they
+ * would carry the values and the secret to another address). Auth: one header
  * (e.g. Authorization: Bearer …) whose value is sealed with GATE_SECRET_KEY.
  * URLs must be https, or http on localhost (the local harness).
  */
 
 const db = require('../../services/db.pg');
-const records = require('./records');
+const intake = require('./intake');
 const log = require('./log');
 const { seal, open } = require('./crypto');
 
@@ -41,7 +42,7 @@ function validate(c) {
   try { u = new URL(c.url); } catch { throw new ConnectionError(400, 'bad_connection', 'the URL is not valid'); }
   const local = ['localhost', '127.0.0.1'].includes(u.hostname);
   if (!(u.protocol === 'https:' || (u.protocol === 'http:' && local))) throw new ConnectionError(400, 'bad_connection', 'the URL must be https');
-  if (c.method && !['GET', 'POST'].includes(c.method)) throw new ConnectionError(400, 'bad_connection', 'method must be GET or POST');
+  if (c.method && c.method !== 'POST') throw new ConnectionError(400, 'bad_connection', 'method must be POST');
   if (c.sendFields && (!Array.isArray(c.sendFields) || c.sendFields.some(f => typeof f !== 'string'))) throw new ConnectionError(400, 'bad_connection', 'sendFields must be a list of field names');
 }
 
@@ -86,15 +87,7 @@ async function remove(id) {
   if (!rowCount) throw new ConnectionError(404, 'no_connection', 'no such connection');
 }
 
-/** The outgoing form of one stored field (null = not sent). */
-function outgoing(x) {
-  if (!x || x.a === 'hide' || x.empty) return null;
-  if (x.a === 'pass') return { value: x.v };
-  if (x.a === 'token') return { token: x.t, enc: x.enc };
-  if (x.a === 'enc') return { enc: x.enc };
-  return { value: x.v, enc: x.enc };
-}
-
+/** `error` is a code, never the error's own text: a bad header's text quotes the secret. */
 async function send(row, body) {
   const headers = { 'content-type': 'application/json', accept: 'application/json' };
   if (row.auth_header && row.auth_secret_enc) headers[row.auth_header] = open(row.auth_secret_enc);
@@ -102,14 +95,13 @@ async function send(row, body) {
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   const started = Date.now();
   try {
-    const url = row.method === 'GET' ? `${row.url}?q=${encodeURIComponent(JSON.stringify(body))}` : row.url;
-    const res = await fetch(url, { method: row.method, headers, body: row.method === 'GET' ? undefined : JSON.stringify(body), signal: ctrl.signal });
+    const res = await fetch(row.url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
     const text = await res.text();
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
     return { status: res.status, ok: res.ok, json, ms: Date.now() - started };
   } catch (err) {
-    return { status: 0, ok: false, json: null, ms: Date.now() - started, error: err.name === 'AbortError' ? 'timeout' : err.message };
+    return { status: 0, ok: false, json: null, ms: Date.now() - started, error: err.name === 'AbortError' ? 'timeout' : (err.cause && err.cause.code) || 'not_sent' };
   } finally {
     clearTimeout(timer);
   }
@@ -130,51 +122,38 @@ async function test(id, actor) {
 }
 
 /**
- * Call a connection about one stored record.
- * @returns {Promise<{ ok, httpStatus, ms, sent, skipped, answer? }>}
- *   sent    = { field: action } of what left Lybi (and in which form)
- *   answer  = lookup: { recordId, stored, modelView, newFields } · handoff: the bank's confirmation
+ * Call a connection with these values.
+ * @param {{ ref?: string, values: Record<string, unknown> }} about
+ * @returns {Promise<{ ok, httpStatus, ms, sent: string[], answer?, error? }>}
+ *   sent   = the fields that left Lybi
+ *   answer = what the bank said: the caller's, kept nowhere here
  */
-async function call(id, recordId, actor) {
+async function call(id, { ref, values } = {}, actor) {
   const row = await getRow(id);
   if (!row.enabled) throw new ConnectionError(409, 'disabled', 'this connection is off');
-  const rec = await records.get(recordId);
-  if (!rec) throw new ConnectionError(404, 'no_record', 'no such record');
-
-  const wanted = (row.send_fields || []).includes('*') ? Object.keys(rec.data) : (row.send_fields || []);
-  const fields = {}; const sent = {}; const skipped = [];
-  for (const f of wanted) {
-    const o = outgoing(rec.data[f]);
-    if (!o) { skipped.push(f); continue; }
-    fields[f] = o;
-    sent[f] = rec.data[f].a;
-  }
-  const body = { ref: rec.externalRef || rec.id, fields };
-  const r = await send(row, body);
+  const all = values && typeof values === 'object' && !Array.isArray(values) ? values : {};
+  const allowed = row.send_fields || [];
+  const sent = Object.keys(all).filter(f => (allowed.includes('*') || allowed.includes(f)) && all[f] != null && all[f] !== '');
+  const r = await send(row, { ref: ref == null ? null : String(ref), fields: Object.fromEntries(sent.map(f => [f, all[f]])) });
   await stamp(id, r.ok ? `ok ${r.status}` : `error ${r.status || r.error}`);
   await log.write({
     kind: row.kind === 'lookup' ? 'bank_call' : 'handoff', direction: 'out', status: r.ok ? 'ok' : 'error', httpStatus: r.status || null,
-    actor, connectionId: id, recordId, durationMs: r.ms,
-    summary: { name: row.name, sent, skipped, error: r.error || undefined },
+    actor, connectionId: id, durationMs: r.ms, summary: { name: row.name, fields: sent.length, error: r.error || undefined },
   });
-  const result = { ok: r.ok, httpStatus: r.status, ms: r.ms, sent, skipped, request: body };
+  const result = { ok: r.ok, httpStatus: r.status, ms: r.ms, sent };
   if (!r.ok) return { ...result, error: r.error || (r.json && r.json.error) || 'the bank answered with an error' };
-
   if (row.kind === 'handoff') return { ...result, answer: r.json };
 
-  // A lookup's answer passes the gate before anything else sees it.
-  const answer = r.json && typeof r.json === 'object' && !Array.isArray(r.json) ? (r.json.data && typeof r.json.data === 'object' ? r.json.data : r.json) : null;
-  if (!answer) {
-    await log.write({ kind: 'bank_answer', direction: 'in', status: 'rejected', httpStatus: r.status, actor, connectionId: id, recordId, summary: { name: row.name, reason: 'not a JSON object' } });
-    return { ...result, ok: false, error: 'the bank\'s answer is not a JSON object' };
+  const answer = r.json && r.json.data && typeof r.json.data === 'object' ? r.json.data : r.json;
+  let got;
+  try {
+    got = intake.receive([answer]);
+  } catch (err) {
+    await log.write({ kind: 'bank_answer', direction: 'in', status: 'rejected', httpStatus: r.status, actor, connectionId: id, summary: { name: row.name, reason: err.code } });
+    return { ...result, ok: false, error: 'the bank\'s answer is not one JSON object with fields' };
   }
-  const ing = await records.ingest([answer], { source: 'bank', connectionId: id, parentId: recordId });
-  const stored = await records.get(ing.records[0].id);
-  await log.write({
-    kind: 'bank_answer', direction: 'in', status: 'ok', httpStatus: r.status, actor, connectionId: id, recordId: stored.id,
-    policyVersion: ing.policyVersion, summary: { name: row.name, actions: log.actionCounts(stored.data), newFields: ing.newFields },
-  });
-  return { ...result, answer: { recordId: stored.id, stored: stored.data, modelView: stored.modelView, newFields: ing.newFields } };
+  await log.write({ kind: 'bank_answer', direction: 'in', status: 'ok', httpStatus: r.status, actor, connectionId: id, summary: { name: row.name, fields: got.fields } });
+  return { ...result, answer };
 }
 
 module.exports = { ConnectionError, list, create, update, remove, test, call, getRow };

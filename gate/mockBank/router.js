@@ -2,9 +2,8 @@
  * The mock bank's API, mounted under /api/gate/mock-bank. Called by Lybi Gate
  * over real HTTP, exactly like a bank's own API would be.
  *
- *   GET  /public-key            the bank's public key (PEM) — what Lybi encrypts with
  *   POST /customers/lookup      Bearer <secret> · { ref, fields } → an invented customer answer
- *   POST /handoff               Bearer <secret> · { ref, fields } → which fields arrived and opened
+ *   POST /handoff               Bearer <secret> · { ref, fields } → how many fields arrived
  *   (both answer { ok: true } to { ping: true })
  */
 
@@ -28,14 +27,6 @@ function guard(handler) {
   };
 }
 
-router.get('/public-key', async (_req, res) => {
-  try {
-    const { publicKeyPem } = await bank.ensure();
-    res.type('text/plain').send(publicKeyPem);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
 router.post('/customers/lookup', guard(bank.lookup));
 router.post('/handoff', guard(bank.handoff));
 
