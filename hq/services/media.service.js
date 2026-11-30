@@ -15,11 +15,21 @@
 const { Storage } = require('@google-cloud/storage');
 const path = require('path');
 const db = require('../../services/db.pg');
+const storageAuth = require('../../services/storageAuth');
 
-const BUCKET = process.env.HQ_MEDIA_BUCKET || 'lybi-hq-media';
+const BUCKET = process.env.HQ_MEDIA_BUCKET || (storageAuth.adcOnly() ? null : 'lybi-hq-media');
+
+/**
+ * Off in a Lybi environment (its identity cannot sign file links). Callers
+ * that spend before they store check this first.
+ */
+function assertConnected() {
+  if (storageAuth.adcOnly()) throw storageAuth.notConnected('HQ file storage');
+}
 
 let storage = null;
 function client() {
+  assertConnected();
   if (storage) return storage;
   const keyFile = path.join(__dirname, '..', '..', 'storage-service-account-api-key.json');
   storage = require('fs').existsSync(keyFile)
@@ -154,12 +164,12 @@ async function moveToFolder(mediaIds, folderId) {
 async function remove(id) {
   const { rows } = await db.query(`DELETE FROM hq_media WHERE id = $1 RETURNING gcs_path`, [id]);
   const gcsPath = rows[0]?.gcs_path;
-  if (gcsPath) await client().bucket(BUCKET).file(gcsPath).delete().catch(() => {});
+  if (gcsPath && !storageAuth.adcOnly()) await client().bucket(BUCKET).file(gcsPath).delete().catch(() => {});
 }
 
 /** Delete the bytes when the row is already gone — used by conversation delete. */
 async function removeByPath(gcsPath) {
-  if (gcsPath) await client().bucket(BUCKET).file(gcsPath).delete().catch(() => {});
+  if (gcsPath && !storageAuth.adcOnly()) await client().bucket(BUCKET).file(gcsPath).delete().catch(() => {});
 }
 
 /** Raw bytes, for compositing — a signed URL cannot be inlined into a page. */
@@ -194,7 +204,7 @@ async function download(gcsPath) {
 }
 
 module.exports = {
-  BUCKET, store, list, byConversation, listFolders, createFolder, moveToFolder,
+  BUCKET, assertConnected, store, list, byConversation, listFolders, createFolder, moveToFolder,
   remove, removeByPath, signedUrl, download,
   byId, findByMeta, fileUrl,
 };

@@ -5,6 +5,8 @@
  * Tools are functions that the LLM can call during conversation.
  */
 
+const { keysOf } = require('../../services/safeError');
+
 /**
  * Common tool definitions with schemas and handlers
  */
@@ -31,7 +33,7 @@ const commonTools = {
       required: ['fieldName', 'fieldValue']
     },
     handler: async (params, context) => {
-      console.log(`📝 Updating field: ${params.fieldName} = ${params.fieldValue}`);
+      console.log(`📝 Updating field: ${params.fieldName}`);
       return {
         success: true,
         field: params.fieldName,
@@ -62,7 +64,7 @@ const commonTools = {
       required: ['eventType']
     },
     handler: async (params, context) => {
-      console.log(`📊 Event logged: ${params.eventType}`, params.eventData || {});
+      console.log(`📊 Event logged: ${params.eventType} (data: ${keysOf(params.eventData)})`);
       return {
         logged: true,
         eventType: params.eventType,

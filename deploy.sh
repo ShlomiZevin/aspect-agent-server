@@ -5,6 +5,9 @@
 #   ./deploy.sh aspect   — deploy to aspect-agents project
 #   ./deploy.sh freeda   — deploy to menopause-bot project
 #   ./deploy.sh staging  — deploy to lybi-staging (Lybi's own project, Tel Aviv; task #913)
+#       Builds the pushed commit, not the working folder (deploy/lybi/prepare-build.js).
+#       --dry-run      check and list what would be uploaded; deploys nothing
+#       --no-traffic   deploy beside the live revision, under a tagged URL (--tag <name>, default "candidate")
 
 set -e
 
@@ -20,6 +23,7 @@ fi
 
 REGION="europe-west1"
 SERVICE_ACCOUNT=""         # empty = Cloud Run's default identity
+CLEAN_SOURCE=""            # set = build the pushed commit instead of the working folder (Lybi environments)
 MIN_INSTANCES=1
 MAX_INSTANCES=3
 CPU=2
@@ -57,6 +61,7 @@ case "$TARGET" in
     # Its own identity: only Cloud SQL client + logs/metrics/traces. The org does
     # not grant the default compute account anything automatically.
     SERVICE_ACCOUNT="lybi-server@lybi-staging.iam.gserviceaccount.com"
+    CLEAN_SOURCE=1
     ;;
   *)
     echo "Unknown target: $TARGET"
@@ -64,6 +69,24 @@ case "$TARGET" in
     exit 1
     ;;
 esac
+
+# ── Options (Lybi environments only) ────────────────────────────────────────
+
+DRY_RUN=""
+NO_TRAFFIC=""
+TAG="candidate"
+if [ -n "$CLEAN_SOURCE" ]; then
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run)    DRY_RUN=1 ;;
+      --no-traffic) NO_TRAFFIC=1 ;;
+      --tag)        TAG="${2:?--tag needs a name}"; shift ;;
+      *) echo "Unknown option: $1"; exit 1 ;;
+    esac
+    shift
+  done
+fi
 
 # ── Load environment variables ─────────────────────────────────────────────
 
@@ -81,6 +104,24 @@ echo "   Cloud SQL: $CLOUD_SQL_INSTANCES"
 echo "   Env file:  $ENV_FILE"
 echo ""
 
+# A Lybi environment is built from the pushed commit: an export with no
+# git-ignored file in it, checked for secrets. The others upload the folder.
+SOURCE_DIR="."
+if [ -n "$CLEAN_SOURCE" ]; then
+  echo "Checking the build:"
+  if [ -n "$DRY_RUN" ]; then
+    node deploy/lybi/prepare-build.js --env-file "$ENV_FILE" --project "$PROJECT_ID" --dry-run
+    exit $?
+  fi
+  SOURCE_DIR=$(node deploy/lybi/prepare-build.js --env-file "$ENV_FILE" --project "$PROJECT_ID")
+  if [ ! -f "$SOURCE_DIR/server.js" ]; then
+    echo "Error: the build export is missing"
+    exit 1
+  fi
+  trap 'rm -rf "$SOURCE_DIR"' EXIT
+  echo ""
+fi
+
 # Origin's targets (aspect, freeda) keep the old behaviour (set the active
 # project). Every Lybi environment (staging, lybi-<customer>, …) names its
 # project per command, so the active gcloud project and account — what the
@@ -94,7 +135,11 @@ fi
 
 # Generate a YAML env vars file
 ENV_YAML_FILE=$(mktemp /tmp/env-vars-XXXXXX.yaml)
-trap "rm -f $ENV_YAML_FILE" EXIT
+if [ -n "$CLEAN_SOURCE" ]; then
+  trap 'rm -f "$ENV_YAML_FILE"; rm -rf "$SOURCE_DIR"' EXIT
+else
+  trap "rm -f $ENV_YAML_FILE" EXIT
+fi
 
 while IFS= read -r line; do
   line=$(echo "$line" | tr -d '\r')
@@ -112,7 +157,7 @@ echo "   Environment variables loaded from $ENV_FILE"
 
 gcloud run deploy $SERVICE_NAME \
   $PROJECT_FLAG \
-  --source . \
+  --source "$SOURCE_DIR" \
   --platform managed \
   --region $REGION \
   --allow-unauthenticated \
@@ -124,7 +169,13 @@ gcloud run deploy $SERVICE_NAME \
   --no-cpu-throttling \
   --set-cloudsql-instances $CLOUD_SQL_INSTANCES \
   --env-vars-file "$ENV_YAML_FILE" \
-  ${SERVICE_ACCOUNT:+--service-account=$SERVICE_ACCOUNT}
+  ${SERVICE_ACCOUNT:+--service-account=$SERVICE_ACCOUNT} \
+  ${NO_TRAFFIC:+--no-traffic --tag=$TAG}
 
 echo ""
+if [ -n "$NO_TRAFFIC" ]; then
+  echo "Deployed WITHOUT traffic, under the tag '$TAG'. After checking it:"
+  echo "   gcloud run services update-traffic $SERVICE_NAME --region=$REGION --project=$PROJECT_ID --to-latest"
+  echo "Until then every later deploy also gets no traffic (Cloud Run pins the live revision)."
+fi
 echo "Deployment complete! ($TARGET)"

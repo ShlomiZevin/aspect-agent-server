@@ -2,6 +2,7 @@ const { google } = require('googleapis');
 const path = require('path');
 const fs = require('fs');
 const gcsService = require('./gcs.service');
+const storageAuth = require('./storageAuth');
 const providerConfigService = require('./provider-config.service');
 
 /**
@@ -129,6 +130,10 @@ const DRIVE_IMPERSONATE_SA = process.env.DRIVE_SYNC_SA
   || 'storage-admin@aspect-agents.iam.gserviceaccount.com';
 
 async function getDriveClient() {
+  // A Lybi environment has no business in the BI customers' Drive, and must
+  // not impersonate the account that has.
+  if (storageAuth.adcOnly()) throw storageAuth.notConnected('Drive sync');
+
   // Preferred (Cloud Run): a service-account key JSON in DRIVE_SYNC_SA_KEY.
   // GoogleAuth signs a JWT locally and exchanges it at oauth2.googleapis.com/token
   // — the same path billing/DynamicKB use — so it does NOT depend on the

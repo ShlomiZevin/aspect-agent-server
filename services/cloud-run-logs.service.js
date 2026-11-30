@@ -1,6 +1,5 @@
 const { google } = require('googleapis');
-const path = require('path');
-const fs = require('fs');
+const storageAuth = require('./storageAuth');
 
 const PROJECT_ID = process.env.GCP_PROJECT_ID || 'aspect-agents';
 // The service this code runs as (Cloud Run sets K_SERVICE), so each server's
@@ -11,10 +10,9 @@ const STDERR_LOG    = `projects/${PROJECT_ID}/logs/run.googleapis.com%2Fstderr`;
 const REQUESTS_LOG  = `projects/${PROJECT_ID}/logs/run.googleapis.com%2Frequests`;
 
 function getAuth() {
-  const keyFilePath = process.env.GOOGLE_APPLICATION_CREDENTIALS
-    || path.join(__dirname, '..', 'storage-service-account-api-key.json');
+  const keyFilePath = storageAuth.keyFile();
   const options = { scopes: ['https://www.googleapis.com/auth/logging.read'] };
-  if (fs.existsSync(keyFilePath)) options.keyFilename = keyFilePath;
+  if (keyFilePath) options.keyFilename = keyFilePath;
   return new google.auth.GoogleAuth(options);
 }
 
@@ -51,6 +49,12 @@ async function fetchLogs({ severity = 'all', limit = 200, pageToken = null } = {
         pageSize: 500,
         ...(cursor ? { pageToken: cursor } : {}),
       },
+    }).catch(err => {
+      // The server's own identity writes logs but may not read them.
+      if (storageAuth.adcOnly() && Number(err.code || err.status) === 403) {
+        throw storageAuth.notConnected('The server log page');
+      }
+      throw err;
     });
 
     const raw = response.data.entries || [];

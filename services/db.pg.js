@@ -1,5 +1,6 @@
 const { drizzle } = require('drizzle-orm/node-postgres');
 const { Pool } = require('pg');
+const { safeError, paramShape } = require('./safeError');
 
 /**
  * Database Service with Drizzle ORM for Multi-Agent Platform
@@ -149,9 +150,9 @@ class DatabaseService {
 
       return result;
     } catch (error) {
-      console.error('❌ Query error:', error.message);
+      console.error('❌ Query error:', safeError(error));
       console.error('   Query:', text);
-      console.error('   Params:', params);
+      console.error('   Params:', paramShape(params));
       throw error;
     }
   }
@@ -180,7 +181,7 @@ class DatabaseService {
     try {
       return await this.db.transaction(callback);
     } catch (error) {
-      console.error('❌ Transaction failed:', error.message);
+      console.error('❌ Transaction failed:', safeError(error));
       throw error;
     }
   }

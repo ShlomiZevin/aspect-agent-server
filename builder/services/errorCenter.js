@@ -34,6 +34,7 @@
  * process, piggy-backed on recording and reading. No scheduler needed.
  */
 
+const { safeError } = require('../../services/safeError');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
@@ -306,7 +307,7 @@ let crashing = false;
 function recordCrashThenExit(err, code) {
   if (crashing) return;
   crashing = true;
-  console.error(`❌ ${code}:`, err);
+  console.error(`❌ ${code}:`, safeError(err, { stack: 12 }));
   const e = err instanceof Error ? err : new Error(String(err));
   recordNow(e, { area: 'server', code }).finally(() => process.exit(1));
 }

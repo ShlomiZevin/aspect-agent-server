@@ -705,7 +705,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       }
       if (wrong.length > 0) {
         rejectedWrites.push({ field: w.field, value: wrong, allowed });
-        console.warn(`⚠️ [addonRunner] rejected values for "${w.field}": ${JSON.stringify(wrong)} — not in [${allowed.join(', ')}] (addon: ${meta.label})`);
+        console.warn(`⚠️ [addonRunner] rejected ${wrong.length} value(s) for "${w.field}" — not in [${allowed.join(', ')}] (addon: ${meta.label})`);
       }
       const list = orderByEnum(kept, en);
       if (list.length > 0) {
@@ -725,7 +725,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       memoryWrites.push(canonical === w.value ? w : { ...w, value: canonical });
     } else {
       rejectedWrites.push({ field: w.field, value: w.value, allowed });
-      console.warn(`⚠️ [addonRunner] rejected field write: "${w.field}" = ${JSON.stringify(w.value)} — not one of [${allowed.join(', ')}] (addon: ${meta.label})`);
+      console.warn(`⚠️ [addonRunner] rejected field write: "${w.field}" (${typeof w.value}, ${raw.length} chars) — not one of [${allowed.join(', ')}] (addon: ${meta.label})`);
     }
   }
 

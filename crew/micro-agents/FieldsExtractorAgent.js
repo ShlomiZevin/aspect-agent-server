@@ -11,6 +11,7 @@
  * Input: recent messages, fields to collect, already collected fields, mode
  * Output: extracted fields (JSON), remaining fields
  */
+const { safeError, keysOf } = require('../../services/safeError');
 const llmService = require('../../services/llm');
 
 // Default conversational mode prompt (existing behavior)
@@ -169,9 +170,8 @@ Extract any field values from the conversation above. Return JSON.`;
     try {
       console.log(`   🔍 [FieldsExtractor] Mode: ${extractionMode}, Model: ${model}`);
       console.log(`   🔍 [FieldsExtractor] Fields to extract:\n${fieldDescriptions}`);
-      console.log(`   🔍 [FieldsExtractor] Already collected: ${collectedSummary}`);
+      console.log(`   🔍 [FieldsExtractor] Already collected: ${keysOf(collectedFields)}`);
       console.log(`   🔍 [FieldsExtractor] Messages count: ${relevantMessages.length}`);
-      console.log(`   🔍 [FieldsExtractor] Messages:\n${messagesText}`);
 
       const _usageMeta = { agentName, crewMember, conversationId, userId };
       let responseText = await llmService.sendOneShot(
@@ -190,15 +190,15 @@ Extract any field values from the conversation above. Return JSON.`;
         );
       }
 
-      console.log(`   🔍 [FieldsExtractor] Raw response: ${responseText}`);
+      console.log(`   🔍 [FieldsExtractor] Raw response: ${responseText.length} chars`);
 
       // Strip markdown code fences if the model wraps JSON in ```json ... ```
       const cleaned = responseText.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
       const parsed = JSON.parse(cleaned);
 
-      console.log(`   🔍 [FieldsExtractor] Extracted: ${JSON.stringify(parsed.extractedFields || {})}`);
+      console.log(`   🔍 [FieldsExtractor] Extracted: ${keysOf(parsed.extractedFields)}`);
       if (parsed.corrections && Object.keys(parsed.corrections).length > 0) {
-        console.log(`   🔍 [FieldsExtractor] Corrections: ${JSON.stringify(parsed.corrections)}`);
+        console.log(`   🔍 [FieldsExtractor] Corrections: ${keysOf(parsed.corrections)}`);
       }
 
       return {
@@ -207,7 +207,7 @@ Extract any field values from the conversation above. Return JSON.`;
         remainingFields: parsed.remainingFields || []
       };
     } catch (error) {
-      console.error('❌ Fields extractor error:', error.message);
+      console.error('❌ Fields extractor error:', safeError(error));
       // On failure, return empty result (don't block the main response)
       return {
         extractedFields: {},

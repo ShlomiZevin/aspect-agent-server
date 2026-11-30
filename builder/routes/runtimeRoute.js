@@ -14,6 +14,7 @@
  *   POST   /:slug/conversations/:convId/messages   → SSE stream
  */
 
+const { safeError } = require('../../services/safeError');
 const express = require('express');
 const { eq, and, desc, inArray, sql } = require('drizzle-orm');
 const db = require('../../services/db.pg');
@@ -150,7 +151,7 @@ router.post('/:slug/conversations', async (req, res) => {
     }
     res.json({ conversationId: conv.id });
   } catch (err) {
-    console.error('[builder] POST conversation failed:', err);
+    console.error('[builder] POST conversation failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -194,7 +195,7 @@ router.get('/:slug/conversations', async (req, res) => {
       metadata: c.metadata,
     })) });
   } catch (err) {
-    console.error('[builder] GET conversations failed:', err);
+    console.error('[builder] GET conversations failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -269,7 +270,7 @@ router.get('/:slug/admin/conversations', async (req, res) => {
       ownerName: user ? (user.name || null) : null,
     })) });
   } catch (err) {
-    console.error('[builder] GET admin conversations failed:', err);
+    console.error('[builder] GET admin conversations failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -294,7 +295,7 @@ router.patch('/:slug/conversations/:convId', async (req, res) => {
       .where(eq(conversations.id, Number(convId)));
     res.json({ ok: true, name: trimmed });
   } catch (err) {
-    console.error('[builder] PATCH conversation failed:', err);
+    console.error('[builder] PATCH conversation failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -318,7 +319,7 @@ router.get('/:slug/conversations/:convId/audience', async (req, res) => {
     if (!conv) return res.status(404).json({ error: `No conversation ${req.params.convId} on this agent.` });
     res.json({ conversationId: conv.id, audience: conversationAudience.audienceOf(conv.metadata) });
   } catch (err) {
-    console.error('[builder] GET conversation audience failed:', err);
+    console.error('[builder] GET conversation audience failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -350,7 +351,7 @@ router.patch('/:slug/conversations/:convId/audience', async (req, res) => {
       .where(eq(conversations.id, id));
     res.json({ ok: true, conversationId: id, audience });
   } catch (err) {
-    console.error('[builder] PATCH conversation audience failed:', err);
+    console.error('[builder] PATCH conversation audience failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -369,7 +370,7 @@ router.get('/:slug/conversations/:convId/messages', async (req, res) => {
       id: m.id, role: m.role, content: m.content, createdAt: m.createdAt,
     })) });
   } catch (err) {
-    console.error('[builder] GET messages failed:', err);
+    console.error('[builder] GET messages failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -408,7 +409,7 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
       panels: blob.panels || {},
     });
   } catch (err) {
-    console.error('[builder] GET memory failed:', err);
+    console.error('[builder] GET memory failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -442,7 +443,7 @@ router.patch('/:slug/conversations/:convId/memory', async (req, res) => {
       thinking: blob.thinking,
     });
   } catch (err) {
-    console.error('[builder] PATCH memory failed:', err);
+    console.error('[builder] PATCH memory failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -497,7 +498,7 @@ router.get('/:slug/conversations/:convId/live-brain', async (req, res) => {
       frame:  runnable?.agent?.body?.liveBrain?.frame || null,
     });
   } catch (err) {
-    console.error('[builder] GET live-brain failed:', err);
+    console.error('[builder] GET live-brain failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -528,7 +529,7 @@ router.get('/:slug/conversations/:convId/live-brain/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET live-brain runs failed:', err);
+    console.error('[builder] GET live-brain runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -601,7 +602,7 @@ router.get('/:slug/conversations/:convId/profiler', async (req, res) => {
         : null,
     });
   } catch (err) {
-    console.error('[builder] GET profiler failed:', err);
+    console.error('[builder] GET profiler failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -630,7 +631,7 @@ router.get('/:slug/conversations/:convId/profiler/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET profiler runs failed:', err);
+    console.error('[builder] GET profiler runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -662,7 +663,7 @@ router.post('/:slug/conversations/:convId/profiler/refresh', async (req, res) =>
     });
     res.json({ panels });
   } catch (err) {
-    console.error('[builder] POST profiler refresh failed:', err);
+    console.error('[builder] POST profiler refresh failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -751,7 +752,7 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
 
     res.json({ answer: typeof answer === 'string' ? answer : (answer?.text || '') });
   } catch (err) {
-    console.error('[builder] POST profiler ask failed:', err);
+    console.error('[builder] POST profiler ask failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -772,7 +773,7 @@ router.delete('/:slug/conversations/:convId', async (req, res) => {
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE conversation failed:', err);
+    console.error('[builder] DELETE conversation failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -801,7 +802,7 @@ router.get('/:slug/messages/:messageId/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET runs failed:', err);
+    console.error('[builder] GET runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -845,7 +846,7 @@ router.delete('/:slug/conversations/:convId/messages/:messageId', async (req, re
     }
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE message failed:', err);
+    console.error('[builder] DELETE message failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -992,7 +993,7 @@ router.post('/:slug/conversations/:convId/proactive', async (req, res) => {
     emit('done', { totalMs: result.totalMs, outcome: result.outcome });
     res.end();
   } catch (err) {
-    console.error('[builder] proactive test fire failed:', err);
+    console.error('[builder] proactive test fire failed:', safeError(err));
     if (!errorCenter.wasRecorded(err)) {
       errorCenter.record(err, { area: 'trigger', code: 'proactive_failed', agentSlug: slug, conversationId: Number(convId), detail: { crewId, version } });
     }
@@ -1227,7 +1228,7 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
     emit('done', { totalMs: 0 });
     res.end();
   } catch (err) {
-    console.error('[builder] runtime POST failed:', err);
+    console.error('[builder] runtime POST failed:', safeError(err));
     // Error center (#903): keep it — unless a deeper hook (add-on, model call)
     // already did. Fire-and-forget; the reply below is unchanged.
     if (!errorCenter.wasRecorded(err)) errorCenter.record(err, {

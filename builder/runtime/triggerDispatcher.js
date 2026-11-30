@@ -49,6 +49,15 @@
 
 const errorCenter = require('../services/errorCenter');
 const db = require('../../services/db.pg');
+/** Which condition failed, for the log. Never `why` — it quotes the customer's value (it stays in trigger_events). */
+function describeFailed(conditions, evaluations) {
+  const i = evaluations.findIndex(e => !e.ok);
+  if (i < 0) return 'conditions not met';
+  const c = conditions[i] || {};
+  const on = c.field || (Array.isArray(c.fields) ? c.fields.join(', ') : c.formula);
+  return `condition ${i + 1} of ${conditions.length}, ${evaluations[i].type}${on ? ` on ${on}` : ''}`;
+}
+
 const builderMemory = require('./builderMemory');
 const triggerEvaluator = require('./triggerEvaluator');
 const triggerEventsStore = require('./triggerEventsStore');
@@ -259,7 +268,7 @@ async function fireOne({
           outcome: 'filtered', filterResult, startedAt, briefUsed: null,
         });
         const failed = evalResult.evaluations.find(e => !e.ok);
-        console.log(`[triggers]     #${conversationId} -> filtered: ${failed ? failed.why : 'conditions not met'}`);
+        console.log(`[triggers]     #${conversationId} -> filtered: ${describeFailed(conditions, evalResult.evaluations)}`);
         return { outcome: 'filtered', why: failed ? failed.why : 'filter rejected', eventId };
       }
     }

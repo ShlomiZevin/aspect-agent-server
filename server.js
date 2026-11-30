@@ -4018,7 +4018,7 @@ app.get('/api/admin/cloud-run-logs', async (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.code === 'not_connected' ? err.status : 500).json({ error: err.message });
   }
 });
 
@@ -6811,8 +6811,10 @@ async function startServer() {
       console.error('[taskboard] could not seed people (non-fatal):', err.message);
     }
 
-    // Configure GCS CORS for direct browser uploads (podcast signed URLs)
-    try {
+    // Configure GCS CORS for direct browser uploads (podcast signed URLs).
+    // Not in adc mode: that identity holds files, not bucket settings — the
+    // environment's bucket gets its CORS when it is created.
+    if (!require('./services/storageAuth').adcOnly()) try {
       const storageService = require('./services/storage.service');
       await storageService.getBucket().setCorsConfiguration([{
         maxAgeSeconds: 3600,
