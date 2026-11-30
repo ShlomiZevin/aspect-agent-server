@@ -3109,7 +3109,8 @@ chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
 - **Out of reach:** DB backups, Cloud logs, model providers' own retention, sent emails,
   downloaded exports, text someone pasted into a task or another chat.
 - **Not this service:** Aspect's own endpoints (`/api/conversation/*`, `/api/user/*`,
-  `/api/admin/users/:id`) and Alfred's chat delete are unchanged.
+  `/api/admin/users/:id`) are unchanged. Alfred's chat
+  delete checks that it is an Alfred chat before it touches a message (#1027).
 - **Tests:** `node scripts/test-customer-deletion.js` (in-process Postgres; with
   `TEST_PG_URL` = a local Postgres also the two-connection race).
 

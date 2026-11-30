@@ -199,11 +199,39 @@ get it. Every one is a plain HTTP GET — the single exception is creating an
 agent, above. There is no database password, no connection string, and
 nothing to install.
 
-**Base URL** — the same server the Builder itself talks to:
+### First: is there a personal link?
 
-```
-https://aspect-agent-server-1018338671074.europe-west1.run.app
-```
+Read `.lybi/config.json`. **If it has a `link`** (it ends in
+`/builder/mcp/k/lybi_mcp_…`), that link is how you reach Lybi, and the only
+address that answers you. Fetch it once before you start — it is a page that
+explains everything it can do. Then:
+
+- A call written below as `/builder/mcp/<rest>` is `<link>/<rest>`.
+- A call written below as `/api/…` has its counterpart there:
+
+| Written below | With a link |
+|---|---|
+| `/api/builder/projects?agentSlug=<slug>…` | `<link>/agents/<slug>` — the same JSON, what goes into the draft's `doc` |
+| `/api/builder/projects/list…` | `<link>/agents` |
+| `POST /api/builder/projects` | `POST <link>/agents` `{ "name", "slug"?, "body"?, "crew"? }` |
+| `/api/agents/<slug>/conversations…` | `<link>/agents/<slug>/conversations` |
+| `…/conversations/<id>/messages`, and what each add-on did | `<link>/conversations/<id>` |
+| `/api/agents/<slug>/messages/<id>/runs` | `<link>/conversations/<id>`, then `<link>/runs/<runId>` |
+| `…/conversations/<id>/export?include=…` | `<link>/conversations/<id>/export?include=…` |
+| `…/conversations/<id>/memory…` | `<link>/conversations/<id>/state` |
+| `…/alfred/agents/<id>/log` | `<link>/agents/<slug>/log` |
+
+**The link is personal and secret, like a password.** Everything done through
+it is recorded in its owner's name. Never write it, or any address that
+contains it, into a draft, another file, a knowledge note, a commit or a
+message; a save that contains it is refused. If it answers that the link does
+not work any more, ask the person to open the Builder — it writes the new one
+into `.lybi/config.json` — and read that file again. It opens one environment:
+another one has its own link.
+
+**If there is no `link`**, this environment does not use them: the base URL is
+the server the person's Builder talks to. Ask them for it ("Work with your AI"
+in the Builder shows the address) and use the calls below as they are.
 
 **`ownerUserId`** — most endpoints need it. It identifies whose agents to
 return, and it lives in the user's browser. Theirs is in

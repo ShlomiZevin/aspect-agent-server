@@ -151,6 +151,10 @@ for our own calls.
 
 ## Tests
 
-`node scripts/test-access-lock.js` (offline): boots the real `server.js` off /
-report / on and asks every mounted route; then the lock's own code over
-stand-ins. Not covered there: the SQL against a real Postgres.
+- `node scripts/test-access-lock.js` (offline): boots the real `server.js` off /
+  report / on and asks every mounted route; then the lock's own code over stand-ins.
+- `TEST_PG_URL=… node scripts/test-access-db.js`: migration 076, every statement
+  and the real routers on a real Postgres — a local one, or the empty `lybi_test`;
+  a schema of its own, which is all it drops.
+- `node scripts/test-access-client.js --dist <built client> [--old-dist <the
+  client before>]`: a real browser, the lock switched under the open pages.

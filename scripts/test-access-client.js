@@ -6,7 +6,7 @@
  *
  *   VITE_API_URL=http://127.0.0.1:45871 npx vite build --outDir <dist>      (the client)
  *   node scripts/test-access-client.js --dist <dist> [--old-dist <dist of the client before the lock>]
- *                                      [--playwright <folder of the playwright package>] [--shots <folder>]
+ *                                      [--src <the client's src folder>] [--playwright <folder of the playwright package>] [--shots <folder>]
  *
  * It switches LYBI_ACCESS under the open pages, the way a deploy would:
  * what is on screen must survive, saves must arrive once, in order and in the
@@ -23,6 +23,7 @@ const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ?
 const DIST = arg('dist');
 const OLD = arg('old-dist');
 const SHOTS = arg('shots');
+const SRC = arg('src'); // the client's src folder: apiFetch on its own
 const { chromium } = require(arg('playwright', 'C:/workspace/xplace-auto-bidder/node_modules/playwright'));
 const API_PORT = 45871;
 if (!DIST || !fs.existsSync(path.join(DIST, 'index.html'))) { console.error('--dist: a built client'); process.exit(1); }
@@ -131,6 +132,7 @@ function api() {
 
 function site(dir) {
   const app = express();
+  app.get('/x/builder', (_q, r) => r.type('html').send('<!doctype html><body></body>'));
   app.use(express.static(dir, { index: false }));
   app.use((_q, r) => r.sendFile(path.join(path.resolve(dir), 'index.html')));
   return new Promise(res => { const s = app.listen(0, '127.0.0.1', () => res({ s, url: `http://127.0.0.1:${s.address().port}` })); });
@@ -263,12 +265,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 
       section('order, the server unavailable, another tab, signing out');
       folders.length = 0;
-      people.signOutEverywhere && T.people.get('noa@lybi.ai') && (T.people.get('noa@lybi.ai').sessions_valid_after = new Date(Date.now() + 1000)); people._resetForTests();
-      await page.evaluate(async () => {
-        // Three saves at once, as the Builder's own code makes them.
-        const buttons = [...document.querySelectorAll('button')];
-        window.__b = buttons.length;
-      });
+      T.people.get('noa@lybi.ai').sessions_valid_after = new Date(Date.now() + 1000); people._resetForTests();
       await create('One');
       check('a session ended elsewhere: sign-in opens', await shown(overlay(page)));
       T.people.get('noa@lybi.ai').sessions_valid_after = null; people._resetForTests();
@@ -288,8 +285,6 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       check('…and goes out by itself when it is back', await until(() => folders.length === 1 && folders[0].name === 'While down', 12000));
 
       folders.length = 0;
-      await page.route(`**/api/builder/workspaces`, r => (r.request().method() === 'POST' ? r.abort() : r.continue()));
-      await page.unroute(`**/api/builder/workspaces`);
       await page.locator('[data-testid="person-menu"]').click();
       await shot(page, 'person-menu');
       await page.getByRole('button', { name: 'Sign out', exact: true }).click();
@@ -303,58 +298,93 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await ctx.close();
     }
 
-    // ── order under concurrency, in the page's own code ──
-    section('two saves in flight, refused in the other order');
+    // ── an unsaved edit in the Builder itself ──
+    section('a save in the Builder, the lock turned on under it, the page closed anyway');
     {
       const ctx = await context(browser); const page = await ctx.newPage();
-      page.on('pageerror', e => say('PAGEERROR', e.message, String(e.stack).slice(0, 400)));
+      page.on('pageerror', e => say('PAGEERROR', e.message));
       mode('report');
       await page.goto(`${now.url}/helper/builder`);
-      check('the Builder loads', await shown(page.getByText('Builder', { exact: true }).first(), 10000));
-      await page.waitForTimeout(800);
-      await page.evaluate(() => { const s = [...document.querySelectorAll('[data-testid="sign-in-reminder"] button')].find(b => b.textContent === 'Later'); s?.click(); });
+      check('the Builder loads', await shown(page.getByText('Setup').first(), 10000));
+      await page.evaluate(() => [...document.querySelectorAll('[data-testid="sign-in-reminder"] button')].find(b => b.textContent === 'Later')?.click());
       await shot(page, 'builder');
+      await page.getByText('On', { exact: true }).first().click();
+      const save = page.getByRole('button', { name: /^Save all$/ }).first();
+      check('an edit is waiting to be saved', await until(() => save.isEnabled()));
+      log.length = 0;
+      mode('on');
+      await save.click();
+      check('sign-in opens over the Builder', await shown(overlay(page), 8000));
+      check('the save is waiting, and it says so', await until(async () => (await overlay(page).getByText(/change.* kept/).count()) === 1));
+      check('nothing was written', !log.some(l => l.m === 'PUT' && /\/versions\//.test(l.p)));
+      check('the edit is still on the screen', await page.getByText('On', { exact: true }).first().isVisible());
+      await shot(page, 'builder-overlay');
+      const draft = await page.evaluate(() => ({ unsent: localStorage.getItem('builder:draft-unsent:helper'), has: (localStorage.getItem('builder:draft:helper') || '').includes('"dataProtection":{"enabled":true') }));
+      check('and marked on this computer as not sent yet', draft.unsent === '1' && draft.has, JSON.stringify(draft));
+
+      page.on('dialog', d => void d.accept().catch(() => {}));
+      await page.goto(`${now.url}/lybi/brain`);
+      await page.goto(`${now.url}/helper/builder`);
+      check('opened again: sign-in first', await shown(overlay(page), 8000));
+      await shot(page, 'first-screen-builder');
+      await googleIn(page, 'noa');
+      check('signed in: the Builder loads by itself', await gone(overlay(page)) && await shown(page.getByText('Setup').first(), 10000));
+      check('the edit is back, as unsaved work', await until(() => page.getByRole('button', { name: /^Save all$/ }).first().isEnabled()) && await page.evaluate(() => (localStorage.getItem('builder:draft:helper') || '').includes('"dataProtection":{"enabled":true')));
+      await page.getByRole('button', { name: /^Save all$/ }).first().click();
+      check('saving it now: one write, in her name', await until(() => log.filter(l => l.m === 'PUT' && /\/agents\/agent_1\/versions\//.test(l.p)).length === 1) && log.find(l => l.m === 'PUT').who === 'noa@lybi.ai' && log.find(l => l.m === 'PUT').body.body.dataProtection?.enabled === true);
+      check('…and the mark is gone', await page.evaluate(() => localStorage.getItem('builder:draft-unsent:helper')) === null);
+      await page.getByRole('button', { name: /My AI link/ }).first().click();
+      check('"My AI link" is the first thing in "Work with your AI"', await shown(page.locator('[data-testid="my-ai-link"]')));
+      await shot(page, 'builder-my-ai-link');
+      await ctx.close();
+    }
+
+    if (SRC) {
+      section('apiFetch itself: order, one call for one read, giving up');
+      const esbuild = require(path.join(SRC, '../node_modules/esbuild'));
+      const { outputFiles } = await esbuild.build({
+        stdin: { contents: "export * from './access/apiFetch'; export * from './access/store'; export { openEventStream } from './access/eventStream';", resolveDir: SRC, loader: 'ts' },
+        bundle: true, write: false, format: 'iife', globalName: 'A', define: { 'import.meta.env': JSON.stringify({ VITE_API_URL: `http://127.0.0.1:${API_PORT}` }) }, logLevel: 'silent',
+      });
+      const ctx = await context(browser); const page = await ctx.newPage();
+      await page.goto(`${now.url}/x/builder`);
+      await page.addScriptTag({ content: outputFiles[0].text });
       mode('on');
       log.length = 0;
-      // Delay the FIRST refusal so the second arrives before it.
-      let n = 0;
-      await page.route(u => u.pathname.includes('/crew-order') || u.pathname.includes('/viewing') || u.pathname.includes('/versions'), async r => {
-        if (r.request().method() === 'OPTIONS') return r.continue();
-        if (n++ === 0) await new Promise(x => setTimeout(x, 700));
-        return r.continue();
-      });
-      // The project Spec saves itself; typing in it is an edit that must survive.
-      const edit = page.locator('textarea:visible').first();
-      const has = await edit.count();
-      check('there is something to edit', has > 0);
-      if (has) {
-        await edit.click();
-        await edit.fill('A sentence nobody may lose.');
-        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-      }
-      const saveBtn = page.getByRole('button', { name: /^Save/ }).first();
-      if (await saveBtn.count() && await saveBtn.isEnabled().catch(() => false)) await saveBtn.click().catch(() => {});
-      const opened = await shown(overlay(page), 8000);
-      check('an edit mid-work: sign-in opens over the Builder', opened);
-      await shot(page, 'builder-overlay');
-      const kept = await page.evaluate(() => [...document.querySelectorAll('textarea')].some(t => t.value.includes('nobody may lose')) || JSON.stringify(localStorage).includes('nobody may lose'));
-      check('the sentence is still there', kept);
-      const unsent = await page.evaluate(() => ({ flag: localStorage.getItem('builder:draft-unsent:helper'), draft: (localStorage.getItem('builder:draft:helper') || '').includes('nobody may lose') }));
-      const anyHeld = await overlay(page).getByText(/change.* kept/).count();
-      if (anyHeld) {
-        check('…and marked on this computer as not sent yet', unsent.flag === '1' && unsent.draft);
-        await page.goto(`${now.url}/lybi/brain`).catch(() => {});
-        await page.goto(`${now.url}/helper/builder`);
-        await shown(overlay(page), 8000);
-        await googleIn(page, 'noa');
-        await gone(overlay(page));
-        await page.waitForTimeout(800);
-        check('closed anyway, opened again: the sentence is back, as unsaved work', await page.evaluate(() => [...document.querySelectorAll('textarea')].some(t => t.value.includes('nobody may lose')) || (localStorage.getItem('builder:draft:helper') || '').includes('nobody may lose')));
-      } else if (opened) {
-        await googleIn(page, 'noa');
-        check('signed in: the window closes', await gone(overlay(page)));
-      }
-      await shot(page, 'builder-after');
+      // The first write's refusal comes back last.
+      await page.route(`**/api/builder/w/1`, async r => { if (r.request().method() !== 'OPTIONS' && !r.request().headers().authorization) await new Promise(x => setTimeout(x, 800)); await r.continue(); });
+      await page.evaluate(port => {
+        const base = `http://127.0.0.1:${port}`;
+        window.done = [];
+        const go = (n, m) => A.apiFetch(`${base}/api/builder/w/${n}`, { method: m, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n }) }).then(r => window.done.push(`${n}:${r.status}`));
+        go(1, 'PUT'); go(2, 'POST'); go(3, 'DELETE');
+        for (let i = 0; i < 5; i++) A.apiFetch(`${base}/api/builder/same`).then(r => r.json()).then(() => window.done.push('same'));
+        const ctl = new AbortController();
+        A.apiFetch(`${base}/api/builder/aborted`, { signal: ctl.signal }).catch(e => window.done.push(e.name));
+        setTimeout(() => ctl.abort(), 300);
+      }, API_PORT);
+      await page.waitForTimeout(1500);
+      const held = await page.evaluate(() => ({ ...A.getAccess() }));
+      check('three writes and the reads wait', held.need === 'sign-in' && held.heldWrites === 3, JSON.stringify(held));
+      check('a cancelled call stops waiting', await page.evaluate(() => window.done.join()) === 'AbortError');
+      await page.evaluate(id => A.signIn(id), ID.noa);
+      await until(() => page.evaluate(() => window.done.length >= 9));
+      const writes = log.filter(l => /^\/api\/builder\/w\//.test(l.p)).map(l => `${l.m} ${l.p.split('/').pop()}`);
+      check('they arrive in the order they were made, once each', writes.join() === 'PUT 1,POST 2,DELETE 3', writes.join());
+      check('five identical reads were one call, and all five got the answer', log.filter(l => l.p === '/api/builder/same').length === 1 && await page.evaluate(() => window.done.filter(x => x === 'same').length) === 5);
+      check('nothing waits any more', await page.evaluate(() => A.getAccess().heldWrites + A.getAccess().heldReads) === 0);
+      // A network that drops while a change waits.
+      log.length = 0;
+      failNext = 'down';
+      await page.evaluate(port => { window.late = null; A.apiFetch(`http://127.0.0.1:${port}/api/builder/w/9`, { method: 'PUT', body: '{}' }).then(r => { window.late = r.status; }); }, API_PORT);
+      await page.waitForTimeout(500);
+      await page.route(`**/api/builder/w/9`, r => r.abort());
+      failNext = null;
+      await page.waitForTimeout(2600);
+      check('the network drops while a change waits: it is not failed', await page.evaluate(() => window.late) === null && await page.evaluate(() => A.getAccess().heldWrites) === 1);
+      await page.unroute(`**/api/builder/w/9`);
+      check('…and goes out when the network is back', await until(() => page.evaluate(() => window.late === 200), 12000) && log.filter(l => l.p === '/api/builder/w/9').length === 1);
+      check('an ordinary error is an ordinary error', await page.evaluate(async port => { const r = await A.apiFetch(`http://127.0.0.1:${port}/api/agents/acme/conversations/999999/messages`); return r.status; }, API_PORT) === 404);
       await ctx.close();
     }
 

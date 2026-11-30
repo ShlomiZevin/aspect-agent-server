@@ -195,6 +195,7 @@ async function setChatNameIfBlank(chatId, candidate) {
  * deleted.
  */
 async function deleteChat(chatId) {
+  if (!Number.isSafeInteger(Number(chatId)) || Number(chatId) > 2147483647) return false;
   return drizzle().transaction(async tx => {
     const [chat] = await tx.select({ id: conversations.id }).from(conversations)
       .where(and(eq(conversations.id, Number(chatId)), eq(conversations.kind, KIND)))
