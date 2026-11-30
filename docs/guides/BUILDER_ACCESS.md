@@ -42,6 +42,27 @@ Open for now, by decision: the LYBI board and control center (`/api/tasks`,
 assignees, notifications, board stream, agenda comments) and the review notes
 on pages shared by link (`/api/page-comments`, `/api/doc-comments`).
 
+## The V1 chats (/freeda, /banking, /:agent/chat, ...)
+
+Open, as before the lock (`V1_CHATS: 'open'`): the 'v1' lines of the manifest
+are exactly what a visitor's page calls, and `access/v1Guard.js` stands in
+front of them. For someone with no Builder session:
+
+- **Never a Builder conversation.** The two share `conversations` and
+  `messages` (`services/v1Conversations.js` says which row is whose): a Builder
+  agent's or Alfred's conversation, message or feedback answers 404 by whatever
+  id it is asked for, and lists and "delete all" know only V1 ones.
+- **Only the agents in `V1_AGENTS`.** The data agents (Aspect, Zer4U, ...) and
+  `/api/data-query/**` run SQL, and a server with no data database of its own
+  runs it on the Builder's: they need a Builder session.
+- **The debug tools of those pages** (prompts, KB list, profiler settings,
+  context, crew logic) need a Builder session, in the same browser.
+
+What this leaves open, as it was: whoever knows a V1 conversation's or user's
+id can read, rename and delete it (no V1 page proves who the visitor is); a V1
+message may carry the debug overrides (another prompt or model for that agent);
+and writing to a V1 agent costs model calls. `V1_CHATS: 'staff'` closes it all.
+
 ## The Builder MCP
 
 Each person has a personal link, `<server>/builder/mcp/k/<key>`, from the
@@ -59,10 +80,11 @@ because an AI chat only makes plain GETs. It opens the MCP and nothing else.
 - Code that logs, stores or shows a request's address must pass it through
   `access/redact.js`.
 
-## Cloud Run's request log (once per environment, by hand)
+## Cloud Run's request log (optional)
 
-Cloud Run logs every request's full address, so it would hold the keys. Run
-once, before `report`:
+Cloud Run logs every request's full address, so its log holds the keys; whoever
+reads this project's logs can read them. Not required (decided 2026-11-30). To
+keep them out, once per environment (untested command):
 
 ```bash
 gcloud logging sinks update _Default --project=<project> \
@@ -80,22 +102,24 @@ gcloud logging read 'textPayload:"[mcp]"' --project=<project> --freshness=1d --l
 ## Turning it on (per environment)
 
 1. `node db/migrations/run-076-builder-access.js --env <env>`.
-2. The log exclusion above.
-3. Google Cloud → the OAuth web client → authorised JavaScript origins must
+2. Google Cloud → the OAuth web client → authorised JavaScript origins must
    list every site of the environment (for staging: https://lybi.ai **and**
    https://lybi-staging.web.app).
-4. `node scripts/access-admin.js key --env <env> --label "team scripts"` — the
-   key for scripts and `curl -K .env.access.<env>.curl <url>`.
-5. Deploy the server, then the client. Then `LYBI_ACCESS=report`.
-6. Watch what would be refused. **Go on only when a full working day shows no
+3. `node scripts/access-admin.js key --env <env> --label "team scripts"` — the
+   key for scripts and `curl -K .env.access.<env>.curl <url>`. It is written to
+   the git-ignored `.env.access.<env>`, which the build's secrets check
+   (`deploy/lybi/prepare-build.js`) reads: a key that lands in a tracked file
+   stops the deploy.
+4. Deploy the server, then the client. Then `LYBI_ACCESS=report`.
+5. Watch what would be refused. **Go on only when a full working day shows no
    unsigned Builder use**: a Builder tab opened before the client shipped
    cannot hold a refused save, and would lose it.
 
    ```bash
    gcloud logging read 'textPayload:"[access-report]" AND textPayload:"/api/builder"' --project=<project> --freshness=1d --limit=500
    ```
-7. `LYBI_ACCESS=on` with `LYBI_ACCESS_MCP_OPEN_UNTIL` three days ahead.
-8. Last, and by itself: `LYBI_ACCESS_CUSTOMER=on` with
+6. `LYBI_ACCESS=on` with `LYBI_ACCESS_MCP_OPEN_UNTIL` three days ahead.
+7. Last, and by itself: `LYBI_ACCESS_CUSTOMER=on` with
    `LYBI_ACCESS_CUSTOMER_TABS_UNTIL` two weeks ahead. Not before the log shows
    no `customer: sign_in` from pages loaded since (they all hold a token):
 
@@ -144,6 +168,10 @@ renaming an agent leaves its conversations under the old one.
   it is refreshed. Until the date it may write in the conversation it is in
   (used in the last 24 hours) or start one, never read, rename or delete.
   Otherwise it gets a sentence it can show: refresh the page.
+
+Known, and older than the lock: two FIRST conversations of a brand-new agent at
+the same moment collide on `agents_name_key` (`resolveLegacyAgentId`), and one
+of them fails. The next one works.
 
 `req.builderUser` = `{ email, name, picture, via, keyId? }` is who is signed
 in, for anything that keeps evidence. `email` is null for a service key and

@@ -27,5 +27,6 @@ module.exports = {
   isOutsider,
   get gate() { return require('./gate').gate; },
   get router() { return require('./routes'); },
+  get v1Guard() { return require('./v1Guard'); },
   get runtimeGuard() { return require('./runtimeGuard'); },
 };

@@ -83,6 +83,12 @@ refuses('dependency missing from lockfile', /c: package\.json/, ({ write: w }) =
 refuses('an env-file secret in a tracked file', /server\.js: contains \.env\.production\.staging:DB_PASSWORD/, ({ write: w }) => w('server.js', `x='${FAKE}'`));
 refuses("another env file's secret", /server\.js: contains \.env\.production\.aspect:API_TOKEN/, ({ write: w }) => { w('.env.production.aspect', 'API_TOKEN=other-env-secret-1\n'); w('server.js', "x='other-env-secret-1'"); });
 refuses('a password inside a database URL', /contains \.env:DATABASE_URL/, ({ write: w }) => { w('.env', 'DATABASE_URL=postgres://u:pw-in-url-99@h/db\n'); w('server.js', "'pw-in-url-99'"); });
+// The access lock's service keys (#1027): .env.access.<env> is read like any env file, and the shape alone stops a build.
+const SVC = `lybi_svc_${'a1b2c3d4e5f6'}_${'0123456789abcdef'.repeat(3)}`;
+refuses('a service key of .env.access.<env> in a tracked file', /server\.js: contains \.env\.access\.staging:LYBI_SERVICE_KEY/, ({ write: w }) => { w('.env.access.staging', `LYBI_SERVICE_KEY=${SVC}\n`); w('.env.access.staging.curl', `header = "Authorization: Bearer ${SVC}"\n`); w('server.js', `x='${SVC}'`); });
+refuses('a service key nobody knows here', /server\.js: looks like it holds a Lybi key/, ({ write: w }) => w('server.js', `x='${SVC}'`));
+refuses('a personal MCP link', /readme\.js: looks like it holds a Lybi key/, ({ write: w }) => w('readme.js', `// https://x/builder/mcp/k/lybi_mcp_${'0f1e2d3c4b5a'}_${'0123456789'.repeat(4)}/agents`));
+refuses('a tracked .env.access file', /\.env\.access\.staging: a key or env file/, manual(({ dir, g, write: w, push }) => { w('.env.access.staging', 'X=1\n'); g('add', '-A'); g('add', '-f', 'deploy/lybi/package-lock.json', '.env.access.staging'); g('commit', '-qm', 'c'); push(); }));
 refuses('a key file id', /private_key_id/, ({ write: w }) => w('server.js', "'feedfacefeedface'"));
 refuses('a key-shaped string', /looks like it holds a Google API key/, ({ write: w }) => w('server.js', `'AIza${'a'.repeat(35)}'`));
 refuses('a private key block', /holds a private key/, ({ write: w }) => w('server.js', `-----BEGIN PRIVATE ${'KEY'}-----\n${'A'.repeat(64)}`));

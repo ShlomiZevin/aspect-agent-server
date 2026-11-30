@@ -167,6 +167,12 @@ async function realServer() {
           // Behind the gate: the guard answers 503 (its database is down) or
           // passes on — what must not happen is the gate asking a customer to sign in.
           check(`${id} → passes the gate`, a.json?.code !== 'sign_in_required' && a.status !== 0, detail); break;
+        case 'v1': {
+          // Behind the gate: the V1 guard refuses an agent that is not V1's
+          // ("1" is none), answers 503 (its database is down), or passes on.
+          const named = r.path.startsWith('/api/agents/') || r.path === '/api/finance-assistant/stream';
+          check(`${id} → V1: ${named ? 'only its own agents' : 'passes the gate'}`, named ? a.status === 401 && a.json?.code === 'sign_in_required' : a.json?.code !== 'sign_in_required' && a.status !== 0, detail); break;
+        }
         default: check(`${id} → open`, !locked(a) && a.status !== 0, detail);
       }
     }
@@ -776,11 +782,19 @@ async function lockCode() {
     const s2 = require('../builder/runtime/streamSurface');
     check('the panels policy is one line: stream and read follow it', !s2.OUTSIDE['profiler.panel'] && !!s2.OUTSIDE['brain.panel']
       && m.ruleFor('GET', `${C}/1/profiler`).access === 'staff' && m.ruleFor('GET', `${C}/1/live-brain`).access === 'customer');
-    policy.V1_CHATS = 'open';
+    policy.V1_CHATS = 'staff';
     delete require.cache[require.resolve('../access/manifest')];
     const m2 = require('../access/manifest');
-    check('the V1 policy is one line', m.ruleFor('POST', '/api/finance-assistant/stream').access === 'staff' && m2.ruleFor('POST', '/api/finance-assistant/stream').access === 'open' && m2.ruleFor('GET', '/api/agents/freeda/crew').access === 'open' && m2.ruleFor('GET', '/api/agents/freeda/prompts').access === 'staff');
-    policy.V1_CHATS = 'staff';
+    check('the V1 policy is one line', m.ruleFor('POST', '/api/finance-assistant/stream').access === 'v1' && m.ruleFor('GET', '/api/agents/freeda/crew').access === 'v1' && m.ruleFor('GET', '/api/agents/freeda/prompts').access === 'staff'
+      && m2.RULES.every(r => r[2] !== 'v1') && m2.ruleFor('POST', '/api/finance-assistant/stream').access === 'staff' && m2.ruleFor('GET', '/api/auth/signin/config').access === 'hidden');
+    policy.V1_CHATS = 'open';
+    // The agents it opens: none of them, in any of its files, can run SQL.
+    const folders = { 'Freeda 2.0': 'freeda', 'Banking Onboarder': 'banking-onboarder', 'Banking Onboarder V2': 'banking-onboarder-v2', Byline: 'byline', Compass: 'compass', Foreman: 'foreman', 'TikTok Comedy': 'tiktok', OneZero: 'onezero' };
+    const filesOf = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(f => (f.isDirectory() ? filesOf(path.join(d, f.name)) : f.name.endsWith('.js') ? [path.join(d, f.name)] : []));
+    for (const name of policy.V1_AGENTS) {
+      const dir = folders[name] && path.join(ROOT, 'agents', folders[name]);
+      check(`V1 agent ${name}: no SQL tool`, !!dir && fs.existsSync(dir) && !filesOf(dir).some(f => /data-query|DataQuery|datasetSchema|db\.(zer4u|hypertoy|thestock|newdeli|zolstock|tevanaot|superhist|aspect)|getPool|\bfetch_/.test(fs.readFileSync(f, 'utf8'))), dir);
+    }
     Object.assign(policy.OUTSIDER_PANELS, was);
   }
   server.close();

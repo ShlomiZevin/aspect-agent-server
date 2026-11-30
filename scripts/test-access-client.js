@@ -41,6 +41,13 @@ install();
 const access = require('../access');
 const customer = require('../access/customer');
 const people = require('../access/people');
+const v1Find = require('../access/v1Guard').find;
+Object.assign(v1Find, {
+  conversation: async x => { const c = v1Convs.get(x); return c ? { id: c.id, userId: 1, externalId: x, kind: 'user', metadata: c.metadata || null } : null; },
+  conversationOfMessage: async id => { const e = [...v1Convs].find(([, c]) => c.messages.some(m => m.id === id)); return e ? v1Find.conversation(e[0]) : null; },
+  conversationOfFeedback: async () => null,
+  hasBuilderConversation: async () => false,
+});
 
 // ─── The server ────────────────────────────────────────────────────
 
@@ -50,6 +57,8 @@ let failNext = null; // 'down' = the database goes away for the next check
 let convId = 100;
 const messages = new Map();
 const pushes = new Map();
+const v1Convs = new Map(); // external id → { id, owner, agent, title, messages }
+let v1Id = 5000;
 
 const body = { name: 'Demo', slug: 'helper', spec: '', persona: 'You are kind.', personas: [], defaultCrewId: 'crew_1', fields: [], domains: [], parameters: [], enums: [], snippets: [], cortex: [], tags: [] };
 const crewBody = { name: 'Main', description: '', spec: '', addons: [], fields: [] };
@@ -74,6 +83,7 @@ function api() {
   app.use((_req, _res, next) => { T.down = false; next(); });
   app.use('/api/access', access.router);
   app.use(express.json({ limit: '5mb' }));
+  app.use(when(access.v1Guard));
   app.use('/api/agents', when(access.runtimeGuard));
   app.use((req, _res, next) => { log.push({ m: req.method, p: req.path, who: req.builderUser ? req.builderUser.email : null, body: req.body, owner: req.ownerRowId }); next(); });
 
@@ -125,6 +135,43 @@ function api() {
     r.set('content-type', 'text/event-stream'); r.write(':ok\n\n'); r.write('data: {"type":"subscribed"}\n\n');
     pushes.set(Number(q.params.id), r);
   });
+  // ── The V1 chats ──
+  app.post('/api/user/create', (_q, r) => r.json({ userId: `anon_${++v1Id}`, createdAt: new Date().toISOString() }));
+  app.get('/api/user/:userId/conversations', (q, r) => r.json({ conversations: [...v1Convs].filter(([, c]) => c.owner === q.params.userId).map(([externalId, c]) => ({ id: c.id, externalId, title: c.title || c.messages[0]?.content || 'New', messageCount: c.messages.length, createdAt: c.at, updatedAt: c.at, channel: 'web', metadata: {} })) }));
+  app.delete('/api/user/:userId/conversations', (q, r) => { const mine = [...v1Convs].filter(([, c]) => c.owner === q.params.userId).map(([k]) => k); mine.forEach(k => v1Convs.delete(k)); r.json({ success: true, deletedCount: mine.length, conversationIds: mine }); });
+  app.post('/api/user/link-phone', (_q, r) => r.status(404).json({ error: 'phone_not_found' }));
+  app.post('/api/finance-assistant/stream', (q, r) => {
+    const { conversationId, userId, agentName, message } = q.body;
+    if (!v1Convs.has(conversationId)) v1Convs.set(conversationId, { id: ++v1Id, owner: userId, agent: agentName, messages: [], at: new Date().toISOString() });
+    const c = v1Convs.get(conversationId);
+    const at = new Date().toISOString();
+    const mine = { id: ++v1Id, role: 'user', content: message, createdAt: at };
+    const reply = { id: ++v1Id, role: 'assistant', content: `V1 says: ${message}`, createdAt: at };
+    c.messages.push(mine, reply);
+    r.set('content-type', 'text/event-stream');
+    const send = x => r.write(`data: ${JSON.stringify(x)}\n\n`);
+    send({ type: 'user_message_saved', messageId: mine.id });
+    send({ chunk: reply.content });
+    send({ type: 'message_saved', messageId: reply.id });
+    r.write('data: [DONE]\n\n'); r.write('data: [STREAM_END]\n\n'); r.end();
+  });
+  app.get('/api/conversation/:id/history', (q, r) => r.json({ conversationId: q.params.id, messages: (v1Convs.get(q.params.id) || { messages: [] }).messages, currentCrewMember: null, metadata: null }));
+  app.patch('/api/conversation/:id', (q, r) => { v1Convs.get(q.params.id).title = q.body.title; r.json({}); });
+  app.delete('/api/conversation/:id', (q, r) => { v1Convs.delete(q.params.id); r.json({ success: true }); });
+  app.post('/api/conversation/:id/duplicate', (q, r) => { const c = v1Convs.get(q.params.id); const externalId = `conv_copy_${++v1Id}`; v1Convs.set(externalId, { ...c, id: ++v1Id, title: q.body.title || 'Copy', messages: c.messages.map(m => ({ ...m, id: ++v1Id })) }); r.json({ success: true, conversation: { id: v1Id, externalId } }); });
+  app.delete('/api/conversation/:id/message/:mid', (q, r) => { const c = v1Convs.get(q.params.id); c.messages = c.messages.filter(m => m.id !== Number(q.params.mid)); r.json({ success: true }); });
+  app.delete('/api/conversation/:id/messages-from/:mid', (q, r) => { const c = v1Convs.get(q.params.id); c.messages = c.messages.filter(m => m.id < Number(q.params.mid)); r.json({ success: true, deletedCount: 1 }); });
+  app.get('/api/conversation/:id/fields', (q, r) => r.json({ conversationId: q.params.id, collectedFields: {}, currentCrewMember: null, fieldDefinitions: [], totalFieldsToCurrentCrew: 0 }));
+  app.get('/api/conversation/:id/context', (q, r) => r.json({ conversationId: q.params.id, userLevel: {}, conversationLevel: {} }));
+  app.get('/api/agents/:slug/crew', (q, r) => r.json({ agentName: q.params.slug, crew: [] }));
+  app.post('/api/agents/:slug/profiler/ask', (_q, r) => r.json({ answer: 'The profiler says so.' }));
+  app.get('/api/agents/:slug/prompts', (_q, r) => r.json({ prompts: [], crews: [] }));
+  app.get('/api/agents/:slug/feedback/tags/search', (_q, r) => r.json({ tags: [] }));
+  app.post('/api/messages/:id/feedback', (_q, r) => r.json({ success: true, feedback: { id: 1 } }));
+  app.get('/api/messages/:id/feedback', (_q, r) => r.json({ feedback: null }));
+  app.get('/api/auth/signin/config', (_q, r) => r.json({ enabled: false, purpose: 'gate', google: true, password: true, clientId: '' }));
+  app.post('/api/chat-attachments', (_q, r) => r.json({ id: 'att1', filename: 'a.csv', kind: 'spreadsheet', sizeBytes: 3, summary: 's' }));
+  app.get('/api/admin/data-loader/:schema/status', (_q, r) => r.json({ status: null }));
   // Everything else a page reads: empty, in every shape the Builder knows.
   app.use((req, r) => r.json(/^\/api\/(tasks|assignees|notifications)/.test(req.path) ? [] : { chats: [], messages: [], files: [], steps: [], entries: [], types: [], triggers: [], runs: [], groups: [], conversations: [], panels: [], count: 0, delisted: false }));
   return new Promise(res => { const s = app.listen(API_PORT, '127.0.0.1', () => res(s)); });
@@ -146,7 +193,7 @@ const ID = {
   wrong: JSON.stringify({ email: 'noa.private@gmail.com', name: 'Noa', sub: 'p' }),
   bank: JSON.stringify({ email: 'manager@bank.co.il', name: 'Manager', sub: 'm' }),
 };
-const GSI = `window.google={accounts:{id:{initialize(o){this.o=o},renderButton(el){const o=this.o;const b=document.createElement('button');b.type='button';b.className='g';b.textContent='Continue with Google';b.onclick=()=>o.callback({credential:window.__gid});el.appendChild(b)}}}};`;
+const GSI = `window.google={accounts:{id:{initialize(o){this.o=o},renderButton(el){const o=this.o;const b=document.createElement('button');b.type='button';b.className='g';b.textContent='G   Continue with Google';b.style.cssText='width:100%;height:40px;border:1px solid #dadce0;border-radius:20px;background:#fff;color:#3c4043;font:500 14px sans-serif;cursor:pointer';b.onclick=()=>o.callback({credential:window.__gid});el.appendChild(b)}}}};`;
 
 async function context(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
@@ -204,7 +251,14 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       const rem = page.locator('[data-testid="sign-in-reminder"]');
       check('everything works without signing in', await shown(page.getByText('Demo').first()));
       check('the reminder shows', await shown(rem));
+      await shot(page, 'reminder');
       const before = await page.getByRole('heading', { name: /Your agents/ }).boundingBox();
+      const barBox = await rem.boundingBox();
+      check('it floats over the bottom, clear of the top bar', barBox.y > 700 && barBox.y + barBox.height <= 900);
+      await googleIn(page, 'wrong', rem);
+      await page.waitForTimeout(300);
+      check('a wrong account in it opens the card, work goes on under it', await shown(overlay(page).getByText(/noa\.private@gmail\.com/)));
+      await page.reload(); await shown(rem);
       await rem.getByText('Later').click();
       check('"Later" closes it, and nothing on the page moved', await gone(rem) && JSON.stringify(await page.getByRole('heading', { name: /Your agents/ }).boundingBox()) === JSON.stringify(before));
       await page.reload();
@@ -213,7 +267,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await page.evaluate(() => localStorage.removeItem('lybi:sign-in-later'));
       await page.reload();
       await shown(rem);
+      const linkBox = JSON.stringify(await page.getByRole('button', { name: /My AI link/ }).boundingBox());
       await googleIn(page, 'noa', rem);
+      await shown(page.locator('[data-testid="person-menu"]'));
+      check('signing in moved nothing in the header', JSON.stringify(await page.getByRole('button', { name: /My AI link/ }).boundingBox()) === linkBox, linkBox);
       check('signing in from it: who I am shows, the reminder goes', await gone(rem) && await shown(page.locator('[data-testid="person-menu"]')));
       log.length = 0;
       await page.reload();
@@ -239,6 +296,10 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await create('First');
       check('the save was not failed: sign-in opens over the page', await shown(overlay(page)));
       await shot(page, 'overlay-signed-out');
+      check('a card over the page, not the first screen', await page.locator('[data-first]').count() === 0);
+      const card = () => page.locator('[data-testid="sign-in-overlay"] [role=dialog]').boundingBox().then(b => JSON.stringify(b));
+      const cardBox = await card();
+      check('it has nothing to close it with', await overlay(page).locator('button:not(.g)').count() === 0);
       check('the page is still there behind it', await page.getByRole('heading', { name: /Your agents/ }).count() === 1);
       check('it says the change is kept', await overlay(page).getByText(/Your change is kept/).count() === 1);
       check('nothing reached the server', folders.length === 0);
@@ -253,11 +314,13 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await googleIn(page, 'wrong');
       check('a wrong account: named, the change still waits', await shown(overlay(page).getByText(/noa\.private@gmail\.com/)) && folders.length === 0);
       await shot(page, 'overlay-wrong-account');
+      check('…the card is the same size and place', await card() === cardBox, `${cardBox} → ${await card()}`);
       await page.waitForTimeout(400);
       check('…and the message stays', await overlay(page).getByText(/noa\.private@gmail\.com/).count() === 1);
       await googleIn(page, 'bank');
       check('a bank manager: told which account it is', await shown(overlay(page).getByText(/management center/)) && folders.length === 0);
       check('…and is not left signed in here', await page.evaluate(() => localStorage.getItem('lybi_manage_token')) === null);
+      await shot(page, 'overlay-manage-only');
       await googleIn(page, 'noa');
       check('the right account: the window closes by itself', await gone(overlay(page)));
       check('the save went out once, in the name of who signed in', await until(() => folders.length === 1) && folders[0].name === 'First' && log.filter(l => l.m === 'POST' && l.p === '/api/builder/workspaces').length === 1 && log.find(l => l.m === 'POST' && l.p === '/api/builder/workspaces').who === 'noa@lybi.ai');
@@ -281,8 +344,12 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await create('While down');
       await page.waitForTimeout(900);
       check('the database is down: no sign-in is asked for, the save waits', await overlay(page).count() === 0 && folders.length === 0);
+      const same = JSON.parse(cardBox);
+      check('it lasts: the same card says so, and that the change is kept', await shown(overlay(page).getByText(/isn.t answering/), 8000) && await overlay(page).getByText(/Your change is kept and will be saved/).count() === 1 && await overlay(page).locator('button').count() === 0);
+      { const b = JSON.parse(await card()); check('…in the same size and place', b.width === same.width && Math.abs(b.height - same.height) <= 2 && Math.abs(b.y - same.y) <= 1, `${cardBox} → ${JSON.stringify(b)}`); }
+      await shot(page, 'overlay-not-answering');
       failNext = null;
-      check('…and goes out by itself when it is back', await until(() => folders.length === 1 && folders[0].name === 'While down', 12000));
+      check('…and goes out by itself when it is back', await until(() => folders.length === 1 && folders[0].name === 'While down', 20000) && await gone(overlay(page)));
 
       folders.length = 0;
       await page.locator('[data-testid="person-menu"]').click();
@@ -396,7 +463,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
       await page.goto(`${now.url}/builder`);
       await shown(overlay(page));
+      check('nothing has loaded: the first screen', await page.locator('[data-first="1"]').count() === 1);
       await shot(page, 'first-screen');
+      await googleIn(page, 'wrong');
+      check('a wrong account there: named, on the same screen', await shown(page.locator('[data-first="1"]').getByText(/noa\.private@gmail\.com/)));
+      await shot(page, 'first-screen-wrong');
       await googleIn(page, 'noa');
       await shown(page.getByText('Demo').first());
       await page.getByRole('button', { name: /My AI link/ }).click();
@@ -469,7 +540,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       pushes.get(id)?.write('data: {"type":"proactive.message","messageId":9001}\n\n');
       check('a message the agent sends by itself still arrives', await shown(page.getByText('A thought of mine, unasked.'), 6000));
       USERS.delete(NAMED); CONVS.delete(id);
-      await askAcme(page, 'seven');
+      await askAcme(page, 'seven').catch(() => false);
       check('the account is deleted: sign-in, and told why', await shown(page.locator('.login-error'), 6000));
       check('…and the details are gone from this browser', (await sessionOf(page)) === null);
       USERS.set(NAMED, { id: 1, externalId: NAMED, name: 'Ronit', phone: '0501234567' });
@@ -496,6 +567,124 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
       await other.goto(`${now.url}/acme/live?embed=1`);
       check('the embed works', await shown(other.locator('textarea:visible').first(), 8000) && await askAcme(other, 'embedded'));
       await ctx2.close(); await ctx.close();
+    }
+
+    section('the V1 chats, with the lock on: what a visitor sees and calls is what it was');
+    {
+      const V1 = [['/freeda', 'freeda_'], ['/banking', 'banking_onboarder_'], ['/banking-v2', 'banking_onboarder_v2_'], ['/byline', 'byline_'], ['/compass', 'compass_'], ['/foreman', 'foreman_'], ['/tiktok', 'tiktok_'], ['/aspect/onezero/chat', 'onezero_'], ['/freeda?embed=true', 'freeda_']];
+      const NAME = { freeda: 'freeda', banking: 'banking', 'banking-v2': 'banking-v2', byline: 'byline', compass: 'compass', foreman: 'foreman', tiktok: 'tiktok' };
+      delete process.env.LYBI_ACCESS_CUSTOMER;
+      const id1 = 'manual_freeda_0501234567_1';
+      USERS.set(id1, { id: 2, externalId: id1, name: 'Ronit', phone: '0501234567' });
+      USERS.delete(NAMED);
+      // What a page asked for, as shapes, with the answer it got.
+      const watch = page => {
+        const seen = new Map();
+        page.on('response', r => {
+          const u = new URL(r.url());
+          if (u.port !== String(API_PORT) || r.request().method() === 'OPTIONS' || u.pathname.startsWith('/api/access')) return;
+          const shape = `${r.request().method()} ${u.pathname.replace(/(conv_|anon_|manual_)[^/]+/g, ':id').replace(/[0-9a-f]{8}-[0-9a-f-]{20,}/g, ':id').replace(/\/\d+/g, '/:n')}`;
+          seen.set(shape, r.status());
+        });
+        return seen;
+      };
+      const say1 = async (page, text) => {
+        const box = page.locator('textarea:visible').first();
+        if (!await shown(box, 8000)) return false;
+        await box.fill(text); await box.press('Enter');
+        return shown(page.getByText(`V1 says: ${text}`).last(), 8000);
+      };
+      const visit = async (m, url, prefix) => {
+        mode(m);
+        const ctx = await context(browser); const page = await ctx.newPage();
+        await page.addInitScript(p => { try { localStorage.setItem(`${p}language`, 'en'); } catch { /* */ } }, prefix);
+        const seen = watch(page);
+        await page.goto(`${now.url}${url}`);
+        const first = await say1(page, 'hello');
+        const second = first && await say1(page, 'again');
+        await page.reload();
+        const back = await shown(page.getByText('V1 says: again').last(), 8000);
+        await page.waitForTimeout(400);
+        const signIn = await overlay(page).count() + await page.locator('[data-testid="sign-in-reminder"]').count();
+        await ctx.close();
+        return { ok: first && second && back, seen, signIn };
+      };
+      for (const [url, prefix] of V1) {
+        const off = await visit('off', url, prefix);
+        const on = await visit('on', url, prefix);
+        check(`${url}: chats, and is there after a reload`, off.ok && on.ok, `${off.ok} ${on.ok}`);
+        const text = s => [...s].map(([k, v]) => `${v} ${k}`).sort().join('\n');
+        check(`${url}: the same calls with the same answers as with no lock (${on.seen.size})`, text(on.seen) === text(off.seen) && on.seen.size >= 4, `\noff:\n${text(off.seen)}\non:\n${text(on.seen)}`);
+        check(`${url}: no sign-in anywhere`, on.signIn === 0);
+      }
+      for (const a of Object.keys(NAME)) {
+        mode('on');
+        const ctx = await context(browser); const page = await ctx.newPage();
+        const seen = watch(page);
+        await page.goto(`${now.url}/${a}/login`);
+        await page.locator('input[type="text"]').first().fill('Ronit');
+        await page.locator('input[type="tel"]').first().fill('0501234567');
+        await page.locator('button[type="submit"]').click();
+        check(`/${a}/login → /${a}/chat: signs in and chats`, await say1(page, 'hi') && new URL(page.url()).pathname.startsWith(`/${a}/chat`), page.url());
+        await page.reload();
+        check('…and is there after a reload', await shown(page.getByText('V1 says: hi').last(), 8000));
+        check('…nothing it calls is refused', [...seen.values()].every(s => s < 400) && await overlay(page).count() === 0, JSON.stringify([...seen].filter(([, s]) => s >= 400)));
+        await ctx.close();
+      }
+      {
+        mode('on');
+        const ctx = await context(browser); const page = await ctx.newPage();
+        await page.addInitScript(() => { try { localStorage.setItem('freeda_language', 'en'); } catch { /* */ } });
+        const seen = watch(page);
+        await page.goto(`${now.url}/freeda`);
+        await say1(page, 'one'); await say1(page, 'two');
+        const menu = page.getByRole('button', { name: /toggle menu/i }).first();
+        await menu.click();
+        await page.locator('button[aria-label="Duplicate"],button[aria-label*="uplicate"]').first().click();
+        await page.getByRole('button', { name: /duplicate/i }).last().click().catch(() => {});
+        check('history: duplicate', await until(() => [...v1Convs.keys()].some(k => k.startsWith('conv_copy_'))));
+        await page.reload(); await shown(page.getByText('V1 says: two').last(), 8000);
+        await menu.click();
+        await page.locator('button[aria-label*="dit"]').first().click();
+        await page.locator('input[type="text"]:visible').first().fill('Renamed chat'); await page.keyboard.press('Enter');
+        check('history: rename', await until(() => [...v1Convs.values()].some(c => c.title === 'Renamed chat')));
+        await page.keyboard.press('Control+Shift+D');
+        await shown(page.getByText('DEBUG').first(), 4000);
+        await page.waitForTimeout(800);
+        const tools = [...seen].filter(([, s]) => s >= 400);
+        check('the debug tools of a V1 page are ours: refused to a visitor, and no sign-in pops up', tools.length > 0 && tools.every(([k, s]) => s === 401 && /\/(prompts|context|kb|profiler|crew-members|knowledge-bases)/.test(k)) && await overlay(page).count() === 0, JSON.stringify(tools));
+        // The same page for someone signed in at the Builder.
+        const tok = await (await fetch(`http://127.0.0.1:${API_PORT}/api/access/sign-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idToken: ID.noa }) })).json();
+        const b = await ctx.newPage();
+        await b.goto(`${now.url}/builder`);
+        await shown(overlay(b)); await googleIn(b, 'noa'); await gone(overlay(b)); await b.close();
+        check('signed in (sanity)', !!tok.token);
+        seen.clear();
+        await page.reload(); await shown(page.getByText('V1 says: two').last(), 8000);
+        await page.keyboard.press('Control+Shift+D');
+        await shown(page.getByText('DEBUG').first(), 4000);
+        await page.waitForTimeout(800);
+        check('…and open to a person of ours who is signed in to the Builder', [...seen].some(([k]) => /\/prompts/.test(k)) && [...seen.values()].every(s => s < 400), JSON.stringify([...seen].filter(([, s]) => s >= 400)));
+        await ctx.close();
+      }
+      {
+        // A data agent runs SQL on this server's database: not for a visitor.
+        const ctx = await context(browser); const page = await ctx.newPage();
+        const seen = watch(page);
+        await page.goto(`${now.url}/thestock`);
+        const said = await say1(page, 'hello');
+        check('a data agent does not answer a visitor', !said && [...seen].some(([k, s]) => k === 'POST /api/finance-assistant/stream' && s === 401), JSON.stringify([...seen]));
+        await ctx.close();
+      }
+      if (SRC) {
+        const dir = path.join(SRC, 'agents');
+        const agents = fs.readdirSync(dir).filter(f => f.endsWith('.config.ts')).map(f => fs.readFileSync(path.join(dir, f), 'utf8'))
+          .map(t => ({ name: (/agentName: '([^']+)'/.exec(t) || [])[1], data: /^ {2}database:/m.test(t) })).filter(a => a.name);
+        const want = agents.filter(a => !a.data).map(a => a.name).sort().join();
+        check('the policy lists exactly the pages\' agents that are not data agents', [...require('../access/policy').V1_AGENTS].sort().join() === want, want);
+      }
+      USERS.delete(id1);
+      USERS.set(NAMED, { id: 1, externalId: NAMED, name: 'Ronit', phone: '0501234567' });
     }
 
     if (OLD) {

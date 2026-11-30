@@ -399,7 +399,7 @@ class AdminService {
       })
       .returning();
 
-    console.log(`✅ Created manual user: ${newUser.id} (phone: ${phone})${hours ? ` — auto-suspends in ${hours} h` : ''}`);
+    console.log(`✅ Created manual user: ${newUser.id}${hours ? ` — auto-suspends in ${hours} h` : ''}`);
     return withSuspension(newUser);
   }
 

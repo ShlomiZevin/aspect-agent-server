@@ -82,7 +82,7 @@ async function principalOf(req, rule) {
 function opens(rule, p, req) {
   const get = ['GET', 'HEAD'].includes(req.method);
   switch (rule.access) {
-    case 'public': case 'own': case 'open': case 'customer':
+    case 'public': case 'own': case 'open': case 'customer': case 'v1':
       return true;
     case 'mcp':
       return p.kind === 'mcp';
@@ -159,7 +159,7 @@ async function gate(req, res, next) {
     // customer route reached with a staff credential: served as an outsider
     // it would run another version than the one on their screen.
     const standsOpen = ['public', 'own', 'open'].includes(rule.access)
-      || (rule.access === 'customer' && !carriesStaffCredential(req));
+      || (['customer', 'v1'].includes(rule.access) && !carriesStaffCredential(req));
     if (!settings.enforcing() || standsOpen) return next();
     if (rule.access === 'hidden') return refuse(req, res, rule, NONE);
     res.set('Retry-After', '3');

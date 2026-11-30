@@ -130,6 +130,8 @@ app.use('/api/access', access.router);
 
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
+// With the lock: the V1 chats stay open, and never reach a Builder conversation.
+if (access.settings.enabled()) app.use(access.v1Guard);
 app.use(express.static('public'));
 
 // Health check endpoint for App Engine Flexible
@@ -996,7 +998,7 @@ app.post('/api/user/link-phone', async (req, res) => {
     }
 
     // Get conversations for this user
-    const userConversations = await conversationService.getUserConversations(user.externalId, agentName || null);
+    const userConversations = await conversationService.getUserConversations(user.externalId, agentName || null, { v1Only: !!req.v1Only });
 
     res.json({
       userId: user.externalId,
@@ -1071,7 +1073,7 @@ app.get('/api/user/:userId/conversations', async (req, res) => {
   const { agentName } = req.query;
 
   try {
-    const conversations = await conversationService.getUserConversations(userId, agentName);
+    const conversations = await conversationService.getUserConversations(userId, agentName, { v1Only: !!req.v1Only });
     res.json({
       userId,
       count: conversations.length,
@@ -1138,7 +1140,7 @@ app.delete('/api/user/:userId/conversations', async (req, res) => {
   }
 
   try {
-    const result = await conversationService.deleteAllConversations(userId, agentName);
+    const result = await conversationService.deleteAllConversations(userId, agentName, { v1Only: !!req.v1Only });
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('❌ Error deleting all conversations:', err.message);

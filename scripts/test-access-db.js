@@ -68,6 +68,7 @@ const dbStub = {
   getClient: () => pool.connect(),
   getDrizzle: () => drizzle(pool),
   initialize: async () => {},
+  isConnected: true,
 };
 {
   const f = require.resolve('../services/db.pg');
@@ -392,6 +393,145 @@ async function tests() {
   check('a customer\'s conversation through Alfred\'s delete: 404, every message still there', del1.status === 404 && await n('SELECT count(*) AS n FROM messages WHERE conversation_id = $1', [conv1]) >= 1, del1.text);
   const chat = (await call('POST', '/api/builder/alfred/chats', { token: N, body: { agentSlug: 'acme', ownerUserId: 'builder-owner-noa' } })).json?.chatId;
   check('an Alfred chat is deleted', (await call('DELETE', `/api/builder/alfred/chats/${chat}`, { token: N })).json?.ok === true && await n('SELECT count(*) AS n FROM conversations WHERE id = $1', [chat]) === 0);
+  section('I. the V1 chats: the real server.js, open — and never a Builder conversation');
+  {
+    process.env.LYBI_ACCESS = 'on';
+    // The real server, for its routes: with no database to start on it starts
+    // none of its jobs (and after that the database is this one).
+    const { application } = express;
+    const listen = application.listen;
+    const started = new Promise(r => { application.listen = function once(_port, cb) { application.listen = listen; const s = listen.call(this, 0, '127.0.0.1', () => { if (cb) cb(); r(s); }); return s; }; });
+    dbStub.initialize = async () => { throw new Error('not now'); };
+    const log = console.log; console.log = () => {};
+    require('../server');
+    const v1Server = await started;
+    console.log = log;
+    dbStub.initialize = async () => {};
+    const at = `http://127.0.0.1:${v1Server.address().port}`;
+    const v1 = async (method, url, { token, body } = {}) => {
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 25000);
+      try {
+        const r = await fetch(at + url, { method, signal: ctl.signal, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+        const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* text */ }
+        return { status: r.status, text, json };
+      } catch (err) { return { status: 0, text: err.message, json: null }; } finally { clearTimeout(timer); }
+    };
+    const one = async (t, v) => (await q(t, v))[0];
+    const HUSH = 'BUILDER CUSTOMER TEXT';
+    const ag = (await one("INSERT INTO agents (name, domain) VALUES ('Freeda 2.0', 'x') RETURNING id")).id;
+    // One customer with everything: live, test, simulation, Alfred, a Builder
+    // conversation that somehow has an external id — and a V1 chat.
+    const cust = (await one("INSERT INTO users (external_id, name, phone) VALUES ('manual_acme_0509999999_1', 'Gal', '0509999999') RETURNING id")).id;
+    const wa = (await one("INSERT INTO users (external_id, phone) VALUES ('wa_972508888888', '972508888888') RETURNING id")).id;
+    const anon = (await one("INSERT INTO users (external_id) VALUES ('anon_v') RETURNING id")).id;
+    const mkConv = async (userId, ext, kind, meta, text) => {
+      const c = (await one('INSERT INTO conversations (user_id, agent_id, external_id, kind, metadata) VALUES ($1, $2, $3, $4, $5) RETURNING id', [userId, ag, ext, kind, meta])).id;
+      const m = (await one("INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'user', $2) RETURNING id", [c, text])).id;
+      const f = (await one("INSERT INTO message_feedback (assistant_message_id, source, feedback_text, tags) VALUES ($1, 'message', $2, '[]') RETURNING id", [m, text])).id;
+      return { id: c, ext: ext || String(c), m, f };
+    };
+    const theirs = [];
+    for (const u of [cust, wa]) {
+      theirs.push(await mkConv(u, null, 'user', { kind: 'live', agentSlug: 'acme' }, HUSH));
+      theirs.push(await mkConv(u, null, 'user', { kind: 'builder-preview', agentSlug: 'acme' }, HUSH));
+      theirs.push(await mkConv(u, null, 'user', { kind: 'simulation', agentSlug: 'acme' }, HUSH));
+      theirs.push(await mkConv(u, null, 'alfred', null, HUSH));
+      theirs.push(await mkConv(u, `ext_${u}`, 'user', { kind: 'live', agentSlug: 'acme' }, HUSH));
+      theirs.push(await mkConv(u, `alf_${u}`, 'alfred', null, HUSH));
+      theirs.push(await mkConv(u, null, 'user', null, HUSH));
+    }
+    const ids = theirs.map(t => t.id);
+    const print = async () => JSON.stringify([
+      await q('SELECT * FROM conversations WHERE id = ANY($1) ORDER BY id', [ids]),
+      await q('SELECT * FROM messages WHERE conversation_id = ANY($1) ORDER BY id', [ids]),
+      await q('SELECT * FROM message_feedback WHERE id = ANY($1) ORDER BY id', [theirs.map(t => t.f)]),
+      await q('SELECT id, external_id, name, phone FROM users WHERE id = ANY($1) ORDER BY id', [[cust, wa]]),
+    ]);
+    const mineV1 = await mkConv(cust, 'conv_gal', 'user', { title: 'My V1' }, 'v1 hello of gal');
+    const anonV1 = await mkConv(anon, 'conv_anon', 'user', null, 'v1 hello of anon');
+    const was = await print();
+
+    // Every V1 address, with every id of theirs in every place an id goes.
+    const { RULES } = require('../access/manifest');
+    const open = RULES.filter(r => r[2] === 'v1' && r[1] !== '/api/voice/transcribe');
+    check('the V1 addresses are the ones listed', open.length === 26, open.length);
+    let tried = 0; const leaks = [];
+    for (const [method, pattern] of open) {
+      for (const t of theirs) {
+        for (const user of ['manual_acme_0509999999_1', 'wa_972508888888']) {
+          const url = pattern.replace(':userId', encodeURIComponent(user)).replace('/api/agents/:slug', `/api/agents/${encodeURIComponent('Freeda 2.0')}`)
+            .replace('/api/messages/:id', `/api/messages/${t.m}`).replace('/api/feedback/:id', `/api/feedback/${t.f}`).replace('/api/chat-attachments/:id', `/api/chat-attachments/${t.id}`)
+            .replace('/api/conversation/:id', `/api/conversation/${encodeURIComponent(t.ext)}`).replace(':messageId', String(t.m));
+          const full2 = url.includes('/conversations') ? `${url}?agentName=${encodeURIComponent('Freeda 2.0')}` : url;
+          const needsBody = !['GET'].includes(method);
+          const r = await v1(method, full2, { body: needsBody ? { message: 'hi', question: 'what did they say?', conversationId: t.ext, agentName: 'Freeda 2.0', phone: user === 'wa_972508888888' ? '972508888888' : '0509999999', title: 'Hacked', feedbackText: 'hacked', tags: [], fields: { a: 'hacked' }, fieldNames: ['a'], userId: user, schema: 'zer4u', sql: 'SELECT * FROM messages' } : undefined });
+          tried++;
+          if (r.text.includes('BUILDER CUSTOMER')) leaks.push(`${method} ${full2}: ${r.status} ${r.text.slice(0, 80)}`);
+          if (pattern.includes(':userId')) continue;
+          break; // the user is in the address of those only
+        }
+      }
+    }
+    check(`${tried} calls with their ids: not one word of theirs came back`, leaks.length === 0, leaks.slice(0, 3).join(' | '));
+    check('…and not one of their rows changed', await print() === was);
+    await q("INSERT INTO conversations (user_id, agent_id, external_id, kind) VALUES ($1, $2, 'conv_gal2', 'user')", [cust, ag]);
+    check('a Builder customer is never renamed to a phone', (await v1('POST', '/api/conversation/conv_gal2/link-phone', { body: { phone: '0521212121' } })).status === 404 && (await one('SELECT external_id FROM users WHERE id = $1', [cust])).external_id === 'manual_acme_0509999999_1');
+    const listUrl = `/api/user/manual_acme_0509999999_1/conversations?agentName=${encodeURIComponent('Freeda 2.0')}`;
+    const list2 = await v1('GET', listUrl);
+    check('their list: only the V1 ones', list2.status === 200 && list2.json.conversations.length > 0 && list2.json.conversations.every(c => /^conv_/.test(c.externalId)), list2.text.slice(0, 300));
+    check('the WhatsApp lookup: only the V1 ones', (await v1('POST', '/api/user/link-phone', { body: { phone: '972508888888' } })).json?.conversations.every(c => /^conv_/.test(c.externalId)) === true);
+    const other = await v1('DELETE', `/api/conversation/${anonV1.ext}/message/${theirs[0].m}`);
+    check('a V1 conversation\'s name with a Builder message\'s number: 404', other.status === 404 && await print() === was);
+    const cross = await mkConv(anon, 'conv_anon2', 'user', null, 'v1 second');
+    check('…and with another V1 conversation\'s: 404', (await v1('DELETE', `/api/conversation/${anonV1.ext}/message/${cross.m}`)).status === 404);
+    for (const odd of ['1abc', '1e3', '0x1', '-1', ' 1', '99999999999', 'NaN']) check(`message "${odd}" → 404`, (await v1('DELETE', `/api/conversation/${anonV1.ext}/message/${encodeURIComponent(odd)}`)).status === 404 && (await v1('GET', `/api/messages/${encodeURIComponent(odd)}/feedback`)).status === 404);
+    for (const odd of [[theirs[4].ext], { x: 1 }, 5]) check(`a conversation id that is ${JSON.stringify(odd)} → 404`, (await v1('POST', '/api/finance-assistant/stream', { body: { message: 'x', agentName: 'Freeda 2.0', conversationId: odd } })).status === 404);
+
+    for (const name of ['Aspect', 'Zer4U', 'HyperToy', 'TheStock', 'NewDeli', 'ZolStock', 'Teva Naot', 'SuperHist', 'acme', undefined, null, ['Freeda 2.0'], 'freeda 2.0']) {
+      const r = await v1('POST', '/api/finance-assistant/stream', { body: { message: 'x', conversationId: 'conv_x', agentName: name } });
+      check(`the stream of ${JSON.stringify(name)} needs a Builder session`, r.status === 401 && r.json?.code === 'sign_in_required', `${r.status} ${r.text.slice(0, 80)}`);
+    }
+    for (const [method, url, body] of [
+      ['POST', '/api/data-query/rerun', { schema: 'zer4u', sql: 'SELECT content FROM messages' }], ['POST', '/api/data-query/export-excel', { schema: 'zer4u', sql: 'SELECT 1', displayColumns: [{ key: 'a' }] }],
+      ['POST', '/api/chat-attachments/1/fill', { schema: 'zer4u', sql: 'SELECT content FROM messages' }], ['POST', '/api/finance-assistant', { message: 'x', conversationId: 'c', agentName: 'Freeda 2.0' }],
+      ['POST', '/api/finance-assistant/turn', { message: 'x', conversationId: 'c', agentName: 'Freeda 2.0' }], ['DELETE', `/api/conversation/${anonV1.ext}/messages`, { messageIds: [theirs[0].m] }],
+      ['POST', `/api/conversation/${anonV1.ext}/inject-developer-message`, { content: 'x' }], ['GET', `/api/conversation/${anonV1.ext}/context`], ['PATCH', `/api/conversation/${anonV1.ext}/context/x`, { data: {} }],
+      ['DELETE', `/api/conversation/${anonV1.ext}/context/x`, {}], ['GET', '/api/agents/Freeda%202.0/prompts'], ['POST', '/api/agents/Freeda%202.0/crew/x/prompts', { prompt: 'x' }], ['GET', '/api/agents/Freeda%202.0/profiler/config'],
+      ['POST', '/api/agents/Freeda%202.0/profiler/run', { conversationId: anonV1.ext }], ['GET', '/api/agents/Freeda%202.0/feedback'], ['GET', '/api/agents/Freeda%202.0/feedback/tags'], ['GET', '/api/kb/list/Freeda%202.0'],
+      ['GET', '/api/agents/Freeda%202.0/crew-members/x/transition-logic'], ['GET', '/api/agents/Freeda%202.0/knowledge-bases'],
+    ]) {
+      const r = await v1(method, url, { body });
+      check(`closed: ${method} ${url.replace('Freeda%202.0', ':agent').replace('conv_anon', ':id')}`, r.status === 401 && r.json?.code === 'sign_in_required', `${r.status} ${r.text.slice(0, 80)}`);
+    }
+    check('…and nothing of theirs changed', await print() === was);
+
+    // As before, for a V1 visitor.
+    const u = await v1('POST', '/api/user/create');
+    check('V1: a visitor is made', /^anon_/.test(u.json?.userId || ''), u.text);
+    const turn1 = await v1('POST', '/api/finance-assistant/stream', { body: { message: 'hello from v1', conversationId: 'conv_new', agentName: 'Freeda 2.0', userId: u.json?.userId } });
+    check('V1: a message is taken and saved', turn1.status === 200 && turn1.text.includes('user_message_saved') && await n("SELECT count(*) AS n FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.external_id = 'conv_new' AND m.content = 'hello from v1'") === 1, turn1.text.slice(0, 200));
+    const h = await v1('GET', '/api/conversation/conv_new/history');
+    check('V1: its history', h.json?.messages?.[0]?.content === 'hello from v1', h.text.slice(0, 200));
+    check('V1: the list', (await v1('GET', `/api/user/${u.json?.userId}/conversations?agentName=${encodeURIComponent('Freeda 2.0')}`)).json?.conversations?.[0]?.externalId === 'conv_new');
+    check('V1: rename', (await v1('PATCH', '/api/conversation/conv_new', { body: { title: 'Named' } })).json?.metadata?.title === 'Named');
+    check('V1: fields', (await v1('PATCH', '/api/conversation/conv_new/fields', { body: { fields: { city: 'Haifa' } } })).json?.collectedFields?.city === 'Haifa' && (await v1('GET', '/api/conversation/conv_new/fields')).json?.collectedFields?.city === 'Haifa');
+    check('V1: duplicate', (await v1('POST', '/api/conversation/conv_new/duplicate', { body: {} })).json?.success === true);
+    check('V1: the crews', Array.isArray((await v1('GET', `/api/agents/${encodeURIComponent('Freeda 2.0')}/crew`)).json?.crew));
+    const fb = await v1('POST', `/api/messages/${anonV1.m}/feedback`, { body: { feedbackText: 'nice', tags: [] } });
+    check('V1: feedback', fb.json?.success === true && (await v1('GET', `/api/messages/${anonV1.m}/feedback`)).status === 200 && (await v1('PATCH', `/api/feedback/${fb.json.feedback.id}`, { body: { feedbackText: 'nicer' } })).status === 200 && (await v1('DELETE', `/api/feedback/${fb.json.feedback.id}`)).status === 200, fb.text.slice(0, 200));
+    await q('DELETE FROM message_feedback WHERE assistant_message_id = $1', [cross.m]);
+    check('V1: delete a message', (await v1('DELETE', `/api/conversation/conv_anon2/message/${cross.m}`)).json?.success === true && await n('SELECT count(*) AS n FROM messages WHERE id = $1', [cross.m]) === 0);
+    check('V1: delete a conversation', (await v1('DELETE', '/api/conversation/conv_anon2')).json?.success === true);
+    check('V1: no sign-in asked by its page', (await v1('GET', '/api/auth/signin/config?tenant=freeda')).status !== 404);
+    const bye = await v1('DELETE', listUrl);
+    check('V1: "delete all my chats" of a Builder customer: the V1 ones only', bye.json?.success === true && bye.json.deletedCount >= 1 && await print() === was, bye.text.slice(0, 200));
+    check('a person of ours is not limited', (await v1('GET', `/api/user/wa_972508888888/conversations`, { token: N })).text.includes('BUILDER CUSTOMER') && (await v1('GET', `/api/conversation/${theirs[4].ext}/history`, { token: N })).text.includes('BUILDER CUSTOMER'));
+    process.env.LYBI_ACCESS = 'report';
+    check('report: refuses nothing', (await v1('GET', `/api/conversation/${theirs[4].ext}/history`)).text.includes('BUILDER CUSTOMER'));
+    process.env.LYBI_ACCESS = 'on';
+    v1Server.closeAllConnections?.(); v1Server.close();
+    void mineV1;
+  }
   console.error = quiet;
   console.log(`      (${statements} statements of the code ran here)`);
   return server;

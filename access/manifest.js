@@ -9,6 +9,8 @@
  *   open      open FOR NOW by decision — listed, not forgotten
  *   customer  anyone, through access/runtimeGuard.js: outsiders reach only
  *             live conversations, the published version, no overrides
+ *   v1        anyone, through access/v1Guard.js: the V1 chats, never a
+ *             Builder agent's conversation
  *   staff     a Builder session, or a service key with scope 'full'
  *   builder   a Builder session only
  *   service   a service key with scope 'full' only
@@ -28,7 +30,7 @@
 const policy = require('./policy');
 
 const panel = which => (policy.OUTSIDER_PANELS[which] === 'read' ? 'customer' : 'staff');
-const v1 = policy.V1_CHATS === 'open' ? 'open' : 'staff';
+const v1 = policy.V1_CHATS === 'open' ? 'v1' : 'staff';
 
 const RULES = [
   // ── The lock itself, and what any client may know ─────────────────
@@ -93,6 +95,8 @@ const RULES = [
   ['*', '/api/taskboard/**', 'hidden'],
   ['*', '/api/release-notes/**', 'hidden'],
   ['*', '/api/management/**', 'hidden'],
+  // The V1 pages ask it on every load (the answer: no sign-in there).
+  ['GET', '/api/auth/signin/config', policy.V1_CHATS === 'open' ? 'open' : 'hidden'],
   ['*', '/api/auth/signin/**', 'hidden'],
   ['POST', '/api/aspect/contact', 'hidden'],
   ['*', '/webhook/**', 'hidden'],
@@ -123,17 +127,43 @@ const RULES = [
   ['*', '/api/load-tests/**', 'staff', { internal: true }],
 
   // ── The V1 chats — one switch (access/policy.js) ──────────────────
-  ['*', '/api/finance-assistant/**', v1],
-  ['*', '/api/conversation/**', v1],
-  ['*', '/api/user/**', v1],
+  // What a visitor's page calls, address by address.
+  ['POST', '/api/user/create', v1],
+  ['POST', '/api/user/link-phone', v1],
+  ['GET', '/api/user/:userId/conversations', v1],
+  ['DELETE', '/api/user/:userId/conversations', v1],
+  ['POST', '/api/finance-assistant/stream', v1],
+  ['GET', '/api/conversation/:id/history', v1],
+  ['PATCH', '/api/conversation/:id', v1],
+  ['DELETE', '/api/conversation/:id', v1],
+  ['POST', '/api/conversation/:id/duplicate', v1],
+  ['POST', '/api/conversation/:id/link-phone', v1],
+  ['DELETE', '/api/conversation/:id/message/:messageId', v1],
+  ['DELETE', '/api/conversation/:id/messages-from/:messageId', v1],
+  ['GET', '/api/conversation/:id/fields', v1],
+  ['PATCH', '/api/conversation/:id/fields', v1],
+  ['DELETE', '/api/conversation/:id/fields', v1],
   ['GET', '/api/agents/:slug/crew', v1],
-  ['GET', '/api/agents/:slug/feedback/tags/**', v1],
+  ['POST', '/api/agents/:slug/profiler/ask', v1],
+  ['GET', '/api/agents/:slug/feedback/tags/search', v1],
   ['POST', '/api/agents/:slug/feedback/general', v1],
-  ['*', '/api/messages/:id/feedback', v1],
-  ['*', '/api/feedback/:id', v1],
-  ['*', '/api/chat-attachments/**', v1],
+  ['GET', '/api/messages/:id/feedback', v1],
+  ['POST', '/api/messages/:id/feedback', v1],
+  ['PATCH', '/api/feedback/:id', v1],
+  ['DELETE', '/api/feedback/:id', v1],
+  ['POST', '/api/chat-attachments', v1],
+  ['POST', '/api/chat-attachments/:id/query', v1],
+  ['POST', '/api/chat-attachments/:id/fill', v1],
   ['POST', '/api/voice/transcribe', v1],
-  ['POST', '/api/data-query/**', v1],
+  // The rest of them are tools of ours.
+  ['*', '/api/user/**', 'staff'],
+  ['*', '/api/conversation/**', 'staff'],
+  ['*', '/api/finance-assistant/**', 'staff'],
+  ['*', '/api/messages/**', 'staff'],
+  ['*', '/api/feedback/**', 'staff'],
+  ['*', '/api/chat-attachments/**', 'staff'],
+  // Runs the SQL it is sent, on this server's own database.
+  ['*', '/api/data-query/**', 'staff'],
 
   // ── The rest of the Builder and Admin, named so the battery can tell
   //    "closed on purpose" from "nobody thought about it" ─────────────

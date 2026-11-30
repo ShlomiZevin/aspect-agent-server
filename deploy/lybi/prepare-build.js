@@ -47,6 +47,7 @@ const PATTERNS = [
   ['Google OAuth secret', /\bGOCSPX-[A-Za-z0-9_-]{20,}/],
   ['Pinecone key', /\bpcsk_[A-Za-z0-9_]{40,}/],
   ['GitHub token', /\b(?:ghp|gho|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{50,}/],
+  ['Lybi key', /\blybi_(?:svc|mcp)_[0-9a-f]{12}_[0-9a-f]{40,48}\b/],
   ['Notion token', /\b(?:ntn_[A-Za-z0-9]{40,}|secret_[A-Za-z0-9]{43}\b)/],
 ];
 // A key-shaped string that is a made-up one. Env-file values are never excused.
