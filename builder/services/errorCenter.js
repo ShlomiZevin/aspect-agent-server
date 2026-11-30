@@ -304,7 +304,16 @@ function errorFactsFromUrl(url) {
 
 /** Express error middleware — mount after the routes. */
 function expressCatchAll() {
-  return (err, req, res, next) => {
+  return (caught, req, res, next) => {
+    // A body the server could not parse: the parser's error quotes it, so it
+    // may hold the customer's words. Everything from here on (the record, and
+    // Express's own console line) gets an error without them.
+    let err = caught;
+    const body = err && typeof err.type === 'string' && /^(entity|encoding|charset|request|stream|parameters)\./.test(err.type);
+    if (body) {
+      err = Object.assign(new Error(`the request body could not be read (${caught.type})`), { status: caught.status, statusCode: caught.statusCode, type: caught.type });
+      err.stack = `Error: ${err.message}`;
+    }
     if (!wasRecorded(err)) {
       record(err, {
         area: 'server',

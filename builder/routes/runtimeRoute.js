@@ -1031,6 +1031,11 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
   if (!ownerUserId || !userMessage) {
     return res.status(400).json({ error: 'Missing ownerUserId or userMessage' });
   }
+  // Text only: an object or a list would pass the data protection check
+  // unread and still be stored as text (#986).
+  if (typeof userMessage !== 'string') {
+    return res.status(400).json({ error: 'userMessage must be text' });
+  }
 
   // SSE headers (match the existing pattern in server.js).
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
