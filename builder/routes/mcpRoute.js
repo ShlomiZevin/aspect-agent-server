@@ -76,6 +76,8 @@ const mcpTriggers = require('../services/mcpTriggers');
 const crewTree = require('../services/crewTree');
 const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
+const fieldSetup = require('../services/fieldSetup');
+const { safeError } = require('../../services/safeError');
 const protectionEvents = require('../services/protectionEvents');
 const access = require('../../access');
 const people = require('../../access/people');
@@ -385,6 +387,7 @@ saved for the others unless the person passes it on.
 | **How its crews are grouped in the Builder's CREWS list** — the manual tree (which crew is shown under which), display only | \`${base}/agents/<slug>/crew-tree\` |
 | **Its model route** — Direct (our provider keys) or Vertex (every model call through Google Vertex AI), whether Vertex is set up on this server, and every add-on whose model can't run on Vertex | \`${base}/agents/<slug>/model-route\` |
 | **Its data protection** — on/off, each detector (ID, card, IBAN, …), the message the customer sees, every crew's exception and what is checked in each crew | \`${base}/agents/<slug>/data-protection\` |
+| **Its field setup** — for every field: what the next steps get, what is saved, and what happens to the customer's message it was written in | \`${base}/agents/<slug>/field-setup\` |
 | Messages its data protection stopped — per detector, browser vs server, how many the customer reported as a mistake, latest rows (never the text) | \`${base}/agents/<slug>/protection-events?days=30\` |
 | The data protection detectors — what each one matches, its default | \`${base}/protection/detectors\` |
 | **Its Spec** — project, agent and crew specs, the text of every file attached to the agent's Spec, and the notes & files on each Targeted KB (the author's knowledge map). What the person wants the agent to be; read it before designing anything. Never seen by the running agent | \`${base}/agents/<slug>/spec\` |
@@ -524,6 +527,44 @@ whose crews must collect that data (an account-opening agent collects the
 ID, phone and email): give that crew an exception first. A simulated turn
 that was stopped comes back with \`blocked\` (detectors) and the fixed
 message as its reply; nothing of it is in the conversation.
+
+**Field setup — what happens to a field AFTER it was collected.** Per field
+(\`handling\` on the field definition, agent or crew; absent = as always),
+three choices:
+
+- \`steps\` — what the next steps get from the field: \`value\` · \`part\` (the
+  last 4 digits, or the first word) · \`code\` (a code that stands for it in
+  this conversation) · \`nothing\` (only that it was collected). Prompts see
+  it in \`{{field:…}}\`, \`{{memory}}\`, \`{{tag:…:values}}\`; an extractor is
+  told only "[collected]", and \`{{dc:…}}\` of such a field injects nothing
+  (the run says \`withheld\`).
+- \`save\` — what is kept in the conversation's memory: \`value\` · \`steps\` (only
+  what the steps got) · \`none\` (only that it was collected).
+- \`message\` — the customer's message it was written in, when the turn is
+  over: \`keep\` · \`hide\` (the words, where they are written as collected;
+  Explicit String / Integer fields only) · \`remove\` (its whole text; if the
+  words are not found, this turn's message). The same words in the reply of
+  that turn are hidden too, and that turn's run records are emptied.
+
+Be exact with the person about what this is NOT: the model reads the message
+when it arrives, to collect the field, so never say the model does not get it.
+Rules, transitions and filters read what is SAVED: in the turn that collected
+the field they have the value, later only if it is kept ("fields collected"
+holds either way). Replies of other turns, summaries, panels and logs stay.
+
+\`\`\`
+GET  ${base}/agents/<slug>/field-setup
+POST ${base}/agents/<slug>/field-setup
+{ "field": "full_name", "handling": { "steps": "part", "message": "hide" } }   # only what you send; null = as always
+\`\`\`
+
+A new version, not live until published (an agent or crew that was never
+published runs its active version: there it applies at once, and the answer
+says so). A body you POST with a field that does not mention \`handling\` keeps
+it; \`null\` removes it. What happened to a message is on the run and in the
+export (\`fieldHandling\`: hidden · removed · removed_turn · not_found ·
+recollected · not_done); a refused write is in \`rejectedWrites\` with its
+reason.
 
 **Guardrail add-on — a model checks the reply (\`pluginId: "guardrail"\`).**
 A normal add-on in a crew's chain (full config on \`${base}/addons\`). After
@@ -1670,6 +1711,10 @@ router.post('/agents/:slug', async (req, res) => {
         );
       }
       body = kept.body;
+      // Field setup (#1022): same keep-rule, field by field.
+      const fields = keepFieldSetup(req, agent, body);
+      if (fields.refusal) return res.status(400).type('text/plain').send(fields.refusal);
+      body = fields.body;
     }
     await saveAsNewVersion({
       res,
@@ -1715,6 +1760,10 @@ router.post('/agents/:slug/crews/:crewId', async (req, res) => {
         );
       }
       body = kept.body;
+      // Field setup (#1022): same keep-rule, field by field.
+      const fields = keepFieldSetup(req, agent, body);
+      if (fields.refusal) return res.status(400).type('text/plain').send(fields.refusal);
+      body = fields.body;
     }
     await saveCrewAsNewVersion({ res, agent, crew, body, description: req.body?.description });
   } catch (err) {
@@ -1755,6 +1804,80 @@ async function saveCrewAsNewVersion({ res, agent, crew, body, description, extra
     activateFn: ({ versionId }) => builderProjects.setCrewActive({ crewId: crew.id, versionId }),
   });
 }
+
+// ─── Field setup (task #1022) ──────────────────────────────────────
+//
+// What happens to a field after it was collected: `handling` on the field
+// definition. The rules are builder/runtime/fieldHandling.js, reading and
+// changing is builder/services/fieldSetup.js (shared with the management
+// center); this is only their text.
+
+function keepFieldSetup(req, agent, body) {
+  const kept = fieldSetup.keep(body, [agent, ...(agent.crews || [])]);
+  if (!kept.problems) return { body: kept.body };
+  return { refusal: `Nothing saved — field setup has problems:\n- ${kept.problems.join('\n- ')}\n\nLeave \`handling\` out of a field to keep its current setup (or use POST ${urls(req).base}/agents/${agent.slug}/field-setup).` };
+}
+
+const HANDLING_WORDS = {
+  steps: { value: 'the value', part: 'part of it (last 4 digits, or the first word)', code: 'a code instead', nothing: 'nothing (only that it was collected)' },
+  save: { value: 'the value', steps: 'only what the steps got', none: 'not saved (only that it was collected)' },
+  message: { keep: 'keep', hide: 'hide the value in it', remove: 'remove its text' },
+};
+
+function fieldSetupLines(base, v) {
+  const lines = [`Version v${v.version} (the active, editable one).`, ''];
+  const groups = new Map();
+  for (const f of v.fields) {
+    const key = f.crewId ? `Crew ${f.crewName} (${f.crewId})` : 'The agent';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  }
+  if (groups.size === 0) lines.push('This agent has no fields.');
+  for (const [title, fields] of groups) {
+    lines.push(`${title}${fields[0].live === 'at_once' ? ' — never published, so customers run the active version: a change here applies AT ONCE' : ''}:`);
+    for (const f of fields) {
+      lines.push(!f.canHandle ? `- ${f.field} — pinned: set by the author, nothing to set up`
+        : `- ${f.field} (${f.source} ${f.type})${f.set ? '' : ' — as always'}: next steps get ${HANDLING_WORDS.steps[f.handling.steps]} · saved: ${HANDLING_WORDS.save[f.handling.save]} · the message: ${HANDLING_WORDS.message[f.handling.message]}${f.canHide ? '' : ' (hide not possible: only an Explicit String or Integer)'}`);
+    }
+    lines.push('');
+  }
+  lines.push(
+    `Change: POST ${base}/agents/${v.agent.slug}/field-setup { "field": "<name>", "handling": { "steps"?, "save"?, "message"? } } — only the keys you send; null = back to as always. Several at once: { "changes": [ { "field", "handling", "crew"? } ] }. "crew" (its id, or null for the agent) only when the name exists in more than one place.`,
+    'Every change is a new active version. Customers get it after Publish, except where it says AT ONCE.',
+  );
+  return lines;
+}
+
+function fieldSetupFail(res, err, what) {
+  if (err instanceof fieldSetup.FieldSetupError) {
+    return res.status(err.status).type('text/plain').send(`${err.status === 404 ? '' : 'Nothing saved — '}${err.message}`);
+  }
+  console.error(`[builder-mcp] ${what} failed:`, safeError(err));
+  return res.status(500).type('text/plain').send(`Could not ${what}.`);
+}
+
+router.get('/agents/:slug/field-setup', async (req, res) => {
+  try {
+    const v = await fieldSetup.read({ slug: req.params.slug });
+    sendText(res, [`# Field setup of ${v.agent.name}`, '', ...fieldSetupLines(urls(req).base, v)].join('\n'));
+  } catch (err) { fieldSetupFail(res, err, 'read the field setup'); }
+});
+
+router.post('/agents/:slug/field-setup', async (req, res) => {
+  try {
+    const input = req.body || {};
+    const unknown = Object.keys(input).filter(k => !['field', 'crew', 'handling', 'changes', 'description'].includes(k));
+    if (unknown.length) return res.status(400).type('text/plain').send(`Nothing saved — unknown key(s): ${unknown.join(', ')}. Send { field, handling, crew? } or { changes: [...] }, and optionally description.`);
+    const list = Array.isArray(input.changes) ? input.changes : [input];
+    const changes = list.map(c => ({ field: c && c.field, handling: c && c.handling, ...(c && Object.prototype.hasOwnProperty.call(c, 'crew') ? { crewId: c.crew } : {}) }));
+    const v = await fieldSetup.change({ slug: req.params.slug, changes, description: input.description ? String(input.description) : null });
+    sendText(res, [
+      v.saved ? `Saved as v${v.version}: ${v.changed.map(c => c.field).join(', ')}. The Builder opens it. Publishing is a separate step you cannot reach.` : 'Nothing to change.',
+      '',
+      ...fieldSetupLines(urls(req).base, v),
+    ].join('\n'));
+  } catch (err) { fieldSetupFail(res, err, 'change the field setup'); }
+});
 
 // ─── Data protection (task #986) ───────────────────────────────────
 //

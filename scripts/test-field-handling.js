@@ -7,6 +7,8 @@
  * scripted model that records every prompt and history it was given.
  *
  *   node scripts/test-field-handling.js
+ *   TEST_PG_URL=... node scripts/test-field-handling.js --races
+ *        only section L, on a real Postgres
  *   node scripts/test-field-handling.js --dump <server folder>
  *        prints what an agent WITHOUT field setup is given and writes, on the
  *        code of that folder — run it on two versions and compare
@@ -20,6 +22,8 @@
  *   G. the leak search: exactly what the page promises, and what it says stays
  *   H. a set value, a starting value, a proactive turn, a crash
  *   I. an agent without field setup: the same objects, no new key, no new query
+ *   K. the Builder MCP and the service behind it: read, change, conflict, keep-rule
+ *   L. two connections at once (a real Postgres only, TEST_PG_URL)
  *   J. the routes: a set value, starting values, what the customer is shown
  */
 
@@ -54,6 +58,28 @@ function loadPglite() {
 }
 let E = null;
 const statements = [];
+
+/**
+ * A REAL Postgres named by TEST_PG_URL: a local one, or the empty database
+ * lybi_test. Everything happens in a schema of our own, made here and dropped
+ * here; never in one that was there before.
+ */
+async function realEngine(url) {
+  const u = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && u.pathname !== '/lybi_test') throw new Error('TEST_PG_URL must be a local Postgres, or the database named lybi_test');
+  const { Pool } = require('pg');
+  const schema = `fields_test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const admin = new Pool({ connectionString: url, max: 1 });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const pool = new Pool({ connectionString: url, max: 6, options: `-c search_path=${schema}` });
+  const track = f => (t, v) => { statements.push(typeof t === 'string' ? t : t.text); return f(t, v); };
+  return {
+    real: true, query: track((t, v) => pool.query(t, v)),
+    connect: async () => { const c = await pool.connect(); return { query: track((t, v) => c.query(t, v)), release: () => c.release() }; },
+    close: async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); },
+    empty: async () => { for (const { t } of (await admin.query('SELECT table_name AS t FROM information_schema.tables WHERE table_schema = $1', [schema])).rows) await admin.query(`DROP TABLE ${schema}.${t} CASCADE`); },
+  };
+}
 function engine() {
   const lite = new (loadPglite())();
   const RAW = { 1114: v => v, 1184: v => v, 1082: v => v, 1186: v => v };
@@ -103,13 +129,16 @@ function ddlOf(table) {
 }
 const one = async (sql, v) => (await E.query(sql, v)).rows[0];
 async function fresh() {
-  if (E) await E.close();
-  E = engine();
+  if (process.env.TEST_PG_URL && E) await E.empty();
+  else {
+    if (E) await E.close();
+    E = process.env.TEST_PG_URL ? await realEngine(process.env.TEST_PG_URL) : engine();
+  }
   const all = [...Object.values(need('db/schema')), ...Object.values(need('db/schema/builder'))].filter(isTable);
   const seen = new Set();
   for (const t of all) {
     const n = getTableConfig(t).name;
-    if (seen.has(n) || !['agents', 'users', 'conversations', 'messages', 'thinking_steps', 'message_feedback', 'context_data', 'llm_usage', 'addon_runs', 'trigger_events', 'error_events', 'protection_events', 'provider_config'].includes(n)) continue;
+    if (seen.has(n) || !['agents', 'users', 'conversations', 'messages', 'thinking_steps', 'message_feedback', 'context_data', 'llm_usage', 'addon_runs', 'trigger_events', 'error_events', 'protection_events', 'provider_config', 'builder_projects', 'builder_workspaces', 'builder_agents', 'builder_agent_versions', 'builder_crews', 'builder_crew_versions', 'kb_links'].includes(n)) continue;
     seen.add(n);
     await E.query(ddlOf(t));
   }
@@ -817,6 +846,165 @@ async function messageTests() {
   }
 }
 
+// ─── K. The setup service and the MCP ──────────────────────────────
+
+async function setupWorld({ published = true } = {}) {
+  await fresh();
+  const body = { name: 'Acme', slug: 'acme', spec: '', persona: 'P', fields: fieldsOf({ income: { steps: 'code' } }), enums: [CITY], domains: [], parameters: [], personas: [], snippets: [], cortex: [], defaultCrewId: 'cr' };
+  const pin = { id: 'f_pin', name: 'bank', type: 'enum', enumType: 'en_city', source: 'pinned', defaultValue: 'haifa' };
+  const crew = { name: 'Main', description: '', spec: '', addons: [addon('extract', 'field-extractor')], fields: [{ id: 'c1', name: 'employer', type: 'string', source: 'explicit' }, pin, { id: 'c2', name: 'city', type: 'string', source: 'explicit' }] };
+  const other = { name: 'Other', description: '', spec: '', addons: [], fields: [{ id: 'o1', name: 'shoe', type: 'int', source: 'explicit' }] };
+  await E.query(`INSERT INTO builder_projects (id, name, owner_user_id) VALUES ('pr','Acme','o')`);
+  await E.query(`INSERT INTO builder_agents (id, project_id, slug, viewing_version_id, active_version_id, published_version_id) VALUES ('ag','pr','acme','v1','v1',$1)`, [published ? 'v1' : null]);
+  await E.query(`INSERT INTO builder_agent_versions (id, agent_id, number, body) VALUES ('v1','ag',4,$1)`, [JSON.stringify(body)]);
+  for (const [id, b] of [['cr', crew], ['ot', other]]) {
+    await E.query(`INSERT INTO builder_crews (id, agent_id, position, viewing_version_id, active_version_id, published_version_id) VALUES ($1,'ag',0,$2,$2,$3)`, [id, `v_${id}`, published ? `v_${id}` : null]);
+    await E.query(`INSERT INTO builder_crew_versions (id, crew_id, number, body) VALUES ($1,$2,4,$3)`, [`v_${id}`, id, JSON.stringify(b)]);
+  }
+  return { body, crew, other };
+}
+const activeBody = async (kind, id) => (await one(`SELECT v.body, v.number, p.active_version_id, p.viewing_version_id, p.published_version_id FROM builder_${kind}s p JOIN builder_${kind}_versions v ON v.id = p.active_version_id WHERE p.id = $1`, [id]));
+
+async function setupTests() {
+  section('K. The setup service');
+  const S = need('builder/services/fieldSetup');
+  const refusal = async p => { try { await p; return null; } catch (e) { return `${e.status}/${e.code}`; } };
+  let w = await setupWorld();
+  let v = await S.read({ slug: 'acme' });
+  const row = (x, f, crewId = null) => x.fields.find(y => y.field === f && y.crewId === crewId);
+  check('reads every field of the agent and of every crew, with what really applies', v.fields.length === 9 && v.version === 4 && row(v, 'income').handling.steps === 'code' && row(v, 'income').set && !row(v, 'full_name').set && row(v, 'employer', 'cr').crewName === 'Main' && row(v, 'shoe', 'ot').canHide, v.fields);
+  check('…what may be chosen', row(v, 'full_name').canHide && !row(v, 'city').canHide && !row(v, 'mood').canHide && !row(v, 'bank', 'cr').canHandle);
+  check('…and that customers get a change after Publish', v.fields.every(f => f.live === 'after_publish'));
+  check('reading writes nothing', (await one('SELECT count(*)::int n FROM builder_agent_versions')).n === 1);
+  const untouched = JSON.stringify((await one("SELECT body FROM builder_agent_versions WHERE id = 'v1'")).body);
+
+  let r = await S.change({ slug: 'acme', changes: [{ field: 'full_name', handling: { steps: 'part', message: 'hide' } }], token: v.token, description: 'noa' });
+  let a = await activeBody('agent', 'ag');
+  check('a change is a new active version; the published one did not move', r.saved && a.number === 5 && a.active_version_id === a.viewing_version_id && a.active_version_id !== 'v1' && a.published_version_id === 'v1' && r.version === 5, a);
+  check('…that differs from the last active one only by that field', (() => { const x = JSON.parse(JSON.stringify(a.body)); const f = x.fields.find(y => y.name === 'full_name'); const ok = JSON.stringify(f.handling) === '{"steps":"part","message":"hide"}'; delete f.handling; return ok && JSON.stringify(x.fields) === JSON.stringify(JSON.parse(untouched).fields) && JSON.stringify({ ...x, fields: 0 }) === JSON.stringify({ ...JSON.parse(untouched), fields: 0 }); })(), a.body);
+  check('…the old version is exactly as it was', JSON.stringify((await one("SELECT body FROM builder_agent_versions WHERE id = 'v1'")).body) === untouched);
+  check('…and crews whose fields did not change got no version', (await one('SELECT count(*)::int n FROM builder_crew_versions')).n === 2);
+  check('the answer is what is now saved, with its new token', row(r, 'full_name').handling.message === 'hide' && r.token !== v.token && r.token === (await S.read({ slug: 'acme' })).token);
+
+  check('an old token: conflict, nothing saved', (await refusal(S.change({ slug: 'acme', changes: [{ field: 'mood', handling: { steps: 'nothing' } }], token: v.token }))) === '409/changed' && (await activeBody('agent', 'ag')).number === 5);
+  v = await S.read({ slug: 'acme' });
+  await E.query("UPDATE builder_agent_versions SET body = jsonb_set(body, '{persona}', '\"changed in place\"') WHERE number = 5");
+  check('a body saved in place (same version): conflict too', (await refusal(S.change({ slug: 'acme', changes: [{ field: 'mood', handling: { steps: 'nothing' } }], token: v.token }))) === '409/changed');
+  v = await S.read({ slug: 'acme' });
+  await E.query("UPDATE builder_crew_versions SET body = jsonb_set(body, '{name}', '\"Renamed\"') WHERE id = 'v_ot'");
+  check('a crew changed meanwhile: conflict too', (await refusal(S.change({ slug: 'acme', changes: [{ field: 'mood', handling: { steps: 'nothing' } }], token: v.token }))) === '409/changed');
+  r = await S.change({ slug: 'acme', changes: [{ field: 'mood', handling: { steps: 'nothing' } }] });
+  a = await activeBody('agent', 'ag');
+  check('without a token it starts from the latest active version, in-place edits included', r.saved && a.body.persona === 'changed in place' && a.number === 6);
+
+  r = await S.change({ slug: 'acme', changes: [{ field: 'employer', handling: { save: 'none' } }, { field: 'shoe', handling: { message: 'remove' } }, { field: 'income', handling: null }] });
+  a = await activeBody('agent', 'ag');
+  const c1 = await activeBody('crew', 'cr'); const c2 = await activeBody('crew', 'ot');
+  check('agent and crews in one change: one shared number, all active', a.number === 7 && c1.number === 7 && c2.number === 7 && c1.body.fields[0].handling.save === 'none' && c2.body.fields[0].handling.message === 'remove' && !('handling' in a.body.fields.find(f => f.name === 'income')));
+  check('…the crews\' other parts are as they were', c1.body.addons.length === 1 && c2.body.name === 'Renamed' && c1.published_version_id === 'v_cr');
+  r = await S.change({ slug: 'acme', changes: [{ field: 'employer', handling: { steps: 'code' } }] });
+  check('only the keys sent change', JSON.stringify(row(r, 'employer', 'cr').handling) === JSON.stringify({ steps: 'code', save: 'none', message: 'keep' }));
+  r = await S.change({ slug: 'acme', changes: [{ field: 'employer', handling: { steps: null } }] });
+  check('a key sent as null goes back to its default', row(r, 'employer', 'cr').handling.steps === 'value' && row(r, 'employer', 'cr').handling.save === 'none');
+  const n0 = (await one('SELECT count(*)::int n FROM builder_agent_versions')).n;
+  r = await S.change({ slug: 'acme', changes: [{ field: 'employer', handling: { save: 'none' } }] });
+  check('nothing to change: no new version', r.saved === false && (await one('SELECT count(*)::int n FROM builder_agent_versions')).n === n0);
+  for (const [what, changes, code] of [
+    ['no such field', [{ field: 'nope', handling: {} }], '400/bad_change'],
+    ['a field with that name in two places', [{ field: 'city', handling: { steps: 'code' } }], '400/bad_change'],
+    ['hide on a choice', [{ field: 'city', crewId: null, handling: { message: 'hide' } }], '400/bad_change'],
+    ['a pinned field', [{ field: 'bank', handling: { steps: 'code' } }], '400/bad_change'],
+    ['a wrong value', [{ field: 'mood', handling: { save: 'maybe' } }], '400/bad_change'],
+    ['an unknown key', [{ field: 'mood', handling: { hide: true } }], '400/bad_change'],
+    ['not an object', [{ field: 'mood', handling: 'hide' }], '400/bad_change'],
+    ['no field name', [{ handling: {} }], '400/bad_change'],
+    ['no changes', [], '400/bad_change'],
+    ['one good and one bad: nothing is saved', [{ field: 'mood', handling: { save: 'none' } }, { field: 'nope', handling: {} }], '400/bad_change'],
+  ]) check(`refused: ${what}`, (await refusal(S.change({ slug: 'acme', changes }))) === code && (await one('SELECT count(*)::int n FROM builder_agent_versions')).n === n0);
+  check('refused: no such agent', (await refusal(S.read({ slug: 'nope' }))) === '404/no_agent' && (await refusal(S.change({ slug: 'nope', changes: [{ field: 'x', handling: {} }] }))) === '404/no_agent');
+  r = await S.change({ slug: 'acme', changes: [{ field: 'city', crewId: 'cr', handling: { message: 'hide' } }] });
+  check('a name in two places: the crew says which', row(r, 'city', 'cr').handling.message === 'hide' && !row(r, 'city').set);
+  failOn = /insert into "builder_agent_versions"/i;
+  const crewsBefore = (await one('SELECT count(*)::int n FROM builder_crew_versions')).n;
+  check('all or nothing: the database failed, the crew version is not there either', (await refusal(S.change({ slug: 'acme', changes: [{ field: 'shoe', handling: { save: 'none' } }] }))) !== null && (await one('SELECT count(*)::int n FROM builder_crew_versions')).n === crewsBefore);
+  failOn = null;
+  w = await setupWorld({ published: false });
+  check('never published: it says a change applies at once', (await S.read({ slug: 'acme' })).fields.every(f => f.live === 'at_once'));
+  await E.query("UPDATE builder_agents SET published_version_id = 'v1'");
+  v = await S.read({ slug: 'acme' });
+  check('…separately for the agent and each crew', row(v, 'mood').live === 'after_publish' && row(v, 'shoe', 'ot').live === 'at_once');
+
+  section('K. The keep-rule');
+  const cur = [{ fields: fieldsOf({ full_name: { steps: 'part' }, income: { save: 'none' } }) }, { fields: [{ id: 'c1', name: 'employer', type: 'string', source: 'explicit', handling: { message: 'hide' } }] }];
+  const bare = () => ({ name: 'x', fields: fieldsOf({}) });
+  const f = (b, n) => b.body.fields.find(x => x.name === n);
+  let k = S.keep(bare(), cur);
+  check('a body that does not mention it keeps it', f(k, 'full_name').handling.steps === 'part' && f(k, 'income').handling.save === 'none' && !('handling' in f(k, 'mood')));
+  k = S.keep({ fields: [{ id: 'f_name', name: 'renamed', type: 'string', source: 'explicit' }] }, cur);
+  check('…for a renamed field (same id)', f(k, 'renamed').handling.steps === 'part');
+  k = S.keep({ fields: [{ id: 'new', name: 'employer', type: 'string', source: 'explicit' }] }, cur);
+  check('…for a field that moved from a crew', f(k, 'employer').handling.message === 'hide');
+  k = S.keep({ fields: [{ ...fieldsOf({})[0], handling: null }, { ...fieldsOf({})[1], handling: { save: 'value' } }] }, cur);
+  check('null, or all defaults, removes it', !('handling' in f(k, 'full_name')) && !('handling' in f(k, 'income')));
+  check('a wrong one is refused', S.keep({ fields: [{ ...fieldsOf({})[0], handling: { steps: 'x' } }] }, cur).problems.length === 1);
+  check('kept, but the field became a choice: refused, not silently dropped', /kept from the current version/.test(S.keep({ fields: [{ id: 'c1', name: 'employer', type: 'enum', source: 'explicit' }] }, cur).problems[0]));
+  check('a body without fields passes as it is', S.keep({ name: 'x' }, cur).body.name === 'x' && !('fields' in S.keep({ name: 'x' }, cur).body));
+  const same = bare(); check('no setup anywhere: the same content', JSON.stringify(S.keep(same, [{ fields: fieldsOf({}) }]).body) === JSON.stringify(same));
+
+  section('K. The Builder MCP');
+  await setupWorld();
+  const express = require('express');
+  const bpPath = require.resolve(path.join(SERVER, 'builder/services/builderProjects'));
+  const app = express();
+  app.use(express.json());
+  quiet(true);
+  app.use('/builder/mcp', need('builder/routes/mcpRoute'));
+  quiet(false);
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/builder/mcp`;
+  const call = async (method, p, body) => { const x = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: x.status, text: await x.text() }; };
+  let t = await call('GET', '');
+  check('the entry page teaches it, with the honest limits', t.text.includes('/agents/<slug>/field-setup') && /never say the model does not get it/.test(t.text) && /Replies of other turns, summaries, panels and logs stay/.test(t.text));
+  t = await call('GET', '/agents/acme/field-setup');
+  check('GET: every field in words', t.status === 200 && /income \(explicit int\): next steps get a code instead/.test(t.text) && /employer \(explicit string\) — as always/.test(t.text) && /bank — pinned/.test(t.text) && /Crew Main \(cr\)/.test(t.text) && !/AT ONCE:/.test(t.text), t.text);
+  t = await call('POST', '/agents/acme/field-setup', { field: 'employer', handling: { steps: 'code', save: 'steps' }, description: 'why' });
+  check('POST: saved as a new version, shown back', t.status === 200 && /Saved as v5: employer/.test(t.text) && /employer \(explicit string\): next steps get a code instead · saved: only what the steps got/.test(t.text) && (await activeBody('crew', 'cr')).body.fields[0].handling.save === 'steps', t.text);
+  t = await call('POST', '/agents/acme/field-setup', { changes: [{ field: 'mood', handling: { save: 'none' } }, { field: 'city', crew: 'cr', handling: { message: 'hide' } }] });
+  check('POST: several at once, a crew by its id', t.status === 200 && (await activeBody('crew', 'cr')).body.fields[2].handling.message === 'hide' && (await activeBody('agent', 'ag')).body.fields.find(x => x.name === 'mood').handling.save === 'none', t.text);
+  t = await call('POST', '/agents/acme/field-setup', { field: 'city', handling: { message: 'hide' } });
+  check('POST: refused with the reason, nothing saved', t.status === 400 && /Nothing saved/.test(t.text) && /say which/.test(t.text));
+  t = await call('POST', '/agents/acme/field-setup', { field: 'mood', steps: 'code' });
+  check('POST: an unknown key is refused', t.status === 400 && /unknown key\(s\): steps/.test(t.text));
+  check('no such agent → 404', (await call('GET', '/agents/nope/field-setup')).status === 404);
+  const whole = JSON.parse(JSON.stringify((await activeBody('agent', 'ag')).body));
+  for (const x of whole.fields) delete x.handling;
+  quiet(true); t = await call('POST', '/agents/acme', { body: whole }); quiet(false);
+  check('a whole-body save without handling keeps every field\'s setup', t.status === 200 && (await activeBody('agent', 'ag')).body.fields.find(x => x.name === 'mood').handling.save === 'none' && (await activeBody('agent', 'ag')).body.fields.find(x => x.name === 'income').handling.steps === 'code', t.text);
+  whole.fields.find(x => x.name === 'mood').handling = null;
+  whole.fields.find(x => x.name === 'income').handling = { steps: 'oops' };
+  t = await call('POST', '/agents/acme', { body: whole });
+  check('…a wrong one refuses the save', t.status === 400 && /field setup has problems/.test(t.text));
+  whole.fields.find(x => x.name === 'income').handling = { steps: 'part' };
+  t = await call('POST', '/agents/acme', { body: whole });
+  check('…null removes it, a new one is set', t.status === 200 && !('handling' in (await activeBody('agent', 'ag')).body.fields.find(x => x.name === 'mood')) && (await activeBody('agent', 'ag')).body.fields.find(x => x.name === 'income').handling.steps === 'part', t.text);
+  const crewBody = JSON.parse(JSON.stringify((await activeBody('crew', 'cr')).body));
+  for (const x of crewBody.fields) delete x.handling;
+  t = await call('POST', '/agents/acme/crews/cr', { body: crewBody });
+  check('a crew save keeps them too', t.status === 200 && (await activeBody('crew', 'cr')).body.fields[0].handling.save === 'steps', t.text);
+  server.close();
+  void bpPath;
+
+  section('K. The export');
+  await world();
+  await E.query(`INSERT INTO builder_projects (id, name, owner_user_id) VALUES ('pr','Acme','o')`);
+  const tt = await say('Hi, I am Dana Levi', runnableOf({ full_name: { message: 'hide' } }), { answer: { full_name: 'Dana Levi' } });
+  quiet(true);
+  const ex = await need('builder/services/conversationExport').exportConversation({ conversationId: W.conv.id, include: 'full' });
+  quiet(false);
+  const exRun = ex.messages.find(m => m.id === tt.a).addonRuns.find(x => x.instanceId === 'extract');
+  check('says what was done with the message, on the message and the run', ex.messages.find(m => m.id === tt.u).fieldHandling.how === 'hide' && exRun.fieldHandling[0].result === 'hidden' && exRun.blanked === true && !/Dana/.test(JSON.stringify({ ...ex, x: 0 })), exRun);
+}
+
 // ─── J. The routes ─────────────────────────────────────────────────
 
 async function routeTests() {
@@ -889,6 +1077,106 @@ async function identityTests() {
   check('…and no statement of ours', !statements.some(s => /fieldHandling/.test(s)), statements.filter(s => /fieldHandling/.test(s)));
 }
 
+// ─── L. Two connections ────────────────────────────────────────────
+
+async function raceTests() {
+  section('L. Two connections at once');
+  if (!E.real) { console.log('SKIP  needs a real Postgres (TEST_PG_URL)'); return; }
+  const MH = need('builder/runtime/messageHandling');
+  const del = need('builder/services/customerDeletion');
+  const S = need('builder/services/fieldSetup');
+  const hide = runnableOf({ full_name: { message: 'hide', save: 'none', steps: 'nothing' } }, { panels: false });
+  const gate = () => { let open; const p = new Promise(r => { open = r; }); return { p, open }; };
+  const within = (p, ms = 20000) => Promise.race([p, new Promise((_r, j) => setTimeout(() => j(new Error('stuck (deadlock?)')), ms))]);
+  {
+    // Turn 2 starts while turn 1's background step still runs; both save the memory.
+    await world();
+    const g = gate();
+    let first = true;
+    answers.extract = c => (/Dana/.test(c.message) ? { full_name: 'Dana Levi' } : { income: 12000 });
+    onCall = async c => { if (c.who === 'late' && first) { first = false; await g.p; } };
+    const t1p = say('Hi, I am Dana Levi', hide);
+    await new Promise(r => setTimeout(r, 1500));
+    const t2 = await within(say('I earn 12000', hide));
+    g.open();
+    const t1 = await within(t1p);
+    const b = await blob();
+    check('overlapping turns: the value never reaches the memory row, whoever saves last', !/Levi/.test(JSON.stringify(b)), b);
+    check('…turn 1 hides its own message, turn 2\'s is untouched', (await t1.row()).content === 'Hi, I am [full_name hidden]' && (await t2.row()).content === 'I earn 12000', [await t1.row(), await t2.row()]);
+    check('…turn 2 was allowed to see it, as the page says', t2.calls.some(c => /Dana Levi/.test(c.history)));
+  }
+  {
+    // Many turns of the same conversation at once, all hiding.
+    await world();
+    answers.extract = c => ({ full_name: (/I am (\w+ \w+)/.exec(c.message) || [])[1] || 'x' });
+    const names = ['Dana Levi', 'Noa Bar', 'Gil Oz', 'Tal Ben', 'Roi Lev'];
+    const ts = await within(Promise.all(names.map(n => say(`Hi, I am ${n}`, hide))), 60000);
+    const rows = await Promise.all(ts.map(t => t.row()));
+    check('five turns at once: no deadlock, each message hidden', rows.every(r => r.content === 'Hi, I am [full_name hidden]'), rows.map(r => r.content));
+    const all = JSON.stringify((await E.query('SELECT * FROM context_data')).rows);
+    check('…and none of the five values is in the memory', names.every(n => !all.includes(n)));
+  }
+  {
+    // Hide waits for another writer of the same conversation, and the other way round.
+    await world();
+    const c = await E.connect();
+    await c.query('BEGIN');
+    await c.query('SELECT id FROM conversations WHERE id = $1 FOR UPDATE', [W.conv.id]);
+    let done = false;
+    const ctx = { conversationId: W.conv.id, agentSlug: 'acme', memory: { memory: {}, handled: { full_name: { steps: 'value', save: 'value' } } }, runnable: hide, emit: () => {} };
+    const u = await one(`INSERT INTO messages (conversation_id, role, content) VALUES ($1,'user','I am Dana Levi') RETURNING id`, [W.conv.id]);
+    ctx.userMessageId = u.id;
+    ctx.fieldChanges = [{ field: 'full_name', value: 'Dana Levi', message: 'hide', hideable: true, certain: true, instanceId: 'extract' }];
+    const p = MH.settle(ctx).then(() => { done = true; });
+    await new Promise(r => setTimeout(r, 600));
+    check('hide waits for whoever holds the conversation', !done && (await one('SELECT content FROM messages WHERE id = $1', [u.id])).content === 'I am Dana Levi');
+    await c.query('COMMIT'); c.release();
+    await within(p);
+    check('…and then does it', (await one('SELECT content FROM messages WHERE id = $1', [u.id])).content === 'I am [full_name hidden]');
+  }
+  for (const what of ['the conversation', 'the message', 'the person']) {
+    // A delete that started first and commits while hide waits.
+    await world();
+    const t0 = await say('hello', hide, { answer: {} });
+    const u = await one(`INSERT INTO messages (conversation_id, role, content) VALUES ($1,'user','I am Gil Ozeri') RETURNING id`, [W.conv.id]);
+    const g = gate();
+    const real = dbStub.getClient;
+    let held = false;
+    dbStub.getClient = async () => {
+      const c = await real();
+      return { release: c.release, query: async (s, v) => { const r = await c.query(s, v); if (!held && /FOR UPDATE/.test(typeof s === 'string' ? s : s.text)) { held = true; await g.p; } return r; } };
+    };
+    const args = { agentSlug: 'acme', door: 'chat', actor: 'x' };
+    const dp = what === 'the conversation' ? del.deleteConversation({ conversationId: W.conv.id, ...args })
+      : what === 'the message' ? del.deleteMessages({ conversationId: W.conv.id, messageId: u.id, ...args })
+        : del.deleteUser({ userId: W.user.id, ...args });
+    await new Promise(r => setTimeout(r, 400));
+    dbStub.getClient = real;
+    const sp = MH.settle({ conversationId: W.conv.id, agentSlug: 'acme', userMessageId: u.id, assistantMessageId: t0.a, memory: { memory: {} }, runnable: hide, emit: () => {},
+      fieldChanges: [{ field: 'full_name', value: 'Gil Ozeri', message: 'remove', hideable: true, certain: true, instanceId: 'extract' }] });
+    await new Promise(r => setTimeout(r, 300));
+    g.open();
+    quiet(true); await within(Promise.all([dp, sp])); quiet(false);
+    const left = (await E.query(`SELECT content FROM messages WHERE id = $1`, [u.id])).rows;
+    const traces = [];
+    for (const tb of ['messages', 'conversations', 'addon_runs', 'context_data', 'error_events']) if ((await one(`SELECT count(*)::int n FROM ${tb} x WHERE x::text LIKE '%Gil Ozeri%'`)).n) traces.push(tb);
+    check(`delete of ${what} during hide: no deadlock, nothing comes back, no trace`, left.length === 0 && traces.length === 0, [left, traces]);
+  }
+  {
+    // Two people save the field setup from the same screen state at the same moment.
+    await setupWorld();
+    const v = await S.read({ slug: 'acme' });
+    const one1 = c => S.change({ slug: 'acme', token: v.token, changes: c }).then(() => 'saved', e => e.code);
+    const rs = await within(Promise.all([one1([{ field: 'full_name', handling: { save: 'none' } }]), one1([{ field: 'mood', handling: { save: 'none' } }]), one1([{ field: 'shoe', handling: { save: 'none' } }])]));
+    check('three saves from the same screen at once: exactly one wins, the others are told', rs.filter(x => x === 'saved').length === 1 && rs.filter(x => x === 'changed').length === 2, rs);
+    const a = await activeBody('agent', 'ag');
+    check('…and one new version was made', a.number === 5 && (await one('SELECT count(*)::int n FROM builder_agent_versions')).n === 2);
+    const free = await within(Promise.all([S.change({ slug: 'acme', changes: [{ field: 'income', handling: { save: 'none' } }] }), S.change({ slug: 'acme', changes: [{ field: 'shoe', handling: { steps: 'code' } }] })]));
+    const last = await S.read({ slug: 'acme' });
+    check('two changes without a screen: both are kept, none overwrites the other', free.every(x => x.saved) && last.fields.find(f => f.field === 'income').handling.save === 'none' && last.fields.find(f => f.field === 'shoe').handling.steps === 'code');
+  }
+}
+
 async function dump() {
   await world();
   const out = [];
@@ -906,14 +1194,23 @@ async function dump() {
 }
 
 (async () => {
-  if (!loadPglite()) { check('a throwaway Postgres is available (PGLITE_PATH)', false); process.exit(1); }
+  if (!process.env.TEST_PG_URL && !loadPglite()) { check('a throwaway Postgres is available (PGLITE_PATH)', false); process.exit(1); }
   if (DUMP) { await dump(); await E.close(); process.exit(0); }
+  if (process.argv.includes('--races')) {
+    await fresh();
+    await raceTests();
+    await E.close();
+    console.log(passes + ' passed, ' + fails + ' failed');
+    process.exit(fails ? 1 : 0);
+  }
   settingsTests();
   engineTests();
   await turnTests();
   await messageTests();
   await identityTests();
+  await setupTests();
   await routeTests();
+  await raceTests();
   await E.close();
   console.log(`\n${passes} passed, ${fails} failed`);
   process.exit(fails ? 1 : 0);

@@ -538,33 +538,35 @@ async function nextAgentWideNumber(agentId) {
   return Math.max(Number(a?.n) || 0, Number(c?.n) || 0) + 1;
 }
 
-async function saveAgentVersionAs({ agentId, versionId, body, description, number }) {
-  const d = drizzle();
-  await d.transaction(async tx => {
-    // Compute next version number atomically by counting existing.
-    const existing = await tx.select({ number: builderAgentVersions.number })
-      .from(builderAgentVersions)
-      .where(eq(builderAgentVersions.agentId, agentId))
-      .orderBy(desc(builderAgentVersions.number))
-      .limit(1);
-    // A whole-agent save passes the shared number (#923); never reuse one.
-    const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
-    await tx.insert(builderAgentVersions).values({
-      id:          versionId,
-      agentId,
-      number:      nextNumber,
-      description: description || null,
-      body,
-    });
-    // Task #873: a new version becomes BOTH the one being edited and the
-    // active one. Moving only viewing left every save-as pointing the
-    // Builder at vN while a reload (which opens ACTIVE) brought back the
-    // old one — so the author had to walk every crew clicking "Set as
-    // active". Same transaction, so the two pointers can't drift apart.
-    await tx.update(builderAgents)
-      .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
-      .where(eq(builderAgents.id, agentId));
+/** Insert a new version and make it the active one, inside the caller's transaction. */
+async function insertAgentVersion(tx, { agentId, versionId, body, description, number }) {
+  // Compute next version number atomically by counting existing.
+  const existing = await tx.select({ number: builderAgentVersions.number })
+    .from(builderAgentVersions)
+    .where(eq(builderAgentVersions.agentId, agentId))
+    .orderBy(desc(builderAgentVersions.number))
+    .limit(1);
+  // A whole-agent save passes the shared number (#923); never reuse one.
+  const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
+  await tx.insert(builderAgentVersions).values({
+    id:          versionId,
+    agentId,
+    number:      nextNumber,
+    description: description || null,
+    body,
   });
+  // Task #873: a new version becomes BOTH the one being edited and the
+  // active one. Moving only viewing left every save-as pointing the
+  // Builder at vN while a reload (which opens ACTIVE) brought back the
+  // old one — so the author had to walk every crew clicking "Set as
+  // active". Same transaction, so the two pointers can't drift apart.
+  await tx.update(builderAgents)
+    .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
+    .where(eq(builderAgents.id, agentId));
+}
+
+async function saveAgentVersionAs(args) {
+  await drizzle().transaction(tx => insertAgentVersion(tx, args));
 }
 
 async function setAgentActive({ agentId, versionId }) {
@@ -671,32 +673,34 @@ async function saveCrewVersion({ crewId, versionId, body }) {
     ));
 }
 
-async function saveCrewVersionAs({ crewId, versionId, body, description, number }) {
-  const d = drizzle();
-  await d.transaction(async tx => {
-    const existing = await tx.select({ number: builderCrewVersions.number })
-      .from(builderCrewVersions)
-      .where(eq(builderCrewVersions.crewId, crewId))
-      .orderBy(desc(builderCrewVersions.number))
-      .limit(1);
-    // A whole-agent save passes the shared number (#923); never reuse one.
-    const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
-    await tx.insert(builderCrewVersions).values({
-      id:          versionId,
-      crewId,
-      number:      nextNumber,
-      description: description || null,
-      body,
-    });
-    // Task #873: a new version becomes BOTH the one being edited and the
-    // active one. Moving only viewing left every save-as pointing the
-    // Builder at vN while a reload (which opens ACTIVE) brought back the
-    // old one — so the author had to walk every crew clicking "Set as
-    // active". Same transaction, so the two pointers can't drift apart.
-    await tx.update(builderCrews)
-      .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
-      .where(eq(builderCrews.id, crewId));
+/** Insert a new version and make it the active one, inside the caller's transaction. */
+async function insertCrewVersion(tx, { crewId, versionId, body, description, number }) {
+  const existing = await tx.select({ number: builderCrewVersions.number })
+    .from(builderCrewVersions)
+    .where(eq(builderCrewVersions.crewId, crewId))
+    .orderBy(desc(builderCrewVersions.number))
+    .limit(1);
+  // A whole-agent save passes the shared number (#923); never reuse one.
+  const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
+  await tx.insert(builderCrewVersions).values({
+    id:          versionId,
+    crewId,
+    number:      nextNumber,
+    description: description || null,
+    body,
   });
+  // Task #873: a new version becomes BOTH the one being edited and the
+  // active one. Moving only viewing left every save-as pointing the
+  // Builder at vN while a reload (which opens ACTIVE) brought back the
+  // old one — so the author had to walk every crew clicking "Set as
+  // active". Same transaction, so the two pointers can't drift apart.
+  await tx.update(builderCrews)
+    .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
+    .where(eq(builderCrews.id, crewId));
+}
+
+async function saveCrewVersionAs(args) {
+  await drizzle().transaction(tx => insertCrewVersion(tx, args));
 }
 
 async function setCrewActive({ crewId, versionId }) {
@@ -1270,11 +1274,14 @@ module.exports = {
   setAgentCrewTree,
   nextAgentWideNumber,
   saveAgentVersionAs,
+  insertAgentVersion,
+  newVersionId: () => genId('ver'),
   setAgentActive,
   setAgentPublished,
   setAgentViewing,
   saveCrewVersion,
   saveCrewVersionAs,
+  insertCrewVersion,
   setCrewActive,
   setCrewPublished,
   setCrewViewing,

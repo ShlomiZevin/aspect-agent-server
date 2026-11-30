@@ -3121,3 +3121,48 @@ open only to a signed-in Lybi person (the MCP: through their personal link), a
 customer's page reads `GET /api/agents/:slug/chat` instead of the project
 document, and what a turn streams to anyone without a Builder session is a
 whitelist the SERVER chooses. Everything about it: `BUILDER_ACCESS.md`.
+
+### 73. Field setup (board #1022)
+
+What happens to a field AFTER it was collected: `handling: { steps, save, message }`
+on the field definition (agent or crew), absent = as always. Versioned, published and
+copied with the agent. Collecting the field does not change: the model reads the
+message when it arrives. **Never say "the model doesn't get it".**
+
+- **The one place:** `builder/runtime/fieldHandling.js`. `accept` is the only way a
+  write to a handled field enters the memory, `promptReaders` the only way a prompt
+  reads one, `persist` the only way the memory is written down. A field from another
+  source (Lybi Gate, later) goes through the same three.
+- **`steps`** (value / part / code / nothing): `{{field}}`, `{{memory}}`,
+  `{{tag:…:values}}`, offline steps, Live Brain, Profiler. `{{fields_current}}` is only
+  ever "[collected]" for such a field; `{{dc:}}` injects nothing (`withheld` on the run).
+  Part = the last 4 digits (5+ digits), else the first word; a value with no smaller
+  part shows "[collected]". A code is random per conversation and value.
+- **`save`** (value / steps / none): reduced at `saveMemory`, so the value never
+  reaches the row. The turn's own memory keeps it until the turn ends: rules,
+  transitions, filters and formulas of that turn work. Later they read what was saved;
+  "fields collected" and "is not empty" hold either way (`blob.handled[name].held`).
+  A value saved before the setup stays until it changes.
+- **Write-back:** what a model was shown instead of the value (the mark, the code, the
+  part, a piece of the value) is refused, with its reason in `rejectedWrites`.
+  Rules (the author's own code) and values set by a person are not judged.
+- **`message`** (keep / hide / remove): `builder/runtime/messageHandling.js`, when the
+  turn is over — also a stopped or failed one. Searches the words as collected: this
+  turn's message, then earlier customer messages. Hide: Explicit String / Integer only;
+  not found = untouched, and it says so. Remove: not found = this turn's message, only
+  when the field is KNOWN to be new or changed (else `recollected`, untouched). The same
+  words in the reply of that turn are hidden. The row stays, its text goes; that turn's
+  run records are blanked, later prompts with the text and the automatic title too —
+  `customerDeletion.traces`, shared with #1029. A value set by a Rule, a person, a pin or
+  a starting value never touches a message. The customer sees "[הוסתר]" without field names.
+- **A crash:** what has to be done is on `messages.metadata.fieldHandling.pending` (names,
+  never the value); a later turn, 10+ minutes after, finishes it.
+- **Stays, and the page says so:** replies of other turns, summaries, thinking, panels,
+  run records of other turns, logs, backups, the model provider.
+- **Without any handling:** the same objects, no new key, no new query per turn
+  (`test-field-handling.js --dump <folder>` on two versions compares byte for byte).
+  Setting a field by hand and starting a conversation with values load the agent once.
+- **Changing it:** the Builder's field editor; MCP `/agents/<slug>/field-setup`; the
+  management center. The last two share `builder/services/fieldSetup.js`.
+- **Tests:** `node scripts/test-field-handling.js` (in-process Postgres; with
+  `TEST_PG_URL` also the two-connection section).

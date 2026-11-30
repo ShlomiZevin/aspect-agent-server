@@ -305,6 +305,9 @@ async function sendMessage({ conversationId, text, base, timeoutMs }) {
         ...(r.webSearch ? { webSearches: r.webSearch.searches.map(s => s.query).filter(Boolean) } : {}),
         // Guardrail (#963): verdict + what was applied (flag / approve / replace / block).
         ...(r.guardrail ? { guardrail: r.guardrail } : {}),
+        // Field setup (#1022): refused write-backs, and what was done with the message.
+        ...(r.rejectedWrites && r.rejectedWrites.some(w => w.reason) ? { refused: r.rejectedWrites.filter(w => w.reason).map(w => ({ field: w.field, reason: w.reason })) } : {}),
+        ...(r.fieldHandling ? { fieldHandling: r.fieldHandling } : {}),
       }));
     }
   } catch (err) {

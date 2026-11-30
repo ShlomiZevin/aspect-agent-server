@@ -37,7 +37,7 @@ function normalizeLevel(include) {
 
 const FORMAT = {
   messages: 'messages[] in chronological order; each has role (user|assistant|system), text, at (ISO time) and crew when known.',
-  outputs: 'messages[] in chronological order; each has role, text, at, crew when known. Assistant messages carry addonRuns[] — the addons that ran on that turn, in run order: label, pluginId, lane (main|offline), status, output (parsed, else raw), fieldWrites, rejectedWrites, targetedKb (each {{dc:FIELD[:SECTION]}} lookup the prompt resolved: field, section, values selected at that moment, injected = the values whose content went into the prompt; text at the full level), transition, skipReason, webSearch (when the addon searched the web: count + each query with its sources), guardrail (a Guardrail verdict: verdict, applied, reason, held).',
+  outputs: 'messages[] in chronological order; each has role, text, at, crew when known. Assistant messages carry addonRuns[] — the addons that ran on that turn, in run order: label, pluginId, lane (main|offline), status, output (parsed, else raw), fieldWrites, rejectedWrites, targetedKb (each {{dc:FIELD[:SECTION]}} lookup the prompt resolved: field, section, values selected at that moment, injected = the values whose content went into the prompt; text at the full level), transition, skipReason, webSearch (when the addon searched the web: count + each query with its sources), guardrail (a Guardrail verdict: verdict, applied, reason, held), fieldHandling (field setup: what was done with the customer\'s message for this field) and blanked (the run\'s words were removed by field setup). A message carries fieldHandling when field setup touched it.',
   full: 'Same as the outputs level, plus each addon run carries prompt — the exact assembled prompt the addon\'s LLM received.',
 };
 
@@ -98,9 +98,13 @@ function exportRun(row, level) {
     out.targetedKb = d.targetedKb.map(r => ({
       field: r.fieldName, section: r.section ?? null, values: r.values || [], injected: r.injected || [],
       ...(r.multiple ? { multiple: true } : {}),
+      ...(r.withheld ? { withheld: true } : {}),
       ...(level === 'full' ? { text: r.text || '' } : {}),
     }));
   }
+  // Field setup (#1022): what was done with the customer's message; a run whose words were removed.
+  if (Array.isArray(d.fieldHandling) && d.fieldHandling.length > 0) out.fieldHandling = d.fieldHandling;
+  if (d.blanked) out.blanked = true;
   if (d.transition) out.transition = d.transition;
   if (d.broke) out.brokeChain = true;
   // Guardrail (#963): the verdict, what was applied, why.
@@ -203,6 +207,7 @@ async function exportConversation({ conversationId, include, agentSlug }) {
     // How long the reply took (#985 — builder/runtime/replyTiming.js); replies since then only.
     if (m.role === 'assistant' && meta.replyTiming) entry.replyTiming = meta.replyTiming;
     if (meta.proactive) entry.proactive = true;
+    if (meta.fieldHandling) entry.fieldHandling = meta.fieldHandling;
     if (level !== 'messages' && m.role === 'assistant') {
       entry.addonRuns = runs.map(r => exportRun(r, level));
     }
