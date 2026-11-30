@@ -263,6 +263,82 @@ async function deleteUser({ userId, agentSlug, door, actor, onlyAgent = false })
   return { deleted: true, userId: id, ...out, taskIds };
 }
 
+// ─── The traces of a message ───────────────────────────────────────
+
+// What a blanked run keeps: that the step ran, when, how long, what it cost.
+const RUN_KEEPS = ['instanceId', 'label', 'modelLabel', 'lane', 'tokens', 'durationMs', 'firstTokenMs', 'historyMode', 'historyCount', 'broke', 'fieldHandling'];
+const REMOVED_RUN = '[removed: field setup]';
+const blankRunsSql = (where, keep, text) => `UPDATE addon_runs SET run_data =
+   COALESCE((SELECT jsonb_object_agg(k.key, k.value) FROM jsonb_each(run_data) k WHERE k.key = ANY(${keep}::text[])), '{}'::jsonb)
+   || jsonb_build_object('prompt', ${text}::text,'rawOutput', '', 'parsedOutput', NULL, 'memoryWrites', '[]'::jsonb, 'blanked', true)
+ WHERE ${where}`;
+
+/** Runs matching `where`, deleted — or with `blank`, kept without any of their words (field setup, #1022). */
+async function dropRuns(client, where, values, blank) {
+  if (!blank) return (await client.query(`DELETE FROM addon_runs WHERE ${where}`, values)).rowCount;
+  const n = values.length;
+  return (await client.query(blankRunsSql(where, `$${n + 1}`, `$${n + 2}`), [...values, RUN_KEEPS, REMOVED_RUN])).rowCount;
+}
+const blankRuns = (client, where, values) => dropRuns(client, where, values, true);
+
+/**
+ * The run records that hold the words of these messages: the turn's own, and
+ * later prompts. Shared by deleting messages (#1029) and by field setup's
+ * hide / remove (#1022, `blank`: the runs stay, their words go).
+ */
+async function cleanRuns(client, here, { convId, victims, fromHereDown = false, blank = false }) {
+  const ids = victims.map(m => m.id);
+  const pivot = victims[0];
+  const counts = {};
+  const drop = (where, values) => dropRuns(client, where, values, blank);
+
+  // Runs of the deleted replies, and of the turn each deleted customer
+  // message started — up to the next customer message, a proactive message
+  // in between not being part of it. The range also catches the runs of a
+  // reply row that no longer exists (a turn that ended without text).
+  let runs = 0;
+  if (here.has('addon_runs')) {
+    runs += await drop('conversation_id = $1 AND message_id = ANY($2::int[])', [convId, ids]);
+    if (fromHereDown) {
+      runs += await drop(
+        `conversation_id = $1
+            AND (message_id >= $2 OR (message_id IS NULL AND started_at >= $3::timestamp))`,
+        [convId, pivot.id, pivot.created_at]);
+    } else {
+      for (const m of victims.filter(v => v.role === 'user')) {
+        runs += await drop(
+          `conversation_id = $1 AND message_id >= $2
+              AND message_id < COALESCE((SELECT min(n.id) FROM messages n
+                   WHERE n.conversation_id = $1 AND n.role = 'user' AND n.id > $2), 2147483647)
+              AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = addon_runs.message_id AND p.metadata->>'proactive' = 'true')`,
+          [convId, m.id]);
+      }
+    }
+    counts.addon_runs = runs;
+
+    // Later prompts that carried the text (as written, or inside JSON).
+    const texts = [...new Set(victims.filter(m => collapse(m.content))
+      .flatMap(m => [collapse(m.content), collapse(JSON.stringify(String(m.content).trim()).slice(1, -1))]))];
+    if (texts.length) {
+      counts.prompts_blanked = (await client.query(
+        `UPDATE addon_runs SET run_data = jsonb_set(run_data, '{prompt}', to_jsonb($3::text))
+          WHERE conversation_id = $1 AND (message_id > $4 OR message_id IS NULL) AND jsonb_typeof(run_data->'prompt') = 'string'
+            AND EXISTS (SELECT 1 FROM unnest($2::text[]) t
+                         WHERE position(t IN regexp_replace(run_data->>'prompt', '\\s+', ' ', 'g')) > 0)`,
+        [convId, texts, REMOVED_PROMPT, ids[0]])).rowCount;
+    }
+  }
+  return counts;
+}
+
+/** The conversation's automatic title is the first words of a message. */
+async function cleanTitle(client, { conv, victims }) {
+  const title = t => collapse(t).slice(0, AUTO_NAME_LENGTH);
+  if (conv.name && victims.some(m => m.role === 'user' && title(m.content) === conv.name)) {
+    await client.query(`UPDATE conversations SET metadata = metadata - 'name' WHERE id = $1`, [conv.id]);
+  }
+}
+
 // ─── Messages ──────────────────────────────────────────────────────
 
 /**
@@ -296,52 +372,12 @@ async function deleteMessages({ conversationId, messageId, alsoMessageIds = [], 
     const params = { msg: ids };
     const counts = {};
 
-    // Runs of the deleted replies, and of the turn each deleted customer
-    // message started — up to the next customer message, a proactive message
-    // in between not being part of it. The range also catches the runs of a
-    // reply row that no longer exists (a turn that ended without text).
-    let runs = 0;
-    if (here.has('addon_runs')) {
-      runs += (await client.query('DELETE FROM addon_runs WHERE conversation_id = $1 AND message_id = ANY($2::int[])', [convId, ids])).rowCount;
-      if (fromHereDown) {
-        runs += (await client.query(
-          `DELETE FROM addon_runs WHERE conversation_id = $1
-              AND (message_id >= $2 OR (message_id IS NULL AND started_at >= $3::timestamp))`,
-          [convId, pivotId, pivot.created_at])).rowCount;
-      } else {
-        for (const m of victims.filter(v => v.role === 'user')) {
-          runs += (await client.query(
-            `DELETE FROM addon_runs r
-              WHERE r.conversation_id = $1 AND r.message_id >= $2
-                AND r.message_id < COALESCE((SELECT min(n.id) FROM messages n
-                     WHERE n.conversation_id = $1 AND n.role = 'user' AND n.id > $2), 2147483647)
-                AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.id = r.message_id AND p.metadata->>'proactive' = 'true')`,
-            [convId, m.id])).rowCount;
-        }
-      }
-      counts.addon_runs = runs;
-
-      // Later prompts that carried the text (as written, or inside JSON).
-      const texts = [...new Set(victims.filter(m => collapse(m.content))
-        .flatMap(m => [collapse(m.content), collapse(JSON.stringify(String(m.content).trim()).slice(1, -1))]))];
-      if (texts.length) {
-        counts.prompts_blanked = (await client.query(
-          `UPDATE addon_runs SET run_data = jsonb_set(run_data, '{prompt}', to_jsonb($3::text))
-            WHERE conversation_id = $1 AND (message_id > $4 OR message_id IS NULL) AND jsonb_typeof(run_data->'prompt') = 'string'
-              AND EXISTS (SELECT 1 FROM unnest($2::text[]) t
-                           WHERE position(t IN regexp_replace(run_data->>'prompt', '\\s+', ' ', 'g')) > 0)`,
-          [convId, texts, REMOVED_PROMPT, ids[0]])).rowCount;
-      }
-    }
+    Object.assign(counts, await cleanRuns(client, here, { convId, victims, fromHereDown }));
 
     const steps = stepsFor(here, 'message');
     await runSteps(client, steps, params, counts);
 
-    // The conversation's automatic title is the first words of a message.
-    const title = t => collapse(t).slice(0, AUTO_NAME_LENGTH);
-    if (conv.name && victims.some(m => m.role === 'user' && title(m.content) === conv.name)) {
-      await client.query(`UPDATE conversations SET metadata = metadata - 'name' WHERE id = $1`, [convId]);
-    }
+    await cleanTitle(client, { conv, victims });
 
     await assertEmpty(client, steps, params);
     const evidence = await writeEvidence(client, here, {
@@ -354,5 +390,7 @@ async function deleteMessages({ conversationId, messageId, alsoMessageIds = [], 
 
 module.exports = {
   deleteUser, deleteConversation, deleteMessages, actorOf, DeletionError, REMOVED_PROMPT,
+  // For field setup's hide / remove (runtime/messageHandling.js, #1022).
+  traces: { inTransaction, tablesHere, cleanRuns, cleanTitle, blankRuns },
   _internal: { bind, stepsFor, tablesHere, idOf, taskIdsLinking },
 };
