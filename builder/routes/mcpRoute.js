@@ -948,6 +948,10 @@ for it in Admin → Users. Builder test-chat owners, simulations and
 synthetic personas are not listed. The same lists as the management
 center's Users page (\`/lybi/manage/<slug>/users\`), where a person
 suspends, marks real / test or deletes a user. Read only here.
+Deleting a user or a conversation (always by a person, never here) removes
+everything about it, at once: messages, fields, summaries, Live Brain,
+Profiler, add-on runs, trigger and error texts, feedback. Cost rows stay,
+without the person. A conversation id you knew may answer 404 afterwards.
 A user added with an auto-suspend (24 h / 48 h, Admin → Users → Add user)
 shows "auto-suspends at <time>"; once it passes they are SUSPENDED
 "(auto-suspend)" — cannot chat, nothing deleted — until reactivated.

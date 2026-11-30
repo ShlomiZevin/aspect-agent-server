@@ -251,7 +251,9 @@ router.post('/agents/:slug/users/:userId/real-customer', requireAgentAccess, asy
 
 router.delete('/agents/:slug/users/:userId', requireAgentAccess, async (req, res) => {
   try {
-    res.json(await manageUsers.deleteUser({ slug: req.params.slug, userId: req.params.userId }));
+    res.json(await manageUsers.deleteUser({
+      slug: req.params.slug, userId: req.params.userId, actor: require('../services/customerDeletion').actorOf(req),
+    }));
   } catch (err) {
     userFail(res, err, 'delete user');
   }

@@ -93,11 +93,15 @@ const fakeAdmin = {
     USERS.filter(u => u.id === id).forEach(u => { u.auto_suspend_at = null; });
     return { id };
   },
-  async deleteUser(id) {
-    adminCalls.push(['delete', id]);
-    const n = USERS.filter(u => u.id === id).reduce((s, u) => s + u.conversations, 0);
-    for (let i = USERS.length - 1; i >= 0; i--) if (USERS[i].id === id) USERS.splice(i, 1);
-    return { userId: id, deletedConversations: n, deletedMessages: 0 };
+};
+// Deleting is the one service's (builder/services/customerDeletion.js, #1029).
+const fakeDeletion = {
+  actorOf: req => (req.manageUser && req.manageUser.email) || 'unknown',
+  async deleteUser(a) {
+    adminCalls.push(['delete', a.userId, a.agentSlug, a.door, a.actor, a.onlyAgent]);
+    const n = USERS.filter(u => u.id === a.userId).reduce((s, u) => s + u.conversations, 0);
+    for (let i = USERS.length - 1; i >= 0; i--) if (USERS[i].id === a.userId) USERS.splice(i, 1);
+    return { deleted: true, userId: a.userId, conversations: n, counts: {}, evidence: 1 };
   },
 };
 
@@ -163,6 +167,8 @@ require.cache[gPath] = { id: gPath, filename: gPath, loaded: true, exports: fake
 
 const adminPath = require.resolve(path.join(__dirname, '..', 'services', 'admin.service'));
 require.cache[adminPath] = { id: adminPath, filename: adminPath, loaded: true, exports: fakeAdmin };
+const deletionPath = require.resolve('../builder/services/customerDeletion');
+require.cache[deletionPath] = { id: deletionPath, filename: deletionPath, loaded: true, exports: fakeDeletion };
 
 const manageSession = require('../builder/services/manageSession');
 const manageAccess = require('../builder/services/manageAccess');
@@ -322,7 +328,8 @@ function check(name, cond, extra = '') {
     check('act on a user not of this agent → 404', (await call('POST', '/api/manage/agents/acme/users/4/real-customer', { token: noaT, body: { real: false } })).status === 404 && adminCalls.length === calls);
     check('act without a token → 401', (await call('DELETE', '/api/manage/agents/acme/users/2')).status === 401);
     const del = await call('DELETE', '/api/manage/agents/acme/users/2', { token: acmeT });
-    check('delete: Admin\'s own operation, says how many conversations went', del.status === 200 && del.json.deleted === true && del.json.conversations === 1 && JSON.stringify(adminCalls.at(-1)) === '["delete",2]');
+    check('delete: the one deletion service, this agent only, by whom; says how many conversations went', del.status === 200 && del.json.deleted === true && del.json.conversations === 1
+      && JSON.stringify(adminCalls.at(-1)) === JSON.stringify(['delete', 2, 'acme', 'manage', 'super@acme.com', true]), JSON.stringify(adminCalls.at(-1)));
 
     // The MCP — read only
     const entry = await call('GET', '/builder/mcp');

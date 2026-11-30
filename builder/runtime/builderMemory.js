@@ -45,7 +45,7 @@
 const contextService = require('../../services/context.service');
 const db = require('../../services/db.pg');
 const { contextData } = require('../../db/schema');
-const { eq, and } = require('drizzle-orm');
+const { eq, and, sql } = require('drizzle-orm');
 
 const NAMESPACE = 'builder_memory';
 const GENERAL_KEY = '_general';
@@ -166,10 +166,15 @@ async function saveMemory(userId, conversationId, blob) {
       ))
       .returning({ id: contextData.id });
     if (updated.length === 0) {
-      await d.insert(contextData).values({
-        userId, conversationId, namespace: NAMESPACE, data,
-        createdAt: new Date(), updatedAt: new Date(),
-      });
+      // Only while the conversation exists (#1029): a turn still running must
+      // not recreate the memory of a deleted one. FOR KEY SHARE waits for a
+      // delete in progress.
+      const now = sql.param(new Date(), contextData.createdAt);
+      await d.execute(sql`
+        WITH conv AS (SELECT id FROM conversations WHERE id = ${Number(conversationId)}::int FOR KEY SHARE)
+        INSERT INTO context_data (user_id, conversation_id, namespace, data, created_at, updated_at)
+        SELECT ${Number(userId)}::int, conv.id, ${NAMESPACE}, ${sql.param(data, contextData.data)}::jsonb, ${now}::timestamp, ${now}::timestamp
+          FROM conv`);
     }
   } catch (error) {
     console.error(`❌ Error saving builder memory (userId=${userId}, conversationId=${conversationId}):`, error.message);

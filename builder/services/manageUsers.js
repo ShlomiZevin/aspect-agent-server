@@ -176,6 +176,7 @@ class UserActionError extends Error {
 
 // Loaded on first action only: it pulls drizzle and the schema.
 const admin = () => require('../../services/admin.service');
+const customerDeletion = () => require('./customerDeletion');
 
 async function actionable({ slug, userId }) {
   const user = await getUser({ slug, userId });
@@ -234,11 +235,16 @@ async function clearAutoSuspend({ slug, userId }) {
   return getUser({ slug, userId: user.id });
 }
 
-/** Delete the user and their conversations — admin.service `deleteUser`. */
-async function deleteUser({ slug, userId }) {
+/** Delete the user and everything about them — customerDeletion (#1029), which re-checks `shared` under its lock. */
+async function deleteUser({ slug, userId, actor }) {
   const user = await actionable({ slug, userId });
-  const r = await admin().deleteUser(user.id);
-  return { deleted: true, userId: user.id, conversations: r.deletedConversations || 0 };
+  try {
+    const r = await customerDeletion().deleteUser({ userId: user.id, agentSlug: slug, door: 'manage', actor, onlyAgent: true });
+    return { deleted: true, userId: user.id, conversations: r.conversations };
+  } catch (err) {
+    if (err.name === 'DeletionError') throw new UserActionError(err.message, err.status, err.code);
+    throw err;
+  }
 }
 
 module.exports = {

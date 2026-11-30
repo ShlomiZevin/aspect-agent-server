@@ -30,6 +30,7 @@ const conversationAudience = require('../runtime/conversationAudience');
 const { suspensionOf } = require('../runtime/userSuspension');
 const { mergeMetadata } = require('../runtime/conversationMeta');
 const streamSurface = require('../runtime/streamSurface');
+const customerDeletion = require('../services/customerDeletion');
 
 const router = express.Router({ mergeParams: true });
 
@@ -745,7 +746,7 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
       agentName:      runnable.agent.body?.name || String(slug),
       crewMember:     'profiler',
       conversationId: String(convId),
-      userId:         String(ownerUserId),
+      userId:         userId, // the internal number, never the external id (#1029)
       // Model route (#984): Ask Profiler is the agent's own call.
       ...(modelRoute.isVertex(modelRoute.routeOfAgentBody(runnable.agent.body)) ? { modelRoute: 'vertex' } : {}),
     });
@@ -757,24 +758,44 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
   }
 });
 
+/** A refused deletion says why; anything else is a 500. */
+function deletionFailed(res, err, what) {
+  if (err instanceof customerDeletion.DeletionError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[builder] ${what} failed:`, safeError(err));
+  res.status(500).json({ error: 'Could not delete — nothing was deleted' });
+}
+
 /**
  * DELETE /api/agents/:slug/conversations/:convId
- *   Cascade: addon_runs, messages, conversation.
+ *   The Builder chat and the customer chat. Everything of the conversation,
+ *   everywhere (services/customerDeletion.js, #1029), or nothing.
+ *   404 unless it is a conversation of THIS agent.
  */
 router.delete('/:slug/conversations/:convId', async (req, res) => {
   try {
-    const { convId } = req.params;
-    const addonRunsStore = require('../runtime/addonRunsStore');
-    await addonRunsStore.deleteForConversation(Number(convId));
-    const d = drizzle();
-    await d.transaction(async tx => {
-      await tx.delete(messages).where(eq(messages.conversationId, Number(convId)));
-      await tx.delete(conversations).where(eq(conversations.id, Number(convId)));
+    await customerDeletion.deleteConversation({
+      conversationId: req.params.convId, agentSlug: req.params.slug, door: 'chat', actor: customerDeletion.actorOf(req),
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE conversation failed:', safeError(err));
-    res.status(500).json({ error: err.message });
+    deletionFailed(res, err, 'DELETE conversation');
+  }
+});
+
+/**
+ * DELETE /api/agents/:slug/admin/users/:userId
+ *   Builder Admin → Users: the person and everything about them, on every
+ *   agent. 404 unless they are a user of this agent. (The V1 dashboard and
+ *   the super-admin page keep DELETE /api/admin/users/:userId.)
+ */
+router.delete('/:slug/admin/users/:userId', async (req, res) => {
+  try {
+    const r = await customerDeletion.deleteUser({
+      userId: req.params.userId, agentSlug: req.params.slug, door: 'admin', actor: customerDeletion.actorOf(req),
+    });
+    res.json({ userId: r.userId, deletedConversations: r.conversations, deletedMessages: r.counts.messages || 0 });
+  } catch (err) {
+    deletionFailed(res, err, 'DELETE user');
   }
 });
 
@@ -809,45 +830,24 @@ router.get('/:slug/messages/:messageId/runs', async (req, res) => {
 
 /**
  * DELETE /api/agents/:slug/conversations/:convId/messages/:messageId
- *   Body: { fromHereDown?: boolean }
- *   When `fromHereDown` is true, also deletes every message inserted
- *   after this one (and their addon_runs). Otherwise just this one.
+ *   Body: { fromHereDown?: boolean, alsoMessageIds?: number[] }
+ *   Deletes this message and `alsoMessageIds` (its reply), or with
+ *   `fromHereDown` every message from this one on — with their add-on
+ *   runs, in one operation (services/customerDeletion.js, #1029). Prompts
+ *   of later runs that contain the text are blanked; fields, summaries and
+ *   panels stay.
  */
 router.delete('/:slug/conversations/:convId/messages/:messageId', async (req, res) => {
   try {
-    const { convId, messageId } = req.params;
-    const fromHereDown = !!(req.body && req.body.fromHereDown);
-    const addonRunsStore = require('../runtime/addonRunsStore');
-    const d = drizzle();
-
-    // Look up the cutoff message (its createdAt) for from-here-down.
-    const [pivot] = await d.select().from(messages)
-      .where(and(eq(messages.id, Number(messageId)), eq(messages.conversationId, Number(convId))))
-      .limit(1);
-    if (!pivot) return res.status(404).json({ error: 'Message not found' });
-
-    if (fromHereDown) {
-      // All messages with createdAt >= pivot.createdAt for this conv.
-      const { gte } = require('drizzle-orm');
-      const victims = await d.select({ id: messages.id }).from(messages)
-        .where(and(
-          eq(messages.conversationId, Number(convId)),
-          gte(messages.createdAt, pivot.createdAt),
-        ));
-      for (const v of victims) await addonRunsStore.deleteForMessage(v.id);
-      await d.delete(messages)
-        .where(and(
-          eq(messages.conversationId, Number(convId)),
-          gte(messages.createdAt, pivot.createdAt),
-        ));
-    } else {
-      await addonRunsStore.deleteForMessage(Number(messageId));
-      await d.delete(messages).where(eq(messages.id, Number(messageId)));
-    }
+    const { fromHereDown, alsoMessageIds } = req.body || {};
+    await customerDeletion.deleteMessages({
+      conversationId: req.params.convId, messageId: req.params.messageId,
+      fromHereDown: !!fromHereDown, alsoMessageIds,
+      agentSlug: req.params.slug, door: 'chat', actor: customerDeletion.actorOf(req),
+    });
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE message failed:', safeError(err));
-    res.status(500).json({ error: err.message });
+    deletionFailed(res, err, 'DELETE message');
   }
 });
 

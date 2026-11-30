@@ -3071,3 +3071,44 @@ was gone on Origin too. Now each environment's knowledge is in its own Cloud SQL
   (store round trip, deletes, the copy carrying chunks — rolled back);
   `test-builder-mcp.js` checks chunks appear / disappear with MCP uploads,
   replaces and deletes.
+
+### 71. Deleting a customer, a conversation or a message deletes it everywhere (board #1029)
+
+One service owns deletion — `builder/services/customerDeletion.js` — and every
+Lybi door calls it: the management center (`DELETE /api/manage/agents/:slug/users/:id`),
+Builder Admin → Users (`DELETE /api/agents/:slug/admin/users/:userId`), the Builder
+chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
+`…/messages/:messageId`). The MCP has no delete.
+
+- **The list:** `builder/services/customerDataMap.js` declares every place customer
+  data lives and what happens to it (deleted / unlinked / kept, and why). **A new
+  table or column that points at a user, a conversation or a message must be
+  declared there** — `node scripts/test-customer-deletion.js --guard` fails until it is.
+- **One transaction:** lock the person / conversation, delete place by place, count
+  again, write the evidence, commit — or nothing happened. No soft delete.
+- **Kept, unlinked:** cost rows (`llm_usage`), data-protection statistics,
+  simulation jobs with their script. Board tasks are never edited; the evidence
+  lists the ones that link to the conversation.
+- **A single message:** its turn's add-on runs go with it, prompts of later runs that
+  contain its text are blanked, the automatic title made of it is cleared. Fields,
+  summaries and panels stay (they cannot be traced to one message) — the screens say so.
+  "From here down" goes by message id.
+- **A turn still running** (also on another server copy): add-on runs, memory,
+  errors and protection blocks assert inside their own statement that the
+  conversation / message still exists (`FOR KEY SHARE`, so they wait for a delete in
+  progress); messages, trigger events and counters are held by foreign keys.
+- **Refusals:** 404 unless it is a V2 conversation / a user of THIS agent; the
+  management center keeps 409 `user_shared`, re-checked under the lock.
+- **Evidence:** `customer_deletions` (migration 077): when, door, actor
+  (`req.manageUser || req.builderUser`, else `unknown`), internal numbers, counts. Nothing personal.
+- **Migration 077** (Lybi environments only): the evidence table, a `NOT VALID` foreign key
+  addon_runs → conversations, indexes. The code works without it. Rows orphaned before
+  this: `scripts/clean-deletion-orphans.js` (counts only unless `--apply`).
+- **Usage rows** name the person by their internal number (`addonRunner`); an external id
+  may hold a phone. Older rows are unlinked by both forms.
+- **Out of reach:** DB backups, Cloud logs, model providers' own retention, sent emails,
+  downloaded exports, text someone pasted into a task or another chat.
+- **Not this service:** Aspect's own endpoints (`/api/conversation/*`, `/api/user/*`,
+  `/api/admin/users/:id`) and Alfred's chat delete are unchanged.
+- **Tests:** `node scripts/test-customer-deletion.js` (in-process Postgres; with
+  `TEST_PG_URL` = a local Postgres also the two-connection race).

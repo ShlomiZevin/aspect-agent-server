@@ -499,6 +499,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
   // (the streaming Talker logs itself) carry the route too.
   const route = modelRoute.routeOfAgentBody(runnable?.agent?.body);
   const routeOpt = route === 'vertex' ? { modelRoute: route } : {};
+  // Usage rows name the person by their internal number (#1029): an external
+  // id may hold a phone, and a row logged after they were deleted would keep it.
+  const usageUser = userId ?? null;
   const outputLimit = outputLimitOf(instance);
   const chosenLimit = chosenLimitOf(instance);
   const modelCalls = { count: 0, cutOff: 0 };
@@ -511,6 +514,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       maxTokens,
       ...(maxTokens > STREAM_ABOVE ? { stream: true } : {}),
       withMeta: true,
+      userId: usageUser,
       ...routeOpt,
     });
     if (!r || typeof r !== 'object' || !('stopReason' in r)) return r; // tool-use shape
@@ -520,9 +524,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     return opts.withMeta ? r : r.text;
   };
   addonLlm.sendMessageStreamWithPrompt = (message, convId, config = {}) =>
-    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, ...routeOpt });
-  const addonLogUsage = route === 'vertex' && typeof logUsage === 'function'
-    ? row => logUsage({ ...row, route })
+    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, userId: usageUser, ...routeOpt });
+  const addonLogUsage = typeof logUsage === 'function'
+    ? row => logUsage({ ...row, userId: usageUser, ...(route === 'vertex' ? { route } : {}) })
     : logUsage;
 
   // ── Call the plugin. The plugin owns LLM-call shape + parsing. ──

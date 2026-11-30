@@ -158,6 +158,9 @@ async function sourceOfConversation(conversationId) {
   return k === 'live' ? 'customer' : k === 'builder-preview' ? 'builder' : k === 'simulation' ? 'simulation' : null;
 }
 
+/** Recorded instead of the text when the conversation has been deleted (#1029). */
+const GONE_MESSAGE = '(text removed: the conversation was deleted)';
+
 let lastPrune = 0;
 function pruneSoon() {
   if (Date.now() - lastPrune < PRUNE_EVERY_MS) return;
@@ -182,10 +185,18 @@ async function write(err, ctxIn) {
   if (err && err.stack) detail.stack = scrub(String(err.stack).split('\n').slice(0, STACK_LINES).join('\n'));
   if (ctx.detail && typeof ctx.detail === 'object') Object.assign(detail, ctx.detail);
 
-  await db.query(
-    `INSERT INTO error_events
+  // A deleted conversation (#1029): the error is still counted, without the
+  // link and without its words, which may quote the customer. Decided inside
+  // the statement, which waits for a delete in progress (FOR KEY SHARE).
+  const { rows: kept } = await db.query(
+    `WITH conv AS (SELECT id FROM conversations WHERE id = $2::int FOR KEY SHARE),
+          gone AS (SELECT $2::int IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conv) AS yes)
+     INSERT INTO error_events
        (agent_slug, conversation_id, message_id, addon_run_id, source, area, kind, code, message, detail, fingerprint)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+     SELECT $1, (SELECT id FROM conv), CASE WHEN gone.yes THEN NULL ELSE $3::int END, CASE WHEN gone.yes THEN NULL ELSE $4 END,
+            $5, $6, $7, $8, CASE WHEN gone.yes THEN $12 ELSE $9 END, CASE WHEN gone.yes THEN '{}'::jsonb ELSE $10::jsonb END, $11
+       FROM gone
+     RETURNING message`,
     [
       ctx.agentSlug ? String(ctx.agentSlug).slice(0, 100) : null,
       Number.isInteger(Number(ctx.conversationId)) && ctx.conversationId ? Number(ctx.conversationId) : null,
@@ -198,10 +209,13 @@ async function write(err, ctxIn) {
       message,
       JSON.stringify(detail),
       fingerprintOf({ area, kind, code, message, group: ctx.group }),
+      GONE_MESSAGE,
     ],
   );
   pruneSoon();
-  return { area, kind, code, message, source, fingerprint: fingerprintOf({ area, kind, code, message, group: ctx.group }), agentSlug: ctx.agentSlug || null, conversationId: ctx.conversationId || null };
+  // What the alert email may say: the words that were kept.
+  const said = (kept && kept[0] && kept[0].message) || message;
+  return { area, kind, code, message: said, source, fingerprint: fingerprintOf({ area, kind, code, message, group: ctx.group }), agentSlug: ctx.agentSlug || null, conversationId: ctx.conversationId || null };
 }
 
 /**

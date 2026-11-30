@@ -1,0 +1,159 @@
+/**
+ * Where customer data lives (board #1029) — the ONE declared list.
+ *
+ * `customerDeletion.js` deletes by walking PLACES in order;
+ * `scripts/test-customer-deletion.js` fails when a table with a column that
+ * points at a person, a conversation or a message exists in the schema, a
+ * migration or inline DDL and is declared neither here nor in NOT_CUSTOMER.
+ * Adding such a table = add it to one of the two lists, in the same change.
+ *
+ * A place is done to rows found `by`:
+ *   conversation  rows of the conversations being deleted
+ *   user          rows of the person being deleted
+ *   message       rows of the single messages being deleted
+ * Each is { match, set? }: `match` is the WHERE; with `set` the row is kept
+ * and unlinked / blanked, without it the row is deleted.
+ *
+ * Parameters in the SQL (bound by name, see customerDeletion.bind):
+ *   :conv     int[]   conversation ids
+ *   :convKey  text[]  the same ids as text (llm_usage, test_runs keep text)
+ *   :convExt  text[]  their external ids (V1 conversations only)
+ *   :user     int     the person
+ *   :userKey  text[]  the person as llm_usage spells them: id or external id
+ *   :userExt  text[]  their external id alone
+ *   :msg      int[]   message ids
+ *
+ * `columns` = every identifying column of the table. A step whose table or
+ * column does not exist in this database is skipped (Aspect's database has
+ * none of the Lybi-only tables) — except `core`, without which nothing runs.
+ */
+
+// HQ and other internal tools write llm_usage rows whose conversation_id is a
+// number from ANOTHER table (hq_worker_conversations). Never match those.
+const USAGE_OURS = `agent_name IS DISTINCT FROM 'hq'`;
+const MESSAGES_OF_CONV = 'SELECT id FROM messages WHERE conversation_id = ANY(:conv)';
+
+const PLACES = [
+  { // Every add-on run: the full prompt, the output, panels and profiler runs.
+    table: 'addon_runs', columns: ['conversation_id', 'message_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    // `message` is special (turns, silent runs) — customerDeletion.deleteMessages.
+  },
+  { // Fields, thinking, summaries, Live Brain, Profiler; user-level rows too.
+    table: 'context_data', columns: ['user_id', 'conversation_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    user: { match: 'user_id = :user' },
+  },
+  { // Freeda symptom tracking.
+    table: 'user_symptoms', columns: ['user_id', 'conversation_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    user: { match: 'user_id = :user' },
+  },
+  { // What a trigger said and the field values its filter read.
+    table: 'trigger_events', columns: ['conversation_id', 'message_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    // The row is also the nudge counter: one deleted message must not make
+    // the trigger fire again, so it stays with its words blanked.
+    message: { match: 'message_id = ANY(:msg)', set: 'message_id = NULL, brief_used = NULL, filter_result = NULL' },
+  },
+  { // Error texts may quote the conversation.
+    table: 'error_events', columns: ['conversation_id', 'message_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    message: { match: 'message_id = ANY(:msg)' },
+  },
+  { // Detector ids only, never text: the statistic stays, the link goes.
+    table: 'protection_events', columns: ['conversation_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)', set: 'conversation_id = NULL' },
+  },
+  { // Cost rows: the money stays; the ids (an external id may hold a phone) go.
+    table: 'llm_usage', columns: ['conversation_id', 'user_id'],
+    conversation: { match: `conversation_id = ANY(:convKey || :convExt) AND ${USAGE_OURS}`, set: 'conversation_id = NULL, user_id = NULL' },
+    user: { match: `user_id = ANY(:userKey) AND ${USAGE_OURS}`, set: 'conversation_id = NULL, user_id = NULL' },
+  },
+  { // Feedback text and contact details.
+    table: 'message_feedback', columns: ['assistant_message_id', 'user_message_id', 'created_by'],
+    conversation: { match: `assistant_message_id IN (${MESSAGES_OF_CONV}) OR user_message_id IN (${MESSAGES_OF_CONV})` },
+    user: { match: 'created_by = :user' },
+    message: { match: 'assistant_message_id = ANY(:msg) OR user_message_id = ANY(:msg)' },
+  },
+  {
+    table: 'thinking_steps', columns: ['conversation_id', 'message_id'],
+    conversation: { match: `conversation_id = ANY(:conv) OR message_id IN (${MESSAGES_OF_CONV})` },
+    message: { match: 'message_id = ANY(:msg)' },
+  },
+  { // Files attached in a V1 / Aspect chat — the bytes are in the row.
+    table: 'chat_attachments', columns: ['conversation_external_id', 'user_external_id'],
+    conversation: { match: 'conversation_external_id = ANY(:convExt)' },
+    user: { match: 'user_external_id = ANY(:userExt)' },
+  },
+  { // Simulation jobs: the job and its script are test setup and stay; the
+    // pointer to the deleted conversation goes (kept in JSON, no column).
+    table: 'test_runs', columns: [],
+    conversation: { match: `type = 'simulation' AND input->>'conversationId' = ANY(:convKey)`, set: `input = input - 'conversationId'` },
+  },
+  { // Alfred's apply log belongs to an Alfred chat (conversations.kind 'alfred').
+    table: 'alfred_apply_jobs', columns: ['chat_id', 'owner_user_id'],
+    conversation: { match: 'chat_id = ANY(:conv)' },
+  },
+  // Who wrote a V1 prompt / crew: configuration, kept without the person.
+  { table: 'crew_prompts', columns: ['created_by'], user: { match: 'created_by = :user', set: 'created_by = NULL' } },
+  { table: 'crew_members', columns: ['created_by'], user: { match: 'created_by = :user', set: 'created_by = NULL' } },
+  {
+    table: 'messages', core: true, columns: ['conversation_id'],
+    conversation: { match: 'conversation_id = ANY(:conv)' },
+    message: { match: 'id = ANY(:msg)' },
+  },
+  {
+    table: 'users', core: true, columns: ['external_id', 'email', 'phone', 'whatsapp_conversation_id'],
+    conversation: { match: 'whatsapp_conversation_id = ANY(:conv)', set: 'whatsapp_conversation_id = NULL' },
+  },
+  { // After everything that points at it. `metadata.name` starts as the
+    // first 60 characters of the customer's first message.
+    table: 'conversations', core: true, columns: ['user_id', 'external_id', 'openai_conversation_id'],
+    conversation: { match: 'id = ANY(:conv)' },
+  },
+  { table: 'users', core: true, columns: [], user: { match: 'id = :user' } },
+];
+
+/**
+ * Tables with an identifying-looking column that hold nothing of a Lybi
+ * customer. Each says why — "why" is what the next person checks.
+ */
+const NOT_CUSTOMER = {
+  access_keys: 'sign-in (#1027): MCP keys of the team',
+  agent_log: 'change log of agent configuration; source_chat_id / source_msg_id point at Alfred chats',
+  allowed_emails: 'staff / client sign-in invitations',
+  am_blockers: 'Aspect management: employees',
+  am_client_notes: 'Aspect management: business clients',
+  am_people: 'Aspect management: employees',
+  am_projects: 'Aspect management: business clients',
+  am_quotes: 'Aspect management: business clients',
+  am_time_entries: 'Aspect management: employees',
+  builder_people: 'sign-in (#1027): the people who build agents',
+  builder_projects: 'owner = the builder who made the agent',
+  builder_workspaces: 'owner = the builder',
+  customer_deletions: 'the evidence of deletions: internal numbers and counts only',
+  customer_note_seen: 'Aspect task board: release notes seen by a business user',
+  gate_records: 'bank records (external_ref); not linked to a user or a conversation — deleted through the gate, not here',
+  hq_jobs: 'internal HQ workers; their own conversations table',
+  hq_media: 'internal HQ workers; their own conversations table',
+  hq_reports: 'internal HQ workers; their own conversations table',
+  hq_worker_files: 'internal HQ workers; their own conversations table',
+  hq_worker_messages: 'internal HQ workers; their own conversations table',
+  hq_worker_conversations: 'internal HQ workers',
+  intelligence_insights: 'Aspect Intelligence: business users',
+  manage_access: 'staff grants to the management center',
+  module_chat_proposals: 'Aspect modules: business users',
+  repo_entries: 'owner = the builder',
+  task_attachments: 'the task board',
+  // Aspect BI schemas (retail data loaded from the client's own systems), not people chatting with an agent:
+  'aspect.sales': 'Aspect demo retail data',
+};
+
+/** Aspect BI datasets are created per client by these scripts, in their own schemas. */
+const NOT_CUSTOMER_SOURCES = [
+  /^scripts\/(create|reload|load|seed)-/,
+  /^scripts\/cloud-sql\//,
+];
+
+module.exports = { PLACES, NOT_CUSTOMER, NOT_CUSTOMER_SOURCES };
