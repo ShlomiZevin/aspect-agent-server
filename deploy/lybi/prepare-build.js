@@ -96,6 +96,7 @@ function readEnv(file) {
 function checkSettings(env, project) {
   const bad = [];
   if (env.STORAGE_AUTH !== 'adc') bad.push('STORAGE_AUTH must be "adc"');
+  if (env.BI_DATA !== 'off') bad.push('BI_DATA must be "off" — otherwise the BI tools run SQL on the platform database of this environment');
   for (const k of ['GCS_BUCKET_NAME', 'HQ_MEDIA_BUCKET']) {
     if (!env[k] || !env[k].startsWith(`${project}-`)) bad.push(`${k} must name one of this project's own buckets (${project}-…)`);
   }

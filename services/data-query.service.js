@@ -1,4 +1,5 @@
 const { Pool } = require('pg');
+const biData = require('./biData');
 const sqlGeneratorService = require('./sql-generator.service');
 const slowQueryService = require('./slow-query.service');
 const emptyResultDiagnosis = require('./empty-result-diagnosis.service');
@@ -23,6 +24,8 @@ class DataQueryService {
   constructor(pool = null) {
     if (pool) {
       this.pool = pool;
+    } else if (biData.off()) {
+      this.pool = biData.refusingPool();
     } else {
       this.pool = new Pool({
         host:     process.env.DB_HOST,

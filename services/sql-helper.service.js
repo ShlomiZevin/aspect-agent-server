@@ -9,12 +9,13 @@ const Anthropic = require('@anthropic-ai/sdk');
 const fs = require('fs').promises;
 const path = require('path');
 const { Pool } = require('pg');
+const biData = require('./biData');
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY
 });
 
-const pool = new Pool({
+const pool = biData.off() ? biData.refusingPool() : new Pool({
   host: process.env.DB_HOST,
   port: process.env.DB_PORT,
   database: process.env.DB_NAME,

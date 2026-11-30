@@ -63,6 +63,7 @@ const values = {
   LYBI_APP_URL: site,
   // deploy.sh refuses a Lybi environment without these three (deploy/lybi/prepare-build.js).
   STORAGE_AUTH: 'adc',
+  BI_DATA: 'off',
   GCS_BUCKET_NAME: prev.GCS_BUCKET_NAME || `${project}-files`,
   HQ_MEDIA_BUCKET: prev.HQ_MEDIA_BUCKET || `${project}-files`,
 };

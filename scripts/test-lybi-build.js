@@ -30,7 +30,7 @@ const write = (dir, f, text) => { const p = path.join(dir, f); fs.mkdirSync(path
 console.log('\nA. prepare-build.js');
 const { prepare } = require('../deploy/lybi/prepare-build.js');
 const FAKE = 'fake-database-pass-4711';
-const ENV = extra => `STORAGE_AUTH=adc\nGCS_BUCKET_NAME=lybi-staging-files\nHQ_MEDIA_BUCKET=lybi-staging-files\nDB_PASSWORD=${FAKE}\n${extra || ''}`;
+const ENV = extra => `STORAGE_AUTH=adc\nBI_DATA=off\nGCS_BUCKET_NAME=lybi-staging-files\nHQ_MEDIA_BUCKET=lybi-staging-files\nDB_PASSWORD=${FAKE}\n${extra || ''}`;
 const PKG = { name: 'x', dependencies: { a: '^1.0.0' }, devDependencies: { b: '2.0.0' } };
 const LOCK = { lockfileVersion: 3, packages: { '': PKG, 'node_modules/a': { version: '1.0.1' }, 'node_modules/b': { version: '2.0.0' } } };
 let n = 0;
@@ -73,6 +73,7 @@ refuses('a modified file', /uncommitted/, manual(({ commit, push, write: w }) =>
 refuses('an untracked file', /uncommitted/, manual(({ commit, push, write: w }) => { commit(); push(); w('new.js', '1'); }));
 refuses('an unpushed commit', /not on origin/, manual(({ commit, push, write: w }) => { commit(); push(); w('server.js', '// 2'); commit(); }));
 refuses('a commit behind origin/master', /behind origin/, manual(({ commit, push, write: w, g }) => { commit(); push(); w('server.js', '// 2'); commit(); push(); g('reset', '-q', '--hard', 'HEAD~1'); }));
+refuses('no BI_DATA=off', /BI_DATA/, ({ write: w }) => w('.env.production.staging', ENV().replace('BI_DATA=off\n', '')));
 refuses('no STORAGE_AUTH', /STORAGE_AUTH/, ({ write: w }) => w('.env.production.staging', ENV().replace('STORAGE_AUTH=adc\n', '')));
 refuses("another project's bucket", /GCS_BUCKET_NAME/, ({ write: w }) => w('.env.production.staging', ENV().replace('GCS_BUCKET_NAME=lybi-staging-files', 'GCS_BUCKET_NAME=aspect-kb-files')));
 refuses('a key file setting', /GOOGLE_APPLICATION_CREDENTIALS/, ({ write: w }) => w('.env.production.staging', ENV('GOOGLE_APPLICATION_CREDENTIALS=/x.json\n')));
@@ -166,6 +167,28 @@ const keyFile = path.join(tmp, 'some-key.json'); fs.writeFileSync(keyFile, '{}')
 check('unset: the key file is used', withEnv({ GOOGLE_APPLICATION_CREDENTIALS: keyFile }, () => storageAuth.keyFile()) === keyFile);
 check('unset: no key file → own identity', withEnv({ GOOGLE_APPLICATION_CREDENTIALS: path.join(tmp, 'nope') }, () => storageAuth.keyFile()) === null);
 check('adc: a present key file is ignored', withEnv({ STORAGE_AUTH: 'adc', GOOGLE_APPLICATION_CREDENTIALS: keyFile }, () => storageAuth.keyFile()) === null);
+{
+  // BI_DATA (services/biData.js): no BI pool, so nothing runs SQL on the platform's own tables.
+  const bi = () => fresh('../services/biData');
+  const withBi = (v, fn) => { const was = process.env.BI_DATA; if (v === undefined) delete process.env.BI_DATA; else process.env.BI_DATA = v; try { return fn(); } finally { if (was === undefined) delete process.env.BI_DATA; else process.env.BI_DATA = was; } };
+  check('BI_DATA unset: as always', withBi(undefined, () => bi().off()) === false);
+  check('BI_DATA=off is off', withBi('off', () => bi().off()) === true);
+  check('BI_DATA typo is refused', !!throws(() => withBi('of', () => bi().off())));
+  const codes = [];
+  const pool = bi().refusingPool();
+  pool.query('select 1').catch(e => codes.push(e.code));
+  pool.connect().catch(e => codes.push(e.code));
+  pool.query('x', [], e => codes.push(e.code));
+  setImmediate(() => { if (codes.join() !== 'no_bi_data,no_bi_data,no_bi_data') { console.log('FAIL  refusing pool: ' + codes.join()); process.exitCode = 1; } });
+  const src = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const z = src('services/db.zer4u.js');
+  check('the BI pool checks BI_DATA before it looks at DB_*', z.indexOf('biData.off()') > 0 && z.indexOf('biData.off()') < z.indexOf('process.env.DB_HOST'));
+  const server = src('server.js');
+  for (const route of ['/api/data-query/rerun', '/api/data-query/export-excel', '/api/admin/optimization-jobs']) {
+    check(`${route}: guarded`, server.includes(`app.post('${route}', require('./services/biData').only`));
+  }
+  check('runBiSql itself refuses (the spreadsheet fill)', /async function runBiSql\(schema, sql\) \{\s+if \(require\('\.\/services\/biData'\)\.off\(\)\) throw/.test(server));
+}
 check('a typo is refused, not ignored', !!throws(() => withEnv({ STORAGE_AUTH: 'ADC' }, () => storageAuth.keyFile())));
 check('unset: the old default bucket', withEnv({}, () => fresh('../services/storage.service').bucketName) === 'aspect-kb-files');
 check('adc: own bucket', withEnv({ STORAGE_AUTH: 'adc', GCS_BUCKET_NAME: 'lybi-staging-files' }, () => fresh('../services/storage.service').getBucket().name) === 'lybi-staging-files');

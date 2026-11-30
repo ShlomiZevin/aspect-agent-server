@@ -64,6 +64,8 @@ class OptimizationJobService {
       throw new Error('agentName, schemaName and sql are required');
     }
 
+    if (require('./biData').off()) throw require('./biData').refused();
+
     // Validate: only DDL allowed (CREATE INDEX / CREATE MATERIALIZED VIEW)
     this._validateJobSQL(sql);
 
@@ -104,7 +106,7 @@ class OptimizationJobService {
     );
 
     const job = await this.getJob(jobId);
-    if (!job) return;
+    if (!job || require('./biData').off()) return;
 
     console.log(`⚙️  Running optimization job #${jobId}: ${job.description || job.job_type}`);
 

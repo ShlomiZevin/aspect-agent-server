@@ -3246,6 +3246,7 @@ const RERUN_POOL_GETTERS = {
 };
 
 async function runBiSql(schema, sql) {
+  if (require('./services/biData').off()) throw require('./services/biData').refused();
   const getPool = RERUN_POOL_GETTERS[schema];
   if (!getPool) throw Object.assign(new Error('Unknown or unsupported schema: ' + schema), { status: 400 });
   if (typeof sql !== 'string' || !sql.trim()) throw Object.assign(new Error('sql is required'), { status: 400 });
@@ -3274,7 +3275,7 @@ async function runBiSql(schema, sql) {
 // step's {schema, sql} the same way /rerun and /export-excel do.
 app.set('runBiSql', runBiSql);
 
-app.post('/api/data-query/rerun', async (req, res) => {
+app.post('/api/data-query/rerun', require('./services/biData').only, async (req, res) => {
   try {
     const { schema, sql } = req.body || {};
     const result = await runBiSql(schema, sql);
@@ -3306,7 +3307,7 @@ app.post('/api/data-query/rerun', async (req, res) => {
 // clear failure, never a silently partial file. If this becomes a real
 // problem for a specific huge table, revisit with the user rather than
 // truncating silently.
-app.post('/api/data-query/export-excel', async (req, res) => {
+app.post('/api/data-query/export-excel', require('./services/biData').only, async (req, res) => {
   try {
     const { schema, sql, displayColumns, title } = req.body || {};
     if (!Array.isArray(displayColumns) || displayColumns.length === 0) {
@@ -3778,7 +3779,7 @@ app.get('/api/admin/optimization-jobs/:id', async (req, res) => {
 });
 
 // Create and execute an optimization job
-app.post('/api/admin/optimization-jobs', async (req, res) => {
+app.post('/api/admin/optimization-jobs', require('./services/biData').only, async (req, res) => {
   try {
     const { slowQueryId, agentName, schemaName, jobType, description, sql, createdBy } = req.body;
     if (!agentName || !schemaName || !sql) {
