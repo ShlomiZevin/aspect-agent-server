@@ -93,6 +93,22 @@ refuses('a tracked key file', /creds\.pem: a key or env file/, ({ write: w }) =>
   if (r.ok) fs.rmSync(r.dir, { recursive: true, force: true });
 }
 
+{
+  // A new environment's settings file passes the settings check as it comes out of make-env-file.js.
+  const dir = path.join(tmp, 'mkenv');
+  write(dir, 'scripts/make-env-file.js', fs.readFileSync(path.join(ROOT, 'scripts/make-env-file.js'), 'utf8'));
+  write(dir, '.env.production.aspect', 'NODE_ENV=production\nGCS_BUCKET_NAME=someone-elses-bucket\n');
+  const mk = () => spawnSync(process.execPath, ['scripts/make-env-file.js', 'acme', '--project', 'lybi-acme', '--instance', 'lybi-acme-db', '--site', 'https://lybi-acme.web.app'], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
+  const { readEnv, checkSettings } = require('../deploy/lybi/prepare-build.js');
+  const r = mk(); const file = path.join(dir, '.env.production.acme');
+  const e = r.status === 0 ? readEnv(file) : {};
+  check('make-env-file: a new environment gets its own storage settings', e.STORAGE_AUTH === 'adc' && e.GCS_BUCKET_NAME === 'lybi-acme-files' && e.HQ_MEDIA_BUCKET === 'lybi-acme-files', r.stderr);
+  let ok = true; try { checkSettings(e, 'lybi-acme'); } catch { ok = false; }
+  check('make-env-file: and the deploy gate accepts them', ok);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('GCS_BUCKET_NAME=lybi-acme-files', 'GCS_BUCKET_NAME=lybi-acme-files-2')); mk();
+  check('make-env-file: a re-run keeps the bucket', readEnv(file).GCS_BUCKET_NAME === 'lybi-acme-files-2');
+}
+
 // ── B ──────────────────────────────────────────────────────────────
 console.log('\nB. deploy.sh');
 const BASH = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash';

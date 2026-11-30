@@ -94,6 +94,10 @@ Writes the git-ignored `.env.production.<env>`; prints only names. Keys not read
 **on purpose**: Gmail, Leonardo (the one Lybi key). Knowledge bases are not shared: they
 live in the environment's own database (step 7b).
 
+It also sets the environment's own file storage: `STORAGE_AUTH=adc` (no key file),
+`GCS_BUCKET_NAME` and `HQ_MEDIA_BUCKET` = `$P-files` (step 8 creates it). Without
+them the deploy refuses.
+
 ### 6. Database structure — origin's, no data
 PostgreSQL client tools are in `C:\tools\pgsql\bin` (unpacked zip, no installer).
 ```bash
@@ -112,7 +116,7 @@ a timeout means it fell off an allow-list.
 ### 7. Code wiring (one entry each — copy staging's)
 | File | Add |
 |---|---|
-| `aspect-agent-server/deploy.sh` | a `<env>)` target: PROJECT_ID, SERVICE_NAME `lybi-server`, REGION, CLOUD_SQL_INSTANCES `$P:me-west1:$P-db`, ENV_FILE, MIN_INSTANCES, SERVICE_ACCOUNT `lybi-server@$P.iam.gserviceaccount.com`. Every non-origin target automatically passes `--project` and never touches gcloud config |
+| `aspect-agent-server/deploy.sh` | a `<env>)` target: PROJECT_ID, SERVICE_NAME `lybi-server`, REGION, CLOUD_SQL_INSTANCES `$P:me-west1:$P-db`, ENV_FILE, MIN_INSTANCES, SERVICE_ACCOUNT `lybi-server@$P.iam.gserviceaccount.com`, `CLEAN_SOURCE=1` (build the pushed commit). Every non-origin target automatically passes `--project` and never touches gcloud config |
 | `aspect-agent-server/server.js` | CORS allowlist: `https://$P.web.app`, `https://$P.firebaseapp.com` |
 | `aspect-agent-server/builder/environments.js` | the one registry entry: Builder MCP + copy door + copy script (`server`, `app`, `hosts`, `isProduction`, `copyInto`, `db` = public IP + credentialsFrom) — BUILDER_MCP_MAINTENANCE §3.10 |
 | `aspect-react-client/.firebaserc` | alias `<env>: $P` |
@@ -149,6 +153,13 @@ sleep 15   # a brand-new service account "does not exist" for a moment
 for r in cloudsql.client logging.logWriter monitoring.metricWriter cloudtrace.agent; do
   gcloud projects add-iam-policy-binding $P --member=serviceAccount:lybi-server@$P.iam.gserviceaccount.com --role=roles/$r
 done
+# its own file bucket: the server may use the files, not the bucket's settings
+gcloud storage buckets create gs://$P-files --project=$P --location=me-west1 \
+  --uniform-bucket-level-access --public-access-prevention --soft-delete-duration=7d
+gcloud storage buckets update gs://$P-files --project=$P --cors-file=<json: the site's origins, GET/PUT/HEAD>
+gcloud storage buckets add-iam-policy-binding gs://$P-files --project=$P \
+  --member=serviceAccount:lybi-server@$P.iam.gserviceaccount.com --role=roles/storage.objectUser
+# builds the pushed commit: commit + push the wiring (step 7) first
 CLOUDSDK_CORE_DISABLE_PROMPTS=1 ./deploy.sh <env>
 # public access needs run.services.setIamPolicy (owner / run.admin):
 gcloud run services add-iam-policy-binding lybi-server --region=me-west1 --project=$P \
@@ -211,6 +222,7 @@ Without the rest, Noa's Codex gets `400 "Noa" is not on the board` (task #946). 
 | A real turn | create a test agent (or copy one) → one turn answers, reply saved |
 | Team list complete | `/api/assignees` lists Claude, Hila, Kosta, Noa, Shlomi |
 | pgvector ready | step 7b's runner prints `vector 0.8.x … iterative scan on`; `/api/kb-pgvector/<slug>/info` answers (404 "no knowledge base copied" until a KB is copied — not 503) |
+| Files are its own | upload → download → delete a spec file; the server log says "Using Application Default Credentials" |
 | Errors are caught | Admin → Errors shows nothing unexplained |
 | Keys are its own | fingerprints (last 4 chars + hash, never the key) of the live service's OpenAI/Anthropic/Gemini match nothing in origin's files |
 

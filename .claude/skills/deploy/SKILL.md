@@ -55,8 +55,12 @@ Other targets, not part of Lybi's daily work: `./deploy.sh freeda` (project
 ## Before deploying
 
 1. Know exactly what goes out: `git status` + `git diff --stat` in both folders.
-   A deploy ships the **working folder**, committed or not, including other
-   sessions' uncommitted changes — say so if there are any you didn't make.
+   **Origin's targets and every client deploy** ship the **working folder**, committed
+   or not, including other sessions' uncommitted changes — say so if there are any you
+   didn't make. **The staging server** builds the pushed commit instead: commit + push
+   first; the deploy refuses an unclean folder, a commit that isn't origin/master's tip,
+   a lockfile that doesn't match package.json, or a secret in the build
+   (`deploy/lybi/prepare-build.js`). `./deploy.sh staging --dry-run` checks and lists it.
 2. Run the batteries for what changed (server `CLAUDE.md` lists them; Builder runtime:
    `scripts/test-error-center.js`, `test-load-tests.js`, `test-simulation-jobs.js`,
    `test-builder-mcp.js`).
@@ -74,6 +78,14 @@ cd aspect-agent-server && CLOUDSDK_CORE_DISABLE_PROMPTS=1 ./deploy.sh staging   
 cd aspect-react-client && npm run deploy:staging                                  # ~1–2 min
 ```
 
+A first or risky server deploy: `./deploy.sh staging --no-traffic --tag <name>` puts it
+beside the live one under its own address (same live database). Check it there, then run
+the `update-traffic … --to-latest` line it prints — **until then every later deploy also
+gets no traffic.**
+
+Changed `package.json`? Run `npm install`, copy `package-lock.json` to `deploy/lybi/`,
+`git add -f` it and commit (the staging build installs from that copy).
+
 Origin is the same with `./deploy.sh aspect` and `npm run deploy:freeda`.
 
 ## After deploying — check, don't assume
@@ -87,6 +99,11 @@ Origin is the same with `./deploy.sh aspect` and `npm run deploy:freeda`.
 
 ## Things that bit us
 
+- Staging uses no key file: `STORAGE_AUTH=adc` = the server's own identity, and files
+  live in its own bucket `lybi-staging-files` (Tel Aviv). HQ Drive / media and the server
+  log page answer "not connected in this environment" there — by design.
+- Rolling back: every revision before 00058 uses the old bucket, and most (00057 too) an old key file
+  (files uploaded since are out of reach). 00057 is an emergency exit only.
 - `deploy.sh` without `CLOUDSDK_CORE_DISABLE_PROMPTS=1` can stop on an interactive
   prompt for a staging deploy.
 - Startup tolerates a dead database — a 200 from the health check doesn't prove the DB

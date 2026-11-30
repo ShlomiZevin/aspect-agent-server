@@ -12,7 +12,8 @@
  *           (no Pinecone since #1014: knowledge bases live in the environment's own database)
  *   new     database (Cloud SQL socket, user lybi_app, generated password),
  *           the three model keys (from the env vars above; missing → PENDING),
- *           billing account, the site's address
+ *           billing account, the site's address, its own file storage
+ *           (STORAGE_AUTH=adc = no key file; the bucket <project>-files)
  *   dropped everything Aspect-only (WhatsApp, Notion, data reloads, admin keys, …)
  *
  * Run again any time: an existing file keeps its database password and any key
@@ -60,6 +61,10 @@ const values = {
   ANTHROPIC_API_KEY: key('ANTHROPIC_API_KEY', 'ANTHROPIC_KEY'),
   ...(billing || prev.GCP_BILLING_ACCOUNT_ID ? { GCP_BILLING_ACCOUNT_ID: billing || prev.GCP_BILLING_ACCOUNT_ID } : {}),
   LYBI_APP_URL: site,
+  // deploy.sh refuses a Lybi environment without these three (deploy/lybi/prepare-build.js).
+  STORAGE_AUTH: 'adc',
+  GCS_BUCKET_NAME: prev.GCS_BUCKET_NAME || `${project}-files`,
+  HQ_MEDIA_BUCKET: prev.HQ_MEDIA_BUCKET || `${project}-files`,
 };
 
 const lines = [

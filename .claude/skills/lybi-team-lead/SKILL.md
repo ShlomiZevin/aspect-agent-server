@@ -301,16 +301,18 @@ Shlomi brings it up. Still apply the board holds (tasks he parked or said to ign
    **A Builder feature comes with a test agent** (Shlomi, 2026-11-22): before asking him to check, have an agent ready that exercises it. Reuse and enrich an existing test agent when one fits. Give him the exact messages to type and what he should see. Every test agent, and every agent of his own, lives under the Builder domain **Shlomi** (`ws_8bhctox2mqhlzb43`), never at the root or in a customer domain.
 6. **Deploy from a clean copy while anyone is still working in the tree** (2026-11-18:
    a deploy from the shared folder picked up a developer's half-built next phase).
-   - Commit exactly the approved files.
-   - `git worktree add ../server-deploy HEAD`, copy `.env.production.staging` into it,
+   - Commit exactly the approved files **and push**: the staging server builds the pushed
+     commit and refuses anything else (skill `deploy`).
+   - The folder you run it from must be clean too. If someone is working there:
+     `git worktree add ../server-deploy HEAD`, copy `.env.production.staging` into it,
      and run `./deploy.sh staging` there.
    - Client: a worktree, a node_modules junction, the `.env.staging` copy, then
      `npx vite build --mode staging` + `npx firebase deploy --only hosting --project staging`.
      This skips `sync-types`, which would pull the server's uncommitted types.
    - Remove a junction with `[System.IO.Directory]::Delete`, never a recursive delete.
-   - Deploy from the working folder only when `git status` is clean, or holds only what
-     you're shipping.
-   **Deploy to Lybi Staging**, then **commit + push** what you approved — nothing stays
+   - The client still ships the folder: deploy it from the working folder only when
+     `git status` is clean, or holds only what you're shipping.
+   **Commit + push** what you approved, then **deploy to Lybi Staging** — nothing stays
    only on the computer. Coordinate other sessions: tell them before a staging deploy;
    make sure their approved work is pushed too.
 7. **Board — his panel must always be true.** The `now:` tag (one short Hebrew status
