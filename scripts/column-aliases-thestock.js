@@ -112,14 +112,41 @@ const COLUMN_MAP = {
     { csvName: 'תכולה',                              dbName: 'contents',                    type: 'TEXT'    },
     { csvName: 'ברקוד אריזה',                       dbName: 'package_barcode',             type: 'TEXT'    },
     { csvName: 'ספק מועדף',                         dbName: 'preferred_supplier',          type: 'TEXT'    },
+    // The 2026-11-30 export switched to Hyper Toy's product layout: 'קוד ספק'
+    // became 'קוד ספק מועדף' (the same rename Hyper Toy got on 2026-09-01, see
+    // column-aliases-hypertoy.js). BOTH map to supplier_code so a re-run over an
+    // older delivery still loads; only one of them is ever present in a file.
+    // Without the new alias idx_products_supplier_code fails on a missing
+    // column, indexing fails and the swap never happens.
     { csvName: 'קוד ספק',                           dbName: 'supplier_code',               type: 'TEXT'    },
+    { csvName: 'קוד ספק מועדף',                     dbName: 'supplier_code',               type: 'TEXT'    },
     { csvName: 'עלות תקן בשח',                      dbName: 'standard_cost_ils',           type: 'NUMERIC' },
     { csvName: 'עלות תקן בשח - היפר טוי',           dbName: 'standard_cost_ils_hypertoy',  type: 'NUMERIC' },
+    { csvName: 'עלות תקן בשח - פיראט',              dbName: 'standard_cost_ils_pirat',     type: 'NUMERIC' },
     { csvName: 'הפרש בין עלויות',                   dbName: 'cost_difference',             type: 'NUMERIC' },
     { csvName: 'סוג פריט',                          dbName: 'item_type',                   type: 'TEXT'    },
     { csvName: 'דגם',                                dbName: 'model',                       type: 'TEXT'    },
     { csvName: 'טיפוס משפחה',                       dbName: 'family_type',                 type: 'TEXT'    },
     { csvName: 'תאור טיפוס משפחה',                  dbName: 'family_type_description',     type: 'TEXT'    },
+    // New in the 2026-11-30 layout — same names as Hyper Toy's products table.
+    { csvName: 'סטטוס פריט',                        dbName: 'item_status',                 type: 'TEXT'    },
+    { csvName: 'תאור לועזי',                        dbName: 'latin_description',           type: 'TEXT'    },
+    { csvName: 'פרמטר 13 למוצר',                     dbName: 'param_13',                    type: 'TEXT'    },
+    { csvName: 'פרמטר 16 למוצר',                     dbName: 'param_16',                    type: 'TEXT'    },
+    { csvName: 'פרמטר 17 למוצר',                     dbName: 'param_17',                    type: 'TEXT'    },
+    { csvName: 'תכולת קרטון',                        dbName: 'carton_contents',             type: 'TEXT'    },
+    { csvName: 'תכולת אינר',                         dbName: 'inner_contents',              type: 'TEXT'    },
+    { csvName: 'ברקוד קרטון',                        dbName: 'carton_barcode',              type: 'TEXT'    },
+    { csvName: 'ברקוד אינר',                         dbName: 'inner_barcode',               type: 'TEXT'    },
+    { csvName: 'טיפוס אב',                           dbName: 'parent_type',                 type: 'TEXT'    },
+    { csvName: 'תאור טיפוס אב',                      dbName: 'parent_type_description',     type: 'TEXT'    },
+    { csvName: 'מחיר קניה',                         dbName: 'purchase_price',              type: 'NUMERIC' },
+    { csvName: 'מחירון זכיין',                      dbName: 'franchise_price',             type: 'NUMERIC' },
+    { csvName: 'מחירון וולט',                       dbName: 'wolt_price',                  type: 'NUMERIC' },
+    { csvName: 'מחיר צרכן כולל מעמ',                dbName: 'consumer_price_inc_vat',      type: 'NUMERIC' },
+    { csvName: 'ספק לוגיסטי',                       dbName: 'logistic_supplier',           type: 'TEXT'    },
+    { csvName: 'מותג',                               dbName: 'brand',                       type: 'TEXT'    },
+    { csvName: 'מחיר FOB',                           dbName: 'fob_price',                   type: 'NUMERIC' },
   ],
 
   warehouses: [
