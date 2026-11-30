@@ -9,7 +9,7 @@
  *   TEST_PG_URL=postgres://user@127.0.0.1:5432/x node scripts/test-customer-deletion.js
  *
  * PGlite is found through PGLITE_PATH, the server's node_modules, or
- * C:/workspace/lybi/node_modules. TEST_PG_URL must be a loopback address.
+ * C:/workspace/lybi/node_modules. TEST_PG_URL must be a loopback address, or name the database lybi_test.
  *
  *   A. the guard: every table with a person / conversation / message column is
  *      declared in customerDataMap.js — and the guard FAILS on one that is not
@@ -174,7 +174,11 @@ async function engine() {
   const url = process.env.TEST_PG_URL;
   if (url) {
     const host = new URL(url).hostname;
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(host)) throw new Error(`TEST_PG_URL must be a local Postgres, not ${host}`);
+    // Local, or the empty database kept for tests on the staging instance:
+    // never one that holds data, whatever the address says.
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(host) && new URL(url).pathname !== '/lybi_test') {
+      throw new Error('TEST_PG_URL must be a local Postgres, or the database named lybi_test');
+    }
     const { Pool } = require('pg');
     const schema = `del_test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const admin = new Pool({ connectionString: url, max: 1 });
