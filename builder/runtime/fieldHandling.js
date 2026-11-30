@@ -44,6 +44,10 @@ const DEFAULTS = { steps: 'value', save: 'value', message: 'keep' };
 /** What a prompt shows instead of a value it may not have. */
 const COLLECTED = '[collected]';
 
+/** What stands in a message where words were hidden, or in place of one that was removed. */
+const hiddenMark = name => `[${name} hidden]`;
+const REMOVED_MESSAGE = '[message removed]';
+
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
@@ -254,17 +258,24 @@ function promptReaders(blob, runnable, raw) {
 const norm = v => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[\s"'`״׳.,;:!?()[\]{}<>_-]+/gu, ' ').trim();
 const membersOf = v => (Array.isArray(v) ? v : [v]).filter(x => typeof x === 'string' || typeof x === 'number');
 
+/** Every mark this conversation's messages may show, as it would come back. */
+function marksIn(blob, defs) {
+  const names = new Set([...defs.filter(d => handlingOf(d)).map(d => d.name), ...Object.keys(stampsOf(blob) || {})]);
+  return [...[...names].map(hiddenMark), REMOVED_MESSAGE].map(norm);
+}
+
 /**
  * Is this only what we showed the model, coming back as if it were a value?
  * A reason in words, or null.
  */
-function writeBackOf(blob, name, rule, value) {
+function writeBackOf(blob, name, rule, value, marks) {
   const stamp = stampOf(blob, name);
   const current = valueIn(blob, name);
   for (const m of membersOf(value)) {
     const text = String(m);
     const n = norm(text);
     if (text.toLowerCase().includes(COLLECTED) || n === norm(COLLECTED)) return 'this is the "collected" mark, not a value';
+    if (marks.some(x => ` ${n} `.includes(` ${x} `))) return 'this is the mark left in a message, not a value';
     if (stamp && stamp.code && text.toUpperCase().includes(stamp.code)) return 'this is the code the steps get, not a value';
     // The same as what is saved is no news. But where only a part is kept, the
     // same as THAT is what we showed, and taking it would make a part of a part.
@@ -316,6 +327,7 @@ function accept(blob, writes, { defs = [], source = 'model' } = {}) {
   const out = [];
   const rejected = [];
   const changes = [];
+  const marks = marksIn(blob, defs);
   for (const w of writes) {
     const toMemory = isObject(w) && (!w.kind || w.kind === 'memory');
     if (toMemory && w.replace === true && !w.field) {
@@ -333,7 +345,7 @@ function accept(blob, writes, { defs = [], source = 'model' } = {}) {
     if (!rule) { forget(blob, w.field); out.push(w); continue; } // its own definition says: as always
 
     if (source === 'model') {
-      const reason = writeBackOf(blob, w.field, rule, w.value);
+      const reason = writeBackOf(blob, w.field, rule, w.value, marks);
       if (reason) { rejected.push({ field: w.field, value: w.value, allowed: [], reason }); continue; }
     }
 
@@ -417,7 +429,7 @@ function persist(blob) {
 }
 
 module.exports = {
-  STEPS, SAVE, MESSAGE, DEFAULTS, COLLECTED,
+  STEPS, SAVE, MESSAGE, DEFAULTS, COLLECTED, REMOVED_MESSAGE, hiddenMark,
   handlingOf, problemsOf, tidy, canHandle, canHide, defsOf,
   isActive, isCollected, collectedNames, forget, partOf,
   promptReaders, accept, stampSet, persist,

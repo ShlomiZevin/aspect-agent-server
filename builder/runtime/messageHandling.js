@@ -52,8 +52,7 @@ const builderMemory = require('./builderMemory');
 const errorCenter = require('../services/errorCenter');
 const customerDeletion = require('../services/customerDeletion');
 
-const REMOVED_MESSAGE = '[message removed]';
-const hiddenMark = name => `[${name} hidden]`;
+const { REMOVED_MESSAGE, hiddenMark } = fieldHandling;
 /** What the customer sees of it in their own chat: no field names. */
 const CUSTOMER_HIDDEN = '[הוסתר]';
 const CUSTOMER_REMOVED = '[ההודעה הוסרה]';

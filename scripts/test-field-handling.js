@@ -384,6 +384,11 @@ function engineTests() {
     ['the last digits', { steps: 'part' }, '0501234567', '4567'],
     ['the last digits as a number', { steps: 'part' }, '0501234567', 4567],
     ['the Hebrew part', { steps: 'part' }, 'הרצל 5, חיפה', 'הרצל'],
+    ['the mark left in a message', { message: 'hide' }, 'Dana Levi', '[full_name hidden]'],
+    ['…without its brackets', { message: 'hide' }, 'Dana Levi', 'full_name hidden'],
+    ['…reworded and inside a sentence', { steps: 'code' }, 'Dana Levi', 'Hi, it is Full Name Hidden.'],
+    ['…when nothing of the value is kept', { save: 'none', message: 'hide' }, 'Dana Levi', '[full_name hidden]'],
+    ['the mark of a removed message', { message: 'remove' }, 'Dana Levi', '[message removed]'],
     ['the code inside a list', { steps: 'code' }, 'Dana Levi', b => ['x', b.handled.full_name.code]],
   ]) {
     const r = tryBack(handling, first, back);
@@ -399,6 +404,7 @@ function engineTests() {
     ['another name', { steps: 'code' }, 'Dana Levi', 'Noa Bar'],
     ['a shorter value the steps never saw a part of', { steps: 'nothing' }, 'Herzl 5 Haifa', 'Haifa'],
     ['another number', { steps: 'part' }, '0501234567', '0521112222'],
+    ['a value with one of our words in it', { message: 'hide' }, 'Dana Levi', 'Hidden Valley'],
     ['a short number inside the old one', { steps: 'part' }, '0501234567', '123'],
   ]) {
     const r = tryBack(handling, first, back);
@@ -587,6 +593,18 @@ async function messageTests() {
     await world();
     const t2 = await say('Dana Levi, 12000, all me', runnableOf({ full_name: { message: 'hide' }, income: { message: 'remove' } }), { answer: { full_name: 'Dana Levi', income: 12000 } });
     check('remove wins over hide', (await t2.row()).content === MH.REMOVED_MESSAGE && resultsOf(t2).map(x => x.result).sort().join() === 'hidden,removed');
+  }
+
+  for (const save of ['value', 'steps', 'none']) {
+    // What a real model did (30.11): it read our mark in the history and called it the customer's name.
+    await world();
+    const r = runnableOf({ full_name: { message: 'hide', save, steps: save === 'steps' ? 'code' : 'value' }, city: { message: 'remove' } });
+    await say('Hi, I am Dana Levi', r, { answer: { full_name: 'Dana Levi' } });
+    const b1 = await blob();
+    const t2 = await say('what now?', r, { answer: { full_name: '[full_name hidden]' } });
+    const b2 = await blob();
+    check(`${save}: our own mark collected as the value: refused, shown, and nothing changed`, valueOf(b2, 'full_name') === valueOf(b1, 'full_name') && JSON.stringify(b2.handled) === JSON.stringify(b1.handled)
+      && /mark left in a message/.test((await runsOf(t2)).find(x => x.instance_id === 'extract').run_data.rejectedWrites[0].reason) && resultsOf(t2).length === 0 && (await t2.row()).content === 'what now?', b2);
   }
 
   section('F. Remove');
