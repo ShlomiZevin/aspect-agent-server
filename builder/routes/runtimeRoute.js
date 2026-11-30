@@ -21,6 +21,8 @@ const db = require('../../services/db.pg');
 const { agents, conversations, messages, users } = require('../../db/schema');
 const { runOnce, runProactive, resolveTurnRunnable } = require('../runtime/BuilderRunner');
 const protection = require('../protection');
+const fieldHandling = require('../runtime/fieldHandling');
+const messageHandling = require('../runtime/messageHandling');
 const protectionEvents = require('../services/protectionEvents');
 const stopRegistry = require('../runtime/stopRegistry');
 const conversationPush = require('../../services/conversation-push.service');
@@ -40,6 +42,23 @@ router.use(require('./adminConversationsRoute'));
 
 function drizzle() {
   return db.getDrizzle();
+}
+
+/** Fields that were collected but of which nothing is kept (#1022); absent when there are none. */
+function collectedOf(blob) {
+  const names = fieldHandling.collectedNames(blob);
+  return names.length ? { collected: names } : {};
+}
+
+/**
+ * Every field an agent declares — its own and its crews' — as the Builder has
+ * them now. For values that are set outside a turn (#1022): by a person, or
+ * when a conversation starts.
+ */
+async function fieldDefsOf(slug) {
+  const project = await require('../services/builderProjects').hydrateProject({ agentSlug: slug });
+  const a = project && project.agents[0];
+  return a ? [...(a.fields || []), ...(a.crews || []).flatMap(c => c.fields || [])] : [];
 }
 
 /**
@@ -150,10 +169,12 @@ router.post('/:slug/conversations', async (req, res) => {
     if (Array.isArray(seedMemory) && seedMemory.length > 0) {
       const builderMemory = require('../runtime/builderMemory');
       const blob = await builderMemory.loadMemory(userId, conv.id);
+      const defs = await fieldDefsOf(slug);
       for (const s of seedMemory) {
         if (!s || typeof s.field !== 'string' || !s.field.trim() || s.value === undefined) continue;
         const domain = typeof s.domain === 'string' && s.domain.trim() ? s.domain.trim() : null;
         builderMemory.setField(blob, s.field.trim(), s.value, domain, 'memory');
+        fieldHandling.stampSet(blob, s.field.trim(), domain, defs);
       }
       await builderMemory.saveMemory(userId, conv.id, blob);
     }
@@ -378,7 +399,10 @@ router.get('/:slug/conversations/:convId/messages', async (req, res) => {
       .where(eq(messages.conversationId, Number(convId)))
       .orderBy(messages.createdAt);
     res.json({ messages: list.map(m => ({
-      id: m.id, role: m.role, content: m.content, createdAt: m.createdAt,
+      id: m.id, role: m.role, createdAt: m.createdAt,
+      // Field setup (#1022): a customer sees that something was hidden, never our field names.
+      content: access.isOutsider(req) ? messageHandling.textForCustomer(m) : m.content,
+      ...(!access.isOutsider(req) && m.metadata && m.metadata.fieldHandling ? { fieldHandling: m.metadata.fieldHandling } : {}),
     })) });
   } catch (err) {
     console.error('[builder] GET messages failed:', safeError(err));
@@ -410,6 +434,7 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
     const blob = await builderMemory.loadMemory(userId, Number(convId));
     res.json({
       memory:    blob.memory,
+      ...collectedOf(blob),
       thinking:  blob.thinking,
       summary:   blob.summary || {},
       // Ephemeral KB Retriever slots ({{kb:NAME}} injection text) — the
@@ -447,10 +472,14 @@ router.patch('/:slug/conversations/:convId/memory', async (req, res) => {
       builderMemory.clearField(blob, field, section);
     } else {
       builderMemory.setField(blob, field, value, domain ?? null, section);
+      if (section === 'memory') fieldHandling.stampSet(blob, field, domain ?? null, await fieldDefsOf(req.params.slug));
     }
     await builderMemory.saveMemory(userId, Number(convId), blob);
+    // What was really kept (#1022) — the same as a read after a reload.
+    const kept = fieldHandling.persist(blob);
     res.json({
-      memory:   blob.memory,
+      memory:   kept.memory,
+      ...collectedOf(kept),
       thinking: blob.thinking,
     });
   } catch (err) {

@@ -190,6 +190,29 @@ export interface FieldDef {
    * FieldDef on the wire.
    */
   defaultValue?: string;
+  /**
+   * Field setup (#1022): what happens to the field AFTER it was collected.
+   * Absent, or a key left out = as always. Collecting it does not change: the
+   * model reads the message when it arrives. Runtime: fieldHandling.js and
+   * messageHandling.js. Not for pinned fields.
+   */
+  handling?: FieldHandling;
+}
+
+export interface FieldHandling {
+  /** What the next steps get from the field. `part` = the last 4 digits or the
+   *  first word; `code` = a code that stands for it in this conversation;
+   *  `nothing` = only that it was collected. Rules, transitions and filters
+   *  read what is saved, not this. `{{dc:FIELD}}` injects only on `value`. */
+  steps?: 'value' | 'part' | 'code' | 'nothing';
+  /** What is kept in the conversation's memory. `steps` = only what the steps
+   *  got; `none` = only that it was collected. The turn that collected it has
+   *  the value until it ends. */
+  save?: 'value' | 'steps' | 'none';
+  /** The customer's message it was written in, when the turn is over. `hide` =
+   *  the words, where they are found as collected (Explicit String / Integer
+   *  only); `remove` = its whole text. */
+  message?: 'keep' | 'hide' | 'remove';
 }
 
 // ─── Parameters (static agent-wide values) ────────────────────────

@@ -285,6 +285,7 @@ function mergeOverlay(memory, overlay) {
   for (const [name, value] of Object.entries(overlay)) {
     if (value === undefined) {
       for (const d of Object.keys(clone.memory)) delete clone.memory[d][name];
+      if (clone.handled) delete clone.handled[name]; // cleared = no longer "collected" (#1022)
     } else {
       clone.memory._general[name] = value;
     }

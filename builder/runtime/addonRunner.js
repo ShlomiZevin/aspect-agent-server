@@ -48,6 +48,8 @@ const { mergeMetadata } = require('./conversationMeta');
 const { assemblePrompt } = require('./promptAssembler');
 const { getPlugin } = require('./pluginRegistry');
 const builderMemory = require('./builderMemory');
+const fieldHandling = require('./fieldHandling');
+const messageHandling = require('./messageHandling');
 const errorCenter = require('../services/errorCenter');
 const addonRunsStore = require('./addonRunsStore');
 const historyService = require('./historyService');
@@ -342,6 +344,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       thinkingDomainList,
       retrievalValueOf,
       fieldValueOf,
+      fieldReaders:     ctx.fieldReaders,
       extractorFields,
       parameters:       agentParameters,
       enums:            agentEnums,
@@ -365,7 +368,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
           text,
         });
       },
-      onDcResolved: ({ fieldName, section, matched, text, values, multiple }) => {
+      onDcResolved: ({ fieldName, section, matched, text, values, multiple, withheld }) => {
         emit('dc.resolved', {
           instanceId: instance.instanceId,
           fieldName,
@@ -373,6 +376,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
           matched,
           text,
           ...(multiple ? { values, multiple: true } : {}),
+          ...(withheld ? { withheld: true } : {}),
         });
         if (!targetedKb.some(r => r.fieldName === fieldName && r.section === section)) {
           targetedKb.push({
@@ -382,6 +386,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
             injected: matched === null || matched === undefined ? [] : (Array.isArray(matched) ? matched : [String(matched)]),
             text: text || '',
             ...(multiple ? { multiple: true } : {}),
+            ...(withheld ? { withheld: true } : {}),
           });
         }
       },
@@ -733,8 +738,21 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     }
   }
 
-  if (memoryWrites.length > 0) {
-    builderMemory.applyWrites(memory, memoryWrites);
+  // ── Field setup (#1022): the one door of a handled field into the ──
+  // memory. What we showed a model in place of a value never comes back as
+  // the value; a refusal is on the run card. No handled field = the same list.
+  const accepted = fieldHandling.accept(memory, memoryWrites, {
+    defs: fieldPool,
+    source: instance.pluginId === 'rules' ? 'rule' : 'model',
+  });
+  if (accepted.rejected.length > 0) rejectedWrites.push(...accepted.rejected);
+  const appliedWrites = accepted.writes;
+  if (accepted.changes.length > 0) {
+    await messageHandling.note(ctx, accepted.changes, { instanceId: instance.instanceId });
+  }
+
+  if (appliedWrites.length > 0) {
+    builderMemory.applyWrites(memory, appliedWrites);
   }
 
   // ── Bump the per-instance run counter on the brain blob. Drives ──
@@ -772,7 +790,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     prompt:        shownPrompt,
     rawOutput:    result.rawOutput ?? '',
     parsedOutput: result.parsedOutput ?? null,
-    memoryWrites,
+    memoryWrites: appliedWrites,
     tokens:       result.tokens || { input: 0, output: 0, total: 0 },
     durationMs:   result.durationMs ?? (Date.now() - addonStart),
     // History resolution mirrors what we emitted on addon.prompt so a

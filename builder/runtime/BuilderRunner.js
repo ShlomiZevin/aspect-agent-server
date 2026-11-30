@@ -39,6 +39,8 @@ const { buildReplyTiming, saveReplyTiming } = require('./replyTiming');
 const { resolveRunnable } = require('../services/builderProjects');
 const { logUsage } = require('../../services/usageLogger');
 const builderMemory = require('./builderMemory');
+const fieldHandling = require('./fieldHandling');
+const messageHandling = require('./messageHandling');
 const { seedPinnedFields } = require('./pinnedFields');
 const { runAddon, saveTransition } = require('./addonRunner');
 const guardrail = require('../plugins/guardrail/addon.guardrail');
@@ -288,7 +290,25 @@ async function runChainSteps(ctx, blockingForChain) {
  * @param {function} args.emit — (eventType, payload) → void; writes an SSE event
  * @returns {Promise<{ assistantText: string }>}
  */
-async function runOnce({
+async function runOnce(args) {
+  return thenSettle(hold => runTurn(args, hold));
+}
+
+/**
+ * Run a turn, then do what field setup (#1022) asks of the customer's message.
+ * Last, whatever happened: the steps of a stopped or failed turn may already
+ * have collected the field.
+ */
+async function thenSettle(run) {
+  const hold = { ctx: null };
+  try {
+    return await run(hold);
+  } finally {
+    if (hold.ctx) await messageHandling.settle(hold.ctx);
+  }
+}
+
+async function runTurn({
   agentSlug,
   ownerUserId,
   userId,
@@ -320,7 +340,7 @@ async function runOnce({
   // and the same arguments (#986 — it checks the message against it before
   // saving). Omitted → resolved here.
   runnable: preResolvedRunnable = null,
-}) {
+}, hold) {
   const totalStart = Date.now();
 
   // Reply timing (#985): note when the first word streamed. Observes the
@@ -441,10 +461,12 @@ async function runOnce({
   } catch (err) {
     console.error('[BuilderRunner] pinned-field seed failed:', err.message);
   }
-  const fieldValueOf           = (name)   => builderMemory.findFieldValue(memory, name, 'memory');
-  const memoryValuesByDomain   = (domain) => builderMemory.valuesForDomain(memory, domain, 'memory');
+  // Prompts read fields through field setup (#1022); rules, transitions,
+  // filters and formulas read `memory` itself. `ctx.runnable` at call time:
+  // a transition inside the turn changes the fields in scope.
+  const fieldReaders = fieldHandling.promptReaders(memory, () => ctx.runnable, builderMemory.rawReaders(memory));
+  const { fieldValueOf, memoryValuesByDomain, memoryDomainList } = fieldReaders;
   const thinkingValuesByDomain = (domain) => builderMemory.valuesForDomain(memory, domain, 'thinking');
-  const memoryDomainList       = ()       => builderMemory.listDomainsWithValues(memory, 'memory');
   const thinkingDomainList     = ()       => builderMemory.listDomainsWithValues(memory, 'thinking');
   // KB Retriever slots — read by the {{kb-retrieve:NAME}} token. Closes
   // over the live blob so a Retriever upstream this turn is visible.
@@ -487,6 +509,11 @@ async function runOnce({
     thinkingDomainList,
     retrievalValueOf,
     fieldValueOf,
+    fieldReaders,
+    // Fields that became new or changed this turn and whose message must be
+    // acted on when the turn is over (#1022) — see messageHandling.js.
+    fieldChanges: [],
+    userMessageId: Number(userMessageId) || null,
     drizzle,
     convRow,
     emit,
@@ -502,6 +529,8 @@ async function runOnce({
     // whenever this turn writes a message (before the offline phase below).
     historyCache: new Map(),
   };
+
+  hold.ctx = ctx;
 
   let assistantText = '';
   let anyTransition = false;
@@ -761,7 +790,11 @@ async function runOnce({
  *   totalMs: number,
  * }>}
  */
-async function runProactive({
+async function runProactive(args) {
+  return thenSettle(hold => runProactiveTurn(args, hold));
+}
+
+async function runProactiveTurn({
   agentSlug,
   ownerUserId,
   userId,
@@ -773,7 +806,7 @@ async function runProactive({
   overrideCrewBody  = null,
   reason = null,
   emit,
-}) {
+}, hold) {
   const totalStart = Date.now();
   const startedAt  = new Date();
   // No client attached (the clock) → events go nowhere. Callers that
@@ -835,6 +868,8 @@ async function runProactive({
     console.error('[runProactive] pinned-field seed failed:', err.message);
   }
 
+  const fieldReaders = fieldHandling.promptReaders(memory, () => ctx.runnable, builderMemory.rawReaders(memory));
+
   const ctx = {
     runnable,
     agentSlug,
@@ -853,12 +888,15 @@ async function runProactive({
     agentParameters,
     agentEnums,
     memory,
-    memoryValuesByDomain:   (domain) => builderMemory.valuesForDomain(memory, domain, 'memory'),
-    memoryDomainList:       ()       => builderMemory.listDomainsWithValues(memory, 'memory'),
+    memoryValuesByDomain:   fieldReaders.memoryValuesByDomain,
+    memoryDomainList:       fieldReaders.memoryDomainList,
+    fieldReaders,
+    fieldChanges: [],
+    userMessageId: null, // nobody wrote: there is no message of this turn
     thinkingValuesByDomain: (domain) => builderMemory.valuesForDomain(memory, domain, 'thinking'),
     thinkingDomainList:     ()       => builderMemory.listDomainsWithValues(memory, 'thinking'),
     retrievalValueOf:       (name)   => builderMemory.getRetrieval(memory, name),
-    fieldValueOf:           (name)   => builderMemory.findFieldValue(memory, name, 'memory'),
+    fieldValueOf:           fieldReaders.fieldValueOf,
     drizzle,
     convRow,
     emit: emitEvent,
@@ -870,6 +908,9 @@ async function runProactive({
     // entire basis on which it decides what (or whether) to say.
     historyExcludeFromMessageId: undefined,
   };
+
+  hold.ctx = ctx;
+  ctx.turnStartedAt = startedAt; // its runs have no message until it spoke
 
   const { chainText, chainTransition } = await runChainSteps(ctx, blockingAddons);
   const assistantText = chainText || '';
@@ -909,6 +950,7 @@ async function runProactive({
       ...(reason ? { reason } : {}),
     },
   }).returning();
+  ctx.assistantMessageId = asstMsg.id;
 
   try {
     await addonRunsStore.attachRunsToMessage({

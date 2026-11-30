@@ -689,6 +689,7 @@ function assemblePrompt({
   snippets,
   brain,
   reply,
+  fieldReaders,
 }) {
   let template = instance.promptTemplate || '';
   const cfg = instance.config || {};
@@ -703,6 +704,11 @@ function assemblePrompt({
     thinkingDomainList,
     retrievalValueOf,
     fieldValueOf,
+    // Field setup (#1022): what an extractor is told it has, and what may
+    // choose a {{dc:}} text. Without readers both are the plain value.
+    fieldCurrentOf: (fieldReaders && fieldReaders.fieldCurrentOf) || fieldValueOf,
+    fieldDcOf:      (fieldReaders && fieldReaders.fieldDcOf) || fieldValueOf,
+    dcWithheld:     (fieldReaders && fieldReaders.withheld) || (() => false),
     fields,
     // Decided on the addon's OWN template, before anything is inserted.
     isExtractor:    fields.length > 0 || /\{\{fields_(schema|current)\}\}/.test(template),
@@ -793,7 +799,7 @@ function resolveTokens(template, c, depth, stack) {
     thinking:       buildThinkingBlock(c.thinkingDomainList || (() => []), c.thinkingReader),
     summary:        buildSummaryBlock(c.summaries),
     fields_schema:  c.isExtractor ? buildFieldsSchemaBlock(fields, enumsList) : '',
-    fields_current: c.isExtractor ? buildFieldsCurrentBlock(fields, fieldValueOf) : '',
+    fields_current: c.isExtractor ? buildFieldsCurrentBlock(fields, c.fieldCurrentOf) : '',
     today:          c.today || formatToday(),
     reply:          c.reply || '',
   });
@@ -905,8 +911,9 @@ function resolveTokens(template, c, depth, stack) {
     name => guard(`dc:${name}`, () => resolveDcInline(name, {
       enums:        enumsList,
       fieldsForDc,
-      fieldValueOf,
-      onDcResolved: c.onDcResolved,
+      fieldValueOf: c.fieldDcOf,
+      // A lookup held back by field setup is said out loud on the run card.
+      onDcResolved: c.onDcResolved && (r => c.onDcResolved(c.dcWithheld(r.fieldName) ? { ...r, withheld: true } : r)),
     })),
     /* inline */ false,
   );
