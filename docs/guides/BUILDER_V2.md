@@ -3166,3 +3166,13 @@ message when it arrives. **Never say "the model doesn't get it".**
   management center. The last two share `builder/services/fieldSetup.js`.
 - **Tests:** `node scripts/test-field-handling.js` (in-process Postgres; with
   `TEST_PG_URL` also the two-connection section).
+
+### 74. Lybi Gate is only the connection to the bank (board #1035)
+
+Gate's own field rules, detection, five actions, signed versions, dry run and example
+records are out: what happens to a field is its field setup (§73), the one place for it.
+Gate keeps data in (a push with a key, a file), data out (lookup, handoff), keys and log.
+It is not connected to agents yet, so what comes in is checked, counted and logged and
+**no value is saved**. Nothing was deleted from the database: the old records are read
+only, the old policies are not read. Everything about it: `gate/README.md`.
+Tests: `node scripts/test-gate.js`.

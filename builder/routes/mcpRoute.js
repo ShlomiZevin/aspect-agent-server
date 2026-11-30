@@ -566,6 +566,9 @@ export (\`fieldHandling\`: hidden · removed · removed_turn · not_found ·
 recollected · not_done); a refused write is in \`rejectedWrites\` with its
 reason.
 
+This is the one place for that. Lybi Gate (the management center's
+bank connection page) has no field settings any more, and is not connected to agents yet.
+
 **Guardrail add-on — a model checks the reply (\`pluginId: "guardrail"\`).**
 A normal add-on in a crew's chain (full config on \`${base}/addons\`). After
 the Talker it reads the reply through \`{{reply}}\` and returns a verdict.
