@@ -62,9 +62,11 @@ Key columns:
 ### thestock.products — Product catalog (~61K rows)
 - \`part\`, \`sku\` — product codes
 - \`item_description\`, \`barcode\`, \`family_code\`, \`family_description\`
-- \`cost\`, \`standard_cost_ils\` (The Stock cost), \`standard_cost_ils_hypertoy\` (sister brand)
+- \`standard_cost_ils\` (The Stock cost), \`standard_cost_ils_hypertoy\` (sister brand), \`standard_cost_ils_pirat\`
 - \`cost_difference\` — precomputed cost gap
-- \`preferred_supplier\`, \`supplier_code\`
+- \`purchase_price\`, \`consumer_price_inc_vat\`, \`franchise_price\`, \`wolt_price\`, \`fob_price\` (NUMERIC)
+- \`item_status\`, \`brand\`, \`item_type\`, \`model\`, \`family_type\`, \`family_type_description\`
+- \`preferred_supplier\`, \`supplier_code\`, \`logistic_supplier\`
 
 ### thestock.payments — Payment lines per transaction (~9.8M rows)
 - \`transaction_id\`, \`amount\` (NUMERIC), \`payment_type\` (TEXT), \`payment_type_code\`
