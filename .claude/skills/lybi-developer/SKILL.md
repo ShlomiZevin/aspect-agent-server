@@ -323,3 +323,8 @@ database** — a local server's writes are real.
   match". Load `.env.production.staging` first AND stub `dotenv.config` (or delete the
   stray keys). KB vectors now live in each environment's own DB (pgvector, #1014):
   `services/kb.vectorStore.service.js` is the only door; `scripts/test-kb-vector-store.js`.
+- 2026-11-30 — **staging server deploys build the pushed commit only** (`deploy/lybi/prepare-build.js`):
+  commit + push first, HEAD must be origin/master's tip. This replaces the older clean-copy and
+  shared-working-folder advice for the server. The client still ships a folder: use a git worktree.
+- 2026-11-30 — parallel jobs never share temp file names (`/tmp/x.bak`): one job's restore overwrote
+  another job's source file. Use your own folder in the scratchpad.
