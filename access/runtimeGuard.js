@@ -69,6 +69,11 @@ async function guard(req, res, next) {
       else if (convId && /^\/(live-brain|profiler)\/?$/i.test(m[3] || '')) setQuery(req, { version: 'published' });
     }
 
+    // An account that is gone comes before its conversations that went with it.
+    const claimed = (body && body.ownerUserId) || req.query.ownerUserId || null;
+    const claimedUser = claimed ? await owner.findOwner(claimed) : null;
+    if (claimed && !claimedUser && owner.isAccountId(claimed)) return noAccount(res);
+
     if (convId) {
       row = await owner.findConversation(convId);
       if (!row) return gone(res);
@@ -83,11 +88,8 @@ async function guard(req, res, next) {
       }
     }
 
-    const claimed = (body && body.ownerUserId) || req.query.ownerUserId || null;
-    const claimedUser = claimed ? await owner.findOwner(claimed) : null;
     if (claimed) {
       if (claimedUser) req.ownerRowId = claimedUser.id;
-      else if (owner.isAccountId(claimed)) return noAccount(res);
       else if (starting) {
         let slug = m[1];
         try { slug = decodeURIComponent(slug); } catch { /* as it is */ }
