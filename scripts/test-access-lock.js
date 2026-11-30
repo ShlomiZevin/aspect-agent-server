@@ -234,7 +234,7 @@ async function realServer() {
   } finally { await rep.stop(); }
 
   section('A5. a mistyped setting');
-  for (const s of [{ LYBI_ACCESS: 'onn' }, { LYBI_ACCESS: 'on', LYBI_ACCESS_CUSTOMER: 'maybe' }, { LYBI_ACCESS: 'on', LYBI_ACCESS_MCP_OPEN_UNTIL: 'soon' }]) {
+  for (const s of [{ LYBI_ACCESS: 'onn' }, { LYBI_ACCESS: 'on', LYBI_ACCESS_CUSTOMER_TABS_UNTIL: 'later' }, { LYBI_ACCESS: 'on', LYBI_ACCESS_CUSTOMER: 'maybe' }, { LYBI_ACCESS: 'on', LYBI_ACCESS_MCP_OPEN_UNTIL: 'soon' }]) {
     const bad = await boot(s);
     check(`${JSON.stringify(s)} stops the server from starting`, !bad.up && bad.code !== null && bad.code !== 0);
     await bad.stop();
@@ -560,6 +560,20 @@ async function lockCode() {
   check('a key in a text, any case', !/a{40}/i.test(redact(`x ${someKey.toUpperCase()} y`)));
   check('a mistyped key', redact('/builder/mcp/k/lybi_mcp_abc_zzz/agents') === '/builder/mcp/k/…/agents');
   check('a service key', !redact(`lybi_svc_abcdef012345_${'b'.repeat(48)}`).includes('bbbb'));
+  const shapes = {
+    '/api/agents/acme/conversations/4614/messages/9': '/api/agents/acme/conversations/:id/messages/:id',
+    '/api/user/manual_acme_0501234567_1/conversations': '/api/user/:id/conversations',
+    '/api/user/ronit/conversations': '/api/user/:id/conversations',
+    '/api/admin/users/17/suspend': '/api/admin/users/:id/suspend',
+    '/api/agents/acme/conversations?ownerUserId=manual_x': '/api/agents/acme/conversations',
+    '/api/builder/crews/crew_ab12/versions/ver_x9': '/api/builder/crews/crew_ab12/versions/ver_x9',
+    '/api/spec-files/Ronit%20Levi.pdf': '/api/spec-files/:id',
+    '/api/x/0501234567': '/api/x/:id', '/api/x/ronit@bank.co.il': '/api/x/:id', '/api/x/%D7%A8%D7%95': '/api/x/:id',
+    '/api/x/wa_972501234567': '/api/x/:id', '/api/x/manual_acme_1': '/api/x/:id', '/api/x/9b2e-77': '/api/x/:id',
+    [`/builder/mcp/k/${someKey}/agents/acme`]: '/builder/mcp/agents/acme', '/builder/mcp/k/nope/agents/acme': '/builder/mcp/agents/acme',
+  };
+  for (const [from, to] of Object.entries(shapes)) check(`what is kept of ${redact(from).slice(0, 60)}`, redact.shape(from) === to, redact.shape(from));
+  check('the write log keeps shapes, not paths', /redact\.shape\(path\)/.test(fs.readFileSync(path.join(ROOT, 'access/writeLog.js'), 'utf8')) && T.log.every(l => !/\/\d/.test(l.path)));
   check('a ticket', redact('/api/x?a=1&ticket=tkt.abc.def&b=2') === '/api/x?a=1&ticket=…&b=2');
   check('ordinary text is untouched', redact('/api/agents/acme/conversations/7?x=1') === '/api/agents/acme/conversations/7?x=1');
   check('the error center redacts the address it stores', /redact\(String\(req\.originalUrl/.test(fs.readFileSync(path.join(ROOT, 'builder/services/errorCenter.js'), 'utf8')));
@@ -581,7 +595,7 @@ async function lockCode() {
   section('C. conversations');
   USERS.set('manual_acme_0501234567_1', { id: 1, externalId: 'manual_acme_0501234567_1' });
   USERS.set('anon-1', { id: 2, externalId: 'anon-1' });
-  const conv = (id, kind, userId, k = 'user') => CONVS.set(id, { conversation: { id, userId, kind: k, metadata: kind ? { kind, agentSlug: 'acme' } : null }, owner: { id: userId } });
+  const conv = (id, kind, userId, k = 'user') => CONVS.set(id, { conversation: { id, userId, kind: k, metadata: kind ? { kind, agentSlug: 'acme' } : null }, owner: [...USERS.values()].find(u => u.id === userId) || { id: userId, externalId: `u${userId}` } });
   conv(10, 'live', 2); conv(11, 'builder-preview', 3); conv(12, 'simulation', 4); conv(13, null, 5, 'alfred'); conv(14, 'live', 1);
   const C = '/api/agents/acme/conversations';
   T.inserts = 0;
@@ -636,7 +650,7 @@ async function lockCode() {
   check('…and no user row was ever made by any of it', T.inserts === 0);
   check('a person of ours with no user row acts as the owner', (await call('GET', `${C}/10/memory?ownerUserId=ghost`, { token: N })).json?.ownerRowId === 2);
   check('the real createAnonymousOwner refuses account ids itself', /isAccountId\(externalId\)\) throw/.test(fs.readFileSync(path.join(ROOT, 'builder/services/conversationOwner.js'), 'utf8')));
-  check('an existing named user still works (customer tokens come in P3)', (await call('GET', `${C}/14/messages?ownerUserId=manual_acme_0501234567_1`)).json?.ownerRowId === 1);
+  check('an existing named user still works while LYBI_ACCESS_CUSTOMER is off', (await call('GET', `${C}/14/messages?ownerUserId=manual_acme_0501234567_1`)).json?.ownerRowId === 1);
   for (const bad of ['abc', '-1', '0', '99999999999', '1e3', '%20']) {
     const r = await call('GET', `${C}/${bad}/messages`);
     check(`a nonsense conversation id (${bad}) → 404`, r.status === 404, `${r.status}`);
@@ -645,6 +659,142 @@ async function lockCode() {
   const rep = await call('POST', `${C}/11/messages`, { body: { ownerUserId: 'anon-1', userMessage: 'x', version: 'viewing', overrideAgentBody: { a: 1 } } });
   check('report: an unsigned Builder tab works exactly as before', rep.json?.reached === true && rep.json.body.version === 'viewing' && rep.json.body.overrideAgentBody.a === 1 && rep.json.outsider === false);
   process.env.LYBI_ACCESS = 'on';
+
+  section('E. a customer is who they say (LYBI_ACCESS_CUSTOMER)');
+  {
+    const customer = require('../access/customer');
+    const NAMED = 'manual_acme_0501234567_1';
+    USERS.set('manual_acme_0507777777_2', { id: 6, externalId: 'manual_acme_0507777777_2', phone: '0507777777' });
+    USERS.set('anon-2', { id: 7, externalId: 'anon-2' });
+    conv(20, 'live', 6); conv(21, 'live', 7);
+    CONVS.get(14).conversation.lastMessageAt = new Date();
+    const mine = await customer.issue(NAMED);
+    const other = await customer.issue('manual_acme_0507777777_2');
+    // Every call of a customer page on a conversation, and how it names its owner.
+    const CALLS = [
+      ['GET', '/messages'], ['POST', '/messages', { userMessage: 'x' }], ['GET', '/live'], ['PATCH', '', { name: 'n' }], ['DELETE', ''],
+      ['DELETE', '/messages/1'], ['POST', '/stop', {}], ['GET', '/live-brain'], ['GET', '/profiler'],
+    ];
+    const on = async (conv2, o, who, label) => {
+      for (const [m, sfx, b] of CALLS) {
+        const q = who.owner && (m === 'GET' || m === 'DELETE') ? `?ownerUserId=${encodeURIComponent(who.owner)}` : '';
+        const r = await call(m, `${C}/${conv2}${sfx}${q}`, { token: who.token, body: b ? { ...b, ...(who.owner ? { ownerUserId: who.owner } : {}) } : undefined });
+        check(`${label}: ${m} ${sfx || '(conversation)'}`, o(r, m, sfx), `${r.status} ${r.text.slice(0, 70)}`);
+      }
+    };
+    const reached = r => r.json?.reached === true;
+    const hidden = r => r.status === 404 && r.json?.code === 'conversation_not_found';
+    const signInC = (r, m, sfx) => (m === 'POST' && sfx === '/messages' ? r.status === 200 && r.text === '(stream)' : r.status === 401 && r.json?.code === 'customer_sign_in');
+
+    await on(14, reached, { owner: 'anon-1' }, 'switch off: as today (P1)');
+    process.env.LYBI_ACCESS_CUSTOMER = 'on';
+    await on(14, reached, { token: mine, owner: NAMED }, 'their own, with their token');
+    await on(14, reached, { token: mine }, 'their own, the token alone is enough');
+    await on(14, hidden, { token: other, owner: 'manual_acme_0507777777_2' }, 'another customer\'s token');
+    await on(14, hidden, { token: other, owner: NAMED }, 'another customer\'s token, claiming the owner\'s id');
+    await on(14, signInC, { owner: NAMED }, 'the id alone proves nothing');
+    await on(14, signInC, {}, 'nothing at all');
+    await on(14, signInC, { owner: 'anon-1' }, 'a visitor on a named conversation');
+    await on(10, reached, { owner: 'anon-1' }, 'a visitor, holding their id');
+    await on(10, hidden, { owner: 'anon-2' }, 'another visitor\'s id');
+    await on(10, r => r.status === 404, { owner: 'ghost' }, 'an id nobody has');
+    await on(10, hidden, {}, 'no id at all (counting through numbers)');
+    await on(10, hidden, { token: mine }, 'a customer\'s token on a visitor\'s conversation');
+    await on(14, reached, { token: N, owner: 'anon-1' }, 'a Builder session');
+    await on(11, r => r.status === 401 && r.json.code === 'sign_in_required', { token: mine, owner: NAMED }, 'a customer\'s token on a Builder test chat');
+    const forged = `${mine.slice(0, -3)}xyz`;
+    check('a forged token, on a message: 401, so a new page signs in again by itself', (await call('POST', `${C}/14/messages`, { token: forged, body: { ownerUserId: NAMED, userMessage: 'x' } })).json?.code === 'customer_sign_in');
+    const expired = await sign('cus', { u: NAMED, exp: Math.floor(realNow() / 1000) - 1 });
+    check('an expired token: the same', (await call('POST', `${C}/14/messages`, { token: expired, body: { ownerUserId: NAMED, userMessage: 'x' } })).json?.code === 'customer_sign_in');
+    check('a token is not a file ticket, a session or an own call', (await call('GET', closed, { token: mine })).status === 401 && (await call('GET', `/api/builder/spec-files/1/download?ticket=${mine}`)).status === 401);
+    check('a ticket or an own call is not a customer token', (await customer.fromRequest({ headers: { authorization: `Bearer ${tk}` } })) === null && (await customer.fromRequest({ headers: { authorization: `Bearer ${int}` } })) === null);
+    check('a customer token opens nothing of the Builder or the MCP', (await call('GET', '/builder/mcp/agents', { token: mine })).status === 401 && (await call('GET', '/api/agents/acme/admin/conversations', { token: mine })).status === 401);
+    check('the handlers act for the token\'s user, whatever id is claimed', (await call('POST', `${C}/14/messages`, { token: mine, body: { ownerUserId: 'anon-1', userMessage: 'x' } })).json?.ownerRowId === 1);
+    check('a named list needs the token', (await call('GET', `${C}?ownerUserId=${NAMED}&source=live`)).json?.code === 'customer_sign_in' && reached(await call('GET', `${C}?ownerUserId=${NAMED}&source=live`, { token: mine })));
+    check('another\'s token does not open the list', hidden(await call('GET', `${C}?ownerUserId=${NAMED}&source=live`, { token: other })));
+    check('a named start needs the token', (await call('POST', C, { body: { ownerUserId: NAMED, source: 'live' } })).json?.code === 'customer_sign_in' && reached(await call('POST', C, { token: mine, body: { ownerUserId: NAMED, source: 'live' } })));
+    check('a visitor still starts and lists', reached(await call('POST', C, { body: { ownerUserId: 'brand-new', source: 'live' } })) && reached(await call('GET', `${C}?ownerUserId=brand-new&source=live`)));
+    check('a renamed agent: the owner under the NEW slug still reaches the conversation', reached(await call('GET', '/api/agents/acme-renamed/conversations/14/messages', { token: mine })));
+    check('a stranger under the right slug does not', hidden(await call('GET', `${C}/14/messages`, { token: other })));
+    USERS.delete('manual_acme_0507777777_2');
+    check('the token of a deleted account: account not found', (await call('GET', `${C}/14/messages`, { token: other })).json?.code === 'account_not_found');
+    USERS.set('manual_acme_0507777777_2', { id: 6, externalId: 'manual_acme_0507777777_2', phone: '0507777777' });
+    USERS.set('old-crm-77', { id: 8, externalId: 'old-crm-77', phone: '0500000000' }); conv(22, 'live', 8);
+    check('an account is one by its phone too, whatever its id looks like', (await call('GET', `${C}/22/messages?ownerUserId=old-crm-77`)).json?.code === 'customer_sign_in');
+    T.down = true; fresh();
+    check('database down: 503 for a customer, never someone else\'s conversation', (await call('GET', `${C}/14/messages`, { token: mine })).status === 503);
+    T.down = false; fresh();
+
+    // A /go tab open since before pages had tokens: exactly what that page sends.
+    const tab = { ownerUserId: NAMED, userMessage: 'hi', version: 'published', lang: 'he', surface: 'go' };
+    const oldTab = async body => (await fetch(`${base}${C}/14/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).text();
+    process.env.LYBI_ACCESS_CUSTOMER_TABS_UNTIL = new Date(realNow() + 86400000).toISOString();
+    check('old tab: goes on writing in its conversation', reached(await call('POST', `${C}/14/messages`, { body: tab })));
+    check('old tab: can start a new one', reached(await call('POST', C, { body: { ownerUserId: NAMED, source: 'live' } })));
+    check('old tab: the exception is for writing only', (await call('GET', `${C}/14/messages`)).json?.code === 'customer_sign_in' && (await call('DELETE', `${C}/14`)).status === 401 && (await call('PATCH', `${C}/14`, { body: { ownerUserId: NAMED, name: 'x' } })).status === 401 && (await call('GET', `${C}/14/live?ownerUserId=${NAMED}`)).status === 401);
+    check('old tab: only as the owner', (await oldTab({ ...tab, ownerUserId: 'manual_acme_0507777777_2' })).includes('refresh_page'));
+    CONVS.get(14).conversation.lastMessageAt = new Date(realNow() - 25 * 3600000);
+    const told = await oldTab(tab);
+    check('old tab, conversation of yesterday: told to refresh, in the stream it can show', told.includes('"instanceId":null') && told.includes('refresh_page') && /[֐-׿]{3}/.test(told) && told.includes('"type":"done"'));
+    check('in its own language', (await oldTab({ ...tab, lang: 'en' })).includes('Please refresh the page to continue'));
+    CONVS.get(14).conversation.lastMessageAt = new Date();
+    check('a page that has a token is never in the exception', (await call('POST', `${C}/14/messages`, { token: forged, body: tab })).json?.code === 'customer_sign_in');
+    process.env.LYBI_ACCESS_CUSTOMER_TABS_UNTIL = new Date(realNow() - 1000).toISOString();
+    check('after the date: told to refresh', (await oldTab(tab)).includes('refresh_page'));
+    delete process.env.LYBI_ACCESS_CUSTOMER_TABS_UNTIL;
+    check('no date: told to refresh', (await oldTab(tab)).includes('refresh_page'));
+    delete process.env.LYBI_ACCESS_CUSTOMER;
+    process.env.LYBI_ACCESS = 'report';
+    check('report: nobody is refused, named or not', reached(await call('GET', `${C}/14/messages`)) && reached(await call('POST', `${C}/14/messages`, { body: tab })));
+    process.env.LYBI_ACCESS = 'on';
+  }
+
+  section('F. Alfred chats');
+  {
+    // The real service over a small stand-in of drizzle: rows by table, and the
+    // conditions taken from drizzle's own SQL (its parameters, in order).
+    const { PgDialect } = require('drizzle-orm/pg-core');
+    const { conversations: CT, messages: MT, users: UT } = require('../db/schema');
+    const { getTableName } = require('drizzle-orm');
+    const rows = { [getTableName(CT)]: [], [getTableName(MT)]: [], [getTableName(UT)]: [] };
+    const order = [];
+    const where = cond => {
+      const q = new PgDialect().sqlToQuery(cond);
+      const cols = [...q.sql.matchAll(/"(\w+)" = \$\d+/g)].map(m => m[1]);
+      return r => cols.every((c, i) => r[c] === q.params[i]);
+    };
+    const tx = {
+      select: () => ({ from: t => ({ where: c => ({ limit: () => {
+        const hit = rows[getTableName(t)].filter(where(c));
+        const p = Promise.resolve(hit);
+        p.for = mode => { order.push(`select ${mode}`); return Promise.resolve(hit); };
+        return p;
+      } }) }) }),
+      delete: t => ({ where: async c => { const n = getTableName(t); order.push(`delete ${n}`); const gone = where(c); rows[n] = rows[n].filter(r => !gone(r)); } }),
+      insert: t => ({ values: v => ({ returning: async () => { rows[getTableName(t)].push({ id: 900, external_id: v.externalId }); return [{ id: 900 }]; } }) }),
+      transaction: async fn => fn(tx),
+    };
+    require('../services/db.pg').getDrizzle = () => tx;
+    delete require.cache[require.resolve('../alfred/services/alfredChats')];
+    const chats = require('../alfred/services/alfredChats');
+    rows.conversations.push({ id: 1, kind: 'user' }, { id: 2, kind: 'alfred' }, { id: 3, kind: 'alfred' });
+    rows.messages.push({ id: 10, conversation_id: 1 }, { id: 11, conversation_id: 1 }, { id: 20, conversation_id: 2 }, { id: 30, conversation_id: 3 });
+    const count = id => rows.messages.filter(m => m.conversation_id === id).length;
+    check("a customer's conversation id: nothing is deleted, not one message", (await chats.deleteChat(1)) === false && count(1) === 2 && rows.conversations.length === 3 && !order.some(o => o.startsWith('delete')), order.join(' | '));
+    check('an id nobody has: the same', (await chats.deleteChat(99)) === false && rows.messages.length === 4);
+    check('a nonsense id: the same', (await chats.deleteChat('abc')) === false && rows.messages.length === 4);
+    order.length = 0;
+    check('an Alfred chat: it and its messages, nothing else', (await chats.deleteChat('2')) === true && count(2) === 0 && count(1) === 2 && count(3) === 1 && rows.conversations.map(c => c.id).join() === '1,3');
+    check('checked (and locked) before anything is deleted', order[0] === 'select update' && order.slice(1).every(o => o.startsWith('delete')), order.join(' | '));
+    for (const id of ['manual_acme_0509999999_1', 'google_1', 'email_a@b.c', 'wa_1']) {
+      check(`${id} is never created from Alfred either`, (await chats.resolveUserId(id).then(() => 'made', e => e.code)) === 'account_not_found' && rows.users.length === 0);
+    }
+    process.env.LYBI_ACCESS = 'off';
+    check('with the lock off, as before', (await chats.resolveUserId('manual_x')) === 900);
+    process.env.LYBI_ACCESS = 'on';
+    check('a new Builder owner is made as before', (await chats.resolveUserId('builder-owner-1')) === 900);
+    check('the route says so: 404, not "ok"', /if \(!\(await alfredChats\.deleteChat\(req\.params\.chatId\)\)\) return res\.status\(404\)/.test(fs.readFileSync(path.join(ROOT, 'alfred/routes/alfredRoute.js'), 'utf8')));
+  }
 
   section('D. the stream by principal (#1028)');
   const { emitterFor, OUTSIDE, SURFACES } = require('../builder/runtime/streamSurface');

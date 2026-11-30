@@ -2,8 +2,10 @@
  * Who did what.
  *
  *   builder_write_log   one row per write by a signed-in person, a personal
- *                       MCP link or a service key — the address (keys
- *                       removed) and the outcome, never the body.
+ *                       MCP link or a service key — the SHAPE of the address
+ *                       (redact.shape: no conversation, user or file id, so
+ *                       the row holds nothing about a customer), the agent
+ *                       and the outcome, never the body.
  *   `[mcp]` log lines   every call through a personal link, reads too, by key
  *                       id. Cloud Run's own request log of /builder/mcp/k/
  *                       is excluded (it would hold the key in the address —
@@ -29,7 +31,7 @@ const pathOf = req => String(req.originalUrl || req.url || '').split('?')[0];
 
 function mcpRead(req, principal) {
   console.log('[mcp]', JSON.stringify({
-    key: principal.keyId, who: principal.email, method: req.method, path: redact(pathOf(req)).slice(0, 200),
+    key: principal.keyId, who: principal.email, method: req.method, path: redact.shape(pathOf(req)).slice(0, 200),
   }));
 }
 
@@ -47,7 +49,7 @@ function onFinish(req, res, rule, principal) {
       [
         (principal.email || `service: ${principal.label}`).slice(0, 255),
         principal.kind === 'builder' ? 'session' : principal.kind,
-        principal.keyId || null, req.method, redact(path).slice(0, 500), agentSlugOf(path), res.statusCode,
+        principal.keyId || null, req.method, redact.shape(path).slice(0, 500), agentSlugOf(path), res.statusCode,
       ],
     ).catch(err => console.warn('[access] write log:', safeError(err)));
   });

@@ -119,12 +119,9 @@ function carriesStaffCredential(req) {
   return /^(v\d\.|lybi_svc_|int\.)/.test(session.fromRequest(req) || '');
 }
 
-/** The address with its ids taken out, for counting. */
-const shapeOf = path => redact(path).replace(/\/\d+(?=\/|$)/g, '/:n');
-
 function report(req, rule, p, why) {
   console.log('[access-report]', JSON.stringify({
-    why, method: req.method, path: shapeOf(req.path).slice(0, 200), rule: rule.id, door: rule.access,
+    why, method: req.method, path: redact.shape(req.path).slice(0, 200), rule: rule.id, door: rule.access,
     who: p.kind === 'none' ? (p.code ? `${p.code}: ${p.email}` : 'nobody') : p.kind,
     origin: req.get('origin') || null, agent: String(req.get('user-agent') || '').slice(0, 60),
   }));

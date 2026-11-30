@@ -13,7 +13,11 @@
  *                              address /builder/mcp (no personal key) still
  *                              answers reads, and says how to switch.
  *   LYBI_ACCESS_CUSTOMER       on → a customer's conversation is served only
- *                              to its owner. Its own switch, turned on last.
+ *                              to its owner (customer.js). Its own switch,
+ *                              turned on last.
+ *   LYBI_ACCESS_CUSTOMER_TABS_UNTIL  ISO time. Until then, a /go tab that has
+ *                              been open since before pages had tokens goes
+ *                              on writing in its conversation.
  *   LYBI_ENV_KEY_<ENV>         this server's read key for another environment
  *                              (copying an agent from it) — access/outgoing.js.
  *
@@ -40,20 +44,25 @@ const enforcing = () => mode() === 'on';
 /** Customer conversations are checked against their owner. */
 const customerEnforcing = () => enforcing() && read('LYBI_ACCESS_CUSTOMER', ['off', 'on'], 'off') === 'on';
 
-/** The moment the old MCP address closes, or null. Only meaningful while `on`. */
-function mcpOpenUntil() {
-  const raw = String(process.env.LYBI_ACCESS_MCP_OPEN_UNTIL ?? '').trim();
+function readDate(name) {
+  const raw = String(process.env[name] ?? '').trim();
   if (!raw) return null;
   const at = new Date(raw);
-  if (Number.isNaN(at.getTime())) throw new Error(`LYBI_ACCESS_MCP_OPEN_UNTIL="${raw}" is not a date`);
+  if (Number.isNaN(at.getTime())) throw new Error(`${name}="${raw}" is not a date`);
   return at;
 }
+
+/** The moment the old MCP address closes, or null. Only meaningful while `on`. */
+const mcpOpenUntil = () => readDate('LYBI_ACCESS_MCP_OPEN_UNTIL');
+/** Until when a /go tab from before tokens goes on working, or null. */
+const customerTabsUntil = () => readDate('LYBI_ACCESS_CUSTOMER_TABS_UNTIL');
 
 /** Called once at boot: a bad value must fail here, not on a request. */
 function check() {
   mode();
   mcpOpenUntil();
+  customerTabsUntil();
   read('LYBI_ACCESS_CUSTOMER', ['off', 'on'], 'off');
 }
 
-module.exports = { mode, enabled, enforcing, customerEnforcing, mcpOpenUntil, check };
+module.exports = { mode, enabled, enforcing, customerEnforcing, mcpOpenUntil, customerTabsUntil, check };

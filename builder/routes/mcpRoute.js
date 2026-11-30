@@ -1041,7 +1041,10 @@ POST ${origin}/api/agents/<slug>/conversations
 
 \`ownerUserId\` is any string that stays the same for one end user (their
 account id, or a random id kept in their browser). Their conversations and
-the agent's memory of them hang off it.
+the agent's memory of them hang off it.${access.settings.enabled() ? `
+It is also what proves the conversation is theirs, so make it long and
+random (a UUID), never an account number or a phone, and send it on every
+call — reading the history included.` : ''}
 
 **2. Send a message — the reply streams back**
 
@@ -1073,7 +1076,7 @@ version, falling back to active if nothing is published yet.
 **3. Load the history**
 
 \`\`\`
-GET ${origin}/api/agents/<slug>/conversations/<conversationId>/messages
+GET ${origin}/api/agents/<slug>/conversations/<conversationId>/messages${access.settings.enabled() ? '?ownerUserId=<same id>' : ''}
 → { "messages": [ { "id", "role", "content", "createdAt" } ] }
 \`\`\`
 

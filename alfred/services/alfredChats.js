@@ -11,6 +11,8 @@
 const { eq, and, desc } = require('drizzle-orm');
 const db = require('../../services/db.pg');
 const { agents, conversations, messages, users } = require('../../db/schema');
+const access = require('../../access');
+const { isAccountId } = require('../../builder/services/conversationOwner');
 
 function drizzle() {
   return db.getDrizzle();
@@ -44,6 +46,11 @@ async function resolveUserId(ownerUserId) {
     .where(eq(users.externalId, String(ownerUserId)))
     .limit(1);
   if (existing.length > 0) return existing[0].id;
+  // Where the access lock exists, an account's id is never made here (an open
+  // tab of a deleted customer would re-create it) — see conversationOwner.js.
+  if (access.settings.enabled() && isAccountId(ownerUserId)) {
+    throw Object.assign(new Error('Account not found'), { status: 404, code: 'account_not_found' });
+  }
   const [created] = await d.insert(users).values({
     externalId: String(ownerUserId),
     role: 'user',
@@ -180,12 +187,22 @@ async function setChatNameIfBlank(chatId, candidate) {
     .where(eq(conversations.id, Number(chatId)));
 }
 
+/**
+ * Delete an Alfred chat with its messages. Returns false — and touches
+ * nothing — when the id is not an Alfred chat: a customer's conversation
+ * lives in the same tables, and its messages are deleted only by the
+ * deletion service. The row is locked first, so what is checked is what is
+ * deleted.
+ */
 async function deleteChat(chatId) {
-  const d = drizzle();
-  await d.transaction(async tx => {
-    await tx.delete(messages).where(eq(messages.conversationId, Number(chatId)));
-    await tx.delete(conversations)
-      .where(and(eq(conversations.id, Number(chatId)), eq(conversations.kind, KIND)));
+  return drizzle().transaction(async tx => {
+    const [chat] = await tx.select({ id: conversations.id }).from(conversations)
+      .where(and(eq(conversations.id, Number(chatId)), eq(conversations.kind, KIND)))
+      .limit(1).for('update');
+    if (!chat) return false;
+    await tx.delete(messages).where(eq(messages.conversationId, chat.id));
+    await tx.delete(conversations).where(eq(conversations.id, chat.id));
+    return true;
   });
 }
 

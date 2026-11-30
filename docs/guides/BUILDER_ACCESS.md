@@ -12,6 +12,7 @@ nothing changes, except that `GET /api/access/config` answers `{"mode":"off"}`.
 | `LYBI_ACCESS` | unset / `off` · `report` · `on` | off: no lock. report: nobody is refused, what would be is logged, the Builder offers sign-in. on: default-deny |
 | `LYBI_ACCESS_MCP_OPEN_UNTIL` | ISO time | while `on` and before it, the old `/builder/mcp` address answers reads only and says how to switch |
 | `LYBI_ACCESS_CUSTOMER` | `on` | a customer's conversation is served only to its owner. Turned on last |
+| `LYBI_ACCESS_CUSTOMER_TABS_UNTIL` | ISO time | until then, a `/go` tab open since before pages had tokens goes on writing in the conversation it is in |
 | `LYBI_ENV_KEY_<ENV>` | a `read` service key | this server may copy agents from that (locked) environment |
 
 **Emergency off:** `LYBI_ACCESS=off` on the Cloud Run service. A value that is
@@ -50,7 +51,8 @@ because an AI chat only makes plain GETs. It opens the MCP and nothing else.
 - Every address the pages print carries it (the router is mounted under the
   key, so `req.baseUrl` has it).
 - Writes are made in the link's owner's name, whatever name is sent, and are
-  recorded in `builder_write_log`; `/agents/<slug>/log` shows them.
+  recorded in `builder_write_log` (the shape of the address, never a
+  conversation, user or file id); `/agents/<slug>/log` shows them.
 - It stops when it is replaced or turned off, when its person is blocked, or
   when they have not signed in for 30 days.
 - A save whose content contains a key is refused, with one sentence.
@@ -93,7 +95,13 @@ gcloud logging read 'textPayload:"[mcp]"' --project=<project> --freshness=1d --l
    gcloud logging read 'textPayload:"[access-report]" AND textPayload:"/api/builder"' --project=<project> --freshness=1d --limit=500
    ```
 7. `LYBI_ACCESS=on` with `LYBI_ACCESS_MCP_OPEN_UNTIL` three days ahead.
-8. Last, and by itself: `LYBI_ACCESS_CUSTOMER=on`.
+8. Last, and by itself: `LYBI_ACCESS_CUSTOMER=on` with
+   `LYBI_ACCESS_CUSTOMER_TABS_UNTIL` two weeks ahead. Not before the log shows
+   no `customer: sign_in` from pages loaded since (they all hold a token):
+
+   ```bash
+   gcloud logging read 'textPayload:"[access-report]" AND textPayload:"customer: "' --project=<project> --freshness=1d --limit=500
+   ```
 
 Copying agents into another environment from this one: give that environment's
 server a read key — `access-admin.js key --env <this> --scope read --label
@@ -119,6 +127,23 @@ router while the lock exists:
 - The stream of an outsider is a whitelist chosen by the server
   (`builder/runtime/streamSurface.js`); `surface` from the browser can only
   make it smaller.
+
+**Whose it is** (`access/customer.js`, with `LYBI_ACCESS_CUSTOMER`): the
+conversation's owner is who is asking. Never the slug in the address —
+renaming an agent leaves its conversations under the old one.
+
+- A customer with an account (`/go`) sends the token `POST /api/auth/login`
+  gave them. A page without one asks for it by itself, with the name and phone
+  it already keeps; nobody types anything. Tokens are given out from `report`.
+- A visitor with no account (`/live`, the embed, a partner's chat) is known by
+  the random id their browser made, and must send it on every call — reading
+  the history included. A partner that reads it without `ownerUserId` (what our
+  page documented before) gets 404: the log above shows them.
+- Not theirs and not there are the same answer, 404 `conversation_not_found`.
+- **A `/go` tab from before all this** has no token and cannot get one until
+  it is refreshed. Until the date it may write in the conversation it is in
+  (used in the last 24 hours) or start one, never read, rename or delete.
+  Otherwise it gets a sentence it can show: refresh the page.
 
 `req.builderUser` = `{ email, name, picture, via, keyId? }` is who is signed
 in, for anything that keeps evidence. `email` is null for a service key and

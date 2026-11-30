@@ -18,6 +18,9 @@
  *     values are refused (an expired Builder session must sign in, not
  *     quietly run something else), and `version` is always 'published'.
  *
+ * On + LYBI_ACCESS_CUSTOMER, for an outsider: the conversation's owner is who
+ * is asking (customer.js). Before that switch, what it would refuse is logged.
+ *
  * In report mode a failure here lets the request through, as it was before.
  */
 
@@ -25,6 +28,7 @@ const { safeError } = require('../services/safeError');
 const settings = require('./settings');
 const owner = require('../builder/services/conversationOwner');
 const { isOutsider } = require('./index');
+const customer = require('./customer');
 const { report } = require('./gate');
 
 const PATH = /^\/api\/agents\/([^/]+)\/conversations(?:\/([^/]+)(\/.*)?)?\/?$/i;
@@ -33,6 +37,7 @@ const OVERRIDES = ['overrideAgentBody', 'overrideCrewBody', 'overrideCrewBodies'
 // The empty lists are for a page loaded before this existed: its list calls
 // read a 404's body as an answer.
 const gone = res => res.status(404).json({ error: 'This conversation no longer exists.', code: 'conversation_not_found', messages: [] });
+const customerSignIn = res => res.status(401).json({ error: 'Sign in first', code: 'customer_sign_in' });
 const noAccount = res => res.status(404).json({ error: 'Account not found', code: 'account_not_found', messages: [], conversations: [] });
 const signIn = res => res.status(401).json({ error: 'Sign in first', code: 'sign_in_required' });
 
@@ -49,6 +54,7 @@ async function guard(req, res, next) {
   const body = req.body && typeof req.body === 'object' ? req.body : null;
   const outsider = isOutsider(req);
   const starting = !convId && req.method === 'POST';
+  let row = null;
 
   try {
     if (outsider) {
@@ -64,7 +70,7 @@ async function guard(req, res, next) {
     }
 
     if (convId) {
-      const row = await owner.findConversation(convId);
+      row = await owner.findConversation(convId);
       if (!row) return gone(res);
       req.conversation = row.conversation;
       req.conversationOwner = row.owner;
@@ -78,9 +84,9 @@ async function guard(req, res, next) {
     }
 
     const claimed = (body && body.ownerUserId) || req.query.ownerUserId || null;
+    const claimedUser = claimed ? await owner.findOwner(claimed) : null;
     if (claimed) {
-      const row = await owner.findOwner(claimed);
-      if (row) req.ownerRowId = row.id;
+      if (claimedUser) req.ownerRowId = claimedUser.id;
       else if (owner.isAccountId(claimed)) return noAccount(res);
       else if (starting) {
         let slug = m[1];
@@ -96,6 +102,23 @@ async function guard(req, res, next) {
         if (staff && req.conversation.userId != null) req.ownerRowId = req.conversation.userId;
         else if (req.method === 'GET' || req.method === 'HEAD') req.ownerRowId = 0;
         else return noAccount(res);
+      }
+    }
+
+    const stranger = outsider || (!settings.enforcing() && req.access && req.access.principal.kind === 'none'
+      && (!row || (row.conversation.metadata && row.conversation.metadata.kind === 'live')));
+    if (stranger) {
+      const c = await customer.check(req, { claimed, claimedUser, row, starting });
+      if (c.ok) {
+        if (outsider && c.userId !== undefined) req.ownerRowId = c.userId;
+      } else if (settings.customerEnforcing()) {
+        if (c.why === 'account_gone') return noAccount(res);
+        // Not saying whether it exists: the same answer as one that does not.
+        if (c.why === 'not_theirs') return gone(res);
+        if (!customer.hasToken(req) && req.method === 'POST' && /\/messages\/?$/i.test(m[3] || '')) return customer.answerOldTab(req, res);
+        return customerSignIn(res);
+      } else {
+        report(req, req.access.rule, req.access.principal, `customer: ${c.why}`);
       }
     }
   } catch (err) {

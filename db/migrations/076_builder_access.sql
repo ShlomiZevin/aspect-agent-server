@@ -65,7 +65,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS access_keys_one_live_link
   ON access_keys (email) WHERE kind = 'mcp' AND revoked_at IS NULL;
 
 -- Who changed what: one row per write by a signed-in person, a personal MCP
--- link or a service key. The address of the call (keys removed), never its body.
+-- link or a service key. The SHAPE of the call's address — no conversation,
+-- user or file id, so nothing here is about a customer — and never its body.
 CREATE TABLE IF NOT EXISTS builder_write_log (
   id          BIGSERIAL PRIMARY KEY,
   at          TIMESTAMPTZ NOT NULL DEFAULT now(),

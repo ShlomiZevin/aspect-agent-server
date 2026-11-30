@@ -950,6 +950,8 @@ app.post('/api/auth/login', async (req, res) => {
       userId: user.externalId,
       name: user.name,
       phone: user.phone,
+      // With the lock: the customer's proof on every later call (access/customer.js).
+      ...(access.settings.enabled() ? { token: await require('./access/customer').issue(user.externalId) } : {}),
     });
   } catch (err) {
     console.error('❌ Error during login:', err.message);
