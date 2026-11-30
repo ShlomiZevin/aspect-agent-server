@@ -34,6 +34,9 @@
  *       (404 'no_user' if not a user of that agent; 409 'user_shared' when
  *       the person belongs to other agents too — the actions act on the person)
  *   GET    /api/manage/users[?agent=<slug>]             every agent's users (every-agent grant only)
+ *   GET    /api/manage/agents/:slug/field-setup         every field's setup (#1022) + canEdit
+ *   POST   /api/manage/agents/:slug/field-setup         { token, changes: [{ field, crewId, handling }] } — a new version
+ *          (403 'read_only' without an every-agent grant; 409 'changed' when the agent changed since `token`)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -46,6 +49,8 @@ const manageAccess = require('../services/manageAccess');
 const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
 const manageUsers = require('../services/manageUsers');
+const fieldSetup = require('../services/fieldSetup');
+const { safeError } = require('../../services/safeError');
 const access = require('../../access');
 const people = require('../../access/people');
 
@@ -194,6 +199,41 @@ function userFail(res, err, what) {
   if (err instanceof manageUsers.UserActionError) return res.status(err.status).json({ error: err.message, code: err.code });
   return fail(res, err, what);
 }
+
+// ─── Field setup (task #1022) ──────────────────────────────────────
+// builder/services/fieldSetup.js — the Builder MCP's too. Whoever may open the
+// agent reads it; only the Lybi team (an every-agent grant) changes it, and
+// only what they saw: without the token of what was read there is no write.
+
+function fieldSetupFail(res, err, what) {
+  if (err instanceof fieldSetup.FieldSetupError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/agents/:slug/field-setup', requireAgentAccess, async (req, res) => {
+  try {
+    res.json({ ...(await fieldSetup.read({ slug: req.params.slug })), canEdit: !!req.manageUser.all });
+  } catch (err) {
+    fieldSetupFail(res, err, 'read the field setup');
+  }
+});
+
+router.post('/agents/:slug/field-setup', requireAgentAccess, async (req, res) => {
+  try {
+    if (!req.manageUser.all) return res.status(403).json({ error: 'Read only', code: 'read_only' });
+    const { token, changes } = req.body || {};
+    if (typeof token !== 'string' || !token) return res.status(400).json({ error: 'The token of what was read is missing', code: 'bad_change' });
+    const list = (Array.isArray(changes) ? changes : []).map(c => ({ field: c && c.field, crewId: (c && c.crewId) || null, handling: c && c.handling }));
+    const out = await fieldSetup.change({
+      slug: req.params.slug, changes: list, token,
+      description: `Field setup, management center (${req.manageUser.name || req.manageUser.email})`,
+    });
+    res.json({ ...out, canEdit: true });
+  } catch (err) {
+    fieldSetupFail(res, err, 'change the field setup');
+  }
+});
 
 router.get('/agents/:slug/users', requireAgentAccess, async (req, res) => {
   try {
