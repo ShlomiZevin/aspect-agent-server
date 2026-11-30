@@ -678,7 +678,21 @@ async function messageTests() {
     const t1 = await say('Dana Levi speaking', r, { answer: {} });
     answers.talker = 'ok';
     await say('well?', r, { answer: { full_name: 'Dana Levi' } });
+    check('…and that reply keeps its other metadata', !!(await one('SELECT metadata FROM messages WHERE id = $1', [t1.a])).metadata.replyTiming);
     check('collected late: the reply to the message that held the words, too', (await one('SELECT content FROM messages WHERE id = $1', [t1.a])).content === 'Hello [full_name hidden]');
+  }
+  {
+    // A message the agent sent on its own between the two, and a later prompt that carried the reply.
+    await world();
+    const r = runnableOf({ full_name: { message: 'hide' } });
+    answers.talker = 'Hello Dana Levi';
+    const t1 = await say('Dana Levi speaking', r, { answer: {} });
+    const pro = await one(`INSERT INTO messages (conversation_id, role, content, metadata) VALUES ($1,'assistant','Still there, Dana Levi?','{"proactive":true}') RETURNING id`, [W.conv.id]);
+    await E.query(`INSERT INTO addon_runs (id, conversation_id, message_id, instance_id, plugin_id, status, started_at, run_data) VALUES ('later', $1, $2, 'kb', 'kb-retriever', 'success', now(), $3)`, [W.conv.id, pro.id + 500, JSON.stringify({ prompt: 'HISTORY: Hello   Dana Levi' })]);
+    answers.talker = 'ok';
+    await say('well?', r, { answer: { full_name: 'Dana Levi' } });
+    check('a message the agent sent on its own is not a reply of that turn: it stays', (await one('SELECT content FROM messages WHERE id = $1', [pro.id])).content === 'Still there, Dana Levi?' && (await one('SELECT content FROM messages WHERE id = $1', [t1.a])).content === 'Hello [full_name hidden]');
+    check('a later prompt that carried the reply is blanked', !/Dana/.test(JSON.stringify((await one("SELECT run_data FROM addon_runs WHERE id = 'later'")).run_data)));
   }
   {
     await world();
