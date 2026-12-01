@@ -155,6 +155,16 @@ or the script from Shlomi's machine (direct DB). One engine:
 the `new-environment` skill. The local `.env` points at **Origin's live
 database** — a local server's writes are real.
 
+**Only Lybi's keys** (Shlomi, 2026-12-01). The local `.env` and `.env.production.aspect` hold another
+organization's OpenAI / Anthropic / Gemini keys, so nothing for Lybi runs on them: not a local
+server, a test that calls a model, a script, or a wording consultation. Use
+`.claude/skills/lybi-developer/lybi-keys.js` (model keys from `.env.production.staging`, no fallback):
+- `node lybi-keys.js run <command>` - any command with Lybi's model keys. It changes the model keys
+  only; the database stays whatever the command loads, so the rule above still holds.
+- `node lybi-keys.js ask --in brief.txt --out answer.md` - wording, Hebrew copy, a second opinion:
+  GPT-6.1 Terra with medium thinking, the newest medium model. Never a Pro.
+- `node lybi-keys.js check` - which organization the key belongs to (must say `lybi`).
+
 ## Shipping a feature — the checklist
 
 1. **Agree the architecture with the team leader** (data model, where the logic

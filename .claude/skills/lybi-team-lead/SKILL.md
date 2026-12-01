@@ -96,6 +96,14 @@ unless Shlomi asks (2026-11-18: "alfred is not important, mcp is").
   lybi-staging uses `--account=shlomi@lybi.ai`. Never `gcloud config set account`.
 - **The local `.env` points at Origin's live database.** Never run scripts or a local
   server against it, or against staging, without a clear reason and Shlomi's go.
+- **Only Lybi's keys, for everything** (Shlomi, 2026-12-01: this is development for Lybi, so the
+  keys must be Lybi's organization's). Every team lead, worker, script, local server, test and
+  consultation. The local `.env` and `.env.production.aspect` hold another organization's model
+  keys: never use them for Lybi. Run through `.claude/skills/lybi-developer/lybi-keys.js`
+  (`ask` / `run` / `check`); it reads the keys from `.env.production.staging` and stops if one is
+  missing. Say it in every brief to a worker. Nothing changes for Aspect.
+- **Wording / second opinion:** the newest OpenAI medium model, never a Pro, with medium
+  thinking: `lybi-keys.js ask --in brief.txt --out answer.md` (GPT-6.1 Terra, medium).
 - Staging's trigger clock / scheduler is **off** on purpose. A deploy doesn't start it.
 - Model calls go Direct or via **Vertex** per agent (#984).
 - Details: skills `deploy`, `new-environment` (a customer / production environment),
