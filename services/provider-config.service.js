@@ -77,11 +77,26 @@ const ENV_FALLBACKS = {
   // unaffected, LYBI included (it must never get one here without being
   // asked for explicitly). No real env var backs these; the naming just
   // follows the *_import_months / *_gcs_folder convention above.
+  // The scope is the agent's display name lowercased with non-alnum dropped
+  // (llm.*.js normalizeScope): "Teva Naot" -> tevanaot, "Real Estate" -> realestate.
   zolstock_anthropic_api_key:        'ZOLSTOCK_ANTHROPIC_API_KEY',
   zolstock_openai_api_key:           'ZOLSTOCK_OPENAI_API_KEY',
   superhist_anthropic_api_key:       'SUPERHIST_ANTHROPIC_API_KEY',
   superhist_openai_api_key:          'SUPERHIST_OPENAI_API_KEY',
+  thestock_anthropic_api_key:        'THESTOCK_ANTHROPIC_API_KEY',
+  thestock_openai_api_key:           'THESTOCK_OPENAI_API_KEY',
+  hypertoy_anthropic_api_key:        'HYPERTOY_ANTHROPIC_API_KEY',
+  hypertoy_openai_api_key:           'HYPERTOY_OPENAI_API_KEY',
+  tevanaot_anthropic_api_key:        'TEVANAOT_ANTHROPIC_API_KEY',
+  tevanaot_openai_api_key:           'TEVANAOT_OPENAI_API_KEY',
+  zer4u_anthropic_api_key:           'ZER4U_ANTHROPIC_API_KEY',
+  zer4u_openai_api_key:              'ZER4U_OPENAI_API_KEY',
+  realestate_anthropic_api_key:      'REALESTATE_ANTHROPIC_API_KEY',
+  realestate_openai_api_key:         'REALESTATE_OPENAI_API_KEY',
 };
+
+// Agent scopes that have their own per-customer LLM keys (see above).
+const PER_CUSTOMER_SCOPES = ['zolstock', 'superhist', 'thestock', 'hypertoy', 'tevanaot', 'zer4u', 'realestate'];
 
 // All known config keys (in display order)
 const ALL_KEYS = Object.keys(ENV_FALLBACKS);
@@ -94,10 +109,7 @@ const SENSITIVE_KEYS = new Set([
   'anthropic_admin_api_key',
   'gemini_api_key',
   'gcp_billing_service_account_json',
-  'zolstock_anthropic_api_key',
-  'zolstock_openai_api_key',
-  'superhist_anthropic_api_key',
-  'superhist_openai_api_key',
+  ...PER_CUSTOMER_SCOPES.flatMap(scope => [`${scope}_anthropic_api_key`, `${scope}_openai_api_key`]),
 ]);
 
 class ProviderConfigService {
