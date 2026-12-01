@@ -97,7 +97,7 @@ Place a new control by analogy with an existing one. Never invent new visual lan
 (Shlomi, 2026-11-18).
 
 New surfaces (customer-facing chat moments, the management center, new pages) get a design round with
-**GPT Image 2.6 flare + sunburst** on Leonardo, **always quality LOW**. LOW only affects sharpness; never
+**GPT Image 2.6 flare + sunburst** straight from OpenAI (no Leonardo since 2026-12-01), **always quality LOW**. LOW only affects sharpness; never
 use HIGH. Show **2–3 options**, never 4+. Customer-facing moments: prefer the warmer, more personal "Lybi"
 option. The rest is under the checklist below.
 - **Describe what we're building, not what you want to see.** Give the purpose, the user, the idea,
@@ -121,7 +121,7 @@ option. The rest is under the checklist below.
 | `aspect-agent-server/alfred/` | Alfred, the in-builder helper |
 | `aspect-agent-server/services/llm*.js`, `models.service.js` | model calls, model list + official prices |
 | `aspect-react-client/src/builder/` | the Builder and Admin screens |
-| `lybi-website/` | lybi.ai marketing site, Leonardo tool + art |
+| `lybi-website/` | lybi.ai marketing site + art |
 
 Read before touching code: `aspect-agent-server/docs/guides/BUILDER_V2.md`.
 
@@ -169,7 +169,7 @@ server, a test that calls a model, a script, or a wording consultation. Use
 
 1. **Agree the architecture with the team leader** (data model, where the logic
    lives, MCP surface, what the user sees) before writing code.
-2. **Design first, with Leonardo** (any new page or surface outside the Builder;
+2. **Design first, with GPT Image** (any new page or surface outside the Builder;
    Builder features reuse the Builder's existing components), and **give it freedom**. Shlomi, 2026-10-27 / 2026-11-17: if the
    prompt says what the screen shows, every option comes back the same.
    - Write **short, accurate concept prompts**: what we're building, for whom, the idea; a
@@ -177,12 +177,12 @@ server, a test that calls a model, a script, or a wording consultation. Use
      existing-pattern pieces (a field in a form) may name the Builder look; a new screen must not.
    - Make **several genuinely different concepts** (different models alone don't give
      variety). Render each on **GPT Image 2.6 flare and sunburst**, LOW:
-     `node lybi-website/tools/leo.mjs image <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
-     Everything runs on Lybi's one Leonardo key.
+     `node .claude/skills/lybi-developer/gpt-image.js <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
+     It calls OpenAI directly on Lybi's key and prints the cost. `--ref <image>` works from a picture.
    - Put the best 2–3 options together, labelled (A/B/C in one combined image or one local HTML
      page), and let Shlomi or the team leader pick. Build only after the pick.
-   - Save prompts and picks under `lybi-website/art-source/ui/<feature>/`, and delete your other
-     generations from Leonardo afterwards. Run `leo.mjs balance` before a batch.
+   - Save prompts and picks under `lybi-website/art-source/ui/<feature>/`.
+     Leonardo is gone (Shlomi, 2026-12-01): never use it, its key or its tools for Lybi.
 3. UI rules: nothing resizes when a toggle/notice changes (reserve space or
    disable in place) · editing in a modal, not inline · minimal copy (one-line
    headers, tooltips, no paragraphs).

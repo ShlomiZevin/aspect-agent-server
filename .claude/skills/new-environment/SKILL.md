@@ -91,7 +91,7 @@ gcloud sql users create lybi_app --instance=$P-db --project=$P --password=<DB_PA
 ```
 Writes the git-ignored `.env.production.<env>`; prints only names. Keys not ready yet →
 `PENDING`; re-run later with them (password and other keys are kept). Shared with origin
-**on purpose**: Gmail, Leonardo (the one Lybi key). Knowledge bases are not shared: they
+**on purpose**: Gmail. Knowledge bases are not shared: they
 live in the environment's own database (step 7b).
 
 It also sets the environment's own file storage: `STORAGE_AUTH=adc` (no key file),

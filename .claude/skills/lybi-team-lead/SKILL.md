@@ -188,9 +188,9 @@ further down this list it goes.
   without an image round. Most Builder work happens through the MCP anyway.
 
 Each new surface is designed before it is built, with **GPT Image 2.6 flare + sunburst**
-on Leonardo (Lybi's one key), **quality LOW, always**. LOW changes only sharpness, not
+straight from OpenAI on Lybi's key (no Leonardo since 2026-12-01), **quality LOW, always**. LOW changes only sharpness, not
 layout; never HIGH. The command:
-`node lybi-website/tools/leo.mjs image <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
+`node .claude/skills/lybi-developer/gpt-image.js <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
 **Show Shlomi 2–3 options, never 4 or more:** one labelled sheet, with your recommendation.
 For customer-facing moments he prefers the more personal, warm "Lybi-style" option over
 the plain functional one (2026-11-18: he picked a "short moment to protect you" card).
@@ -201,8 +201,7 @@ a reference or a style if useful — and let the model design it. No inventory o
 screen elements, no layout, no rows / chips / counts / buttons. A detailed prompt draws
 the same screen every time; a short, accurate concept prompt gives real range. Several
 genuinely different concepts, then pick the best 2–3 for one labelled combined image
-(A/B/C) for Shlomi to pick from — or you pick when he delegates. Delete your own
-generations afterwards.
+(A/B/C) for Shlomi to pick from — or you pick when he delegates.
 
 ---
 
