@@ -70,8 +70,8 @@ function run(sql, p = []) {
     if (!RULES.some(r => r.kind === 'email' && r.value === p[0])) RULES.push({ id: nextId++, kind: 'email', value: p[0], note: p[1], granted_by: p[2], created_at: new Date() });
     return rows([]);
   }
-  if (/^DELETE FROM builder_access WHERE kind = 'email' AND value = \$1 AND \(SELECT count\(\*\) FROM builder_access WHERE kind = 'email'\) > 1 RETURNING id$/.test(s)) {
-    if (RULES.filter(r => r.kind === 'email').length <= 1) return rows([]);
+  if (/^DELETE FROM builder_access WHERE kind = 'email' AND value = \$1 AND \(SELECT count\(\*\) FROM builder_access\) > 1 RETURNING id$/.test(s)) {
+    if (RULES.length <= 1) return rows([]);
     const i = RULES.findIndex(r => r.kind === 'email' && r.value === p[0]);
     return i < 0 ? rows([]) : rows(RULES.splice(i, 1).map(r => ({ id: r.id })));
   }
@@ -218,7 +218,7 @@ const snapshot = () => JSON.stringify({ RULES, GRANTS });
     check('a per-agent manager: both switches off, the agents by name (read-only line), sign-in not known',
       sup.builder === false && sup.manageAll === false && sup.builderVia === null && sup.signInKnown === false
       && sup.agents.map(a => a.name).join() === 'Acme bank,Other' && sup.agents.every(a => a.slug));
-    check('counts: Builder addresses and every-agent managers', list.json.counts.builder === 2 && list.json.counts.manageAll === 2);
+    check('counts: Builder rules (the domain included) and every-agent managers', list.json.counts.builder === 3 && list.json.counts.manageAll === 2);
     check('rows by name / address', list.json.people[0].email === 'ext@gmail.com');
     check('no ids, notes or who granted on the page', !/"(id|note|grantedBy|granted_by|hd)"/.test(list.text.replace(/"domains":\[[^\]]*\]/, '')));
     check('same content in either scope (one environment-wide list)', !list.json.scope);
@@ -311,6 +311,15 @@ const snapshot = () => JSON.stringify({ RULES, GRANTS });
     await call('PATCH', `/api/manage/team/${enc('kosta@bank.co.il')}`, { token: shlomi, body: { builder: false } });
     await call('PATCH', `/api/manage/team/${enc('both@lybi.ai')}`, { token: shlomi, body: { builder: false } });
     check('(set-up) one Builder address left: shlomi', RULES.filter(r => r.kind === 'email').map(r => r.value).join() === 'shlomi@lybi.ai');
+    // The domain rule stays for good, so a lone named address is never "the last": it can be removed.
+    const viaDomain = await call('PATCH', `/api/manage/team/${enc('shlomi@lybi.ai')}`, { token: noa, body: { builder: false } });
+    check('domain rule + one email rule: turning that email off succeeds (the domain rule still opens the Builder)',
+      viaDomain.status === 200 && !RULES.some(r => r.value === 'shlomi@lybi.ai') && RULES.some(r => r.kind === 'domain'), viaDomain.text);
+    await call('PATCH', `/api/manage/team/${enc('shlomi@lybi.ai')}`, { token: noa, body: { builder: true } });
+    // Now the true last rule: take the domain row away for these checks, put it back after.
+    const domainRow = RULES.splice(RULES.findIndex(r => r.kind === 'domain'), 1)[0];
+    people._resetForTests();
+    check('(set-up) no domain rule, shlomi\'s address is the only rule', RULES.length === 1 && RULES[0].value === 'shlomi@lybi.ai');
     const n3 = snapshot();
     const last = await call('PATCH', `/api/manage/team/${enc('shlomi@lybi.ai')}`, { token: noa, body: { builder: false } });
     check('never the last Builder address → 409 last_builder (by another manager)', last.status === 409 && last.json.code === 'last_builder' && HEBREW.test(last.json.error), last.text);
@@ -334,6 +343,8 @@ const snapshot = () => JSON.stringify({ RULES, GRANTS });
     check('the guarded DELETE on its own refuses the last row', (await require('../builder/services/manageAccess').revokeAll('shlomi@lybi.ai')) === 'last'
       && (await people.revokeEmail('shlomi@lybi.ai')) === 'last' && snapshot() === n4);
     check('…and says "none" for an address that has no row', (await people.revokeEmail('nobody@x.com')) === 'none');
+    RULES.unshift(domainRow);
+    people._resetForTests();
 
     // ─── F. The lock off ──────────────────────────────────────────
     console.log('\n-- F. the access lock off');

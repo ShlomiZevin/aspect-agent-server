@@ -55,7 +55,8 @@ One row per address: the `email` rules of `builder_access` + every address in
   (`domain_not_email`). A company address or a Gmail is fine.
 - **Guards, on the server** (each with a Hebrew sentence the page shows):
   nobody turns off their own switch or removes themselves (`own_switch`);
-  never the last Builder `email` row (`last_builder`); never the last
+  never the last Builder rule, domain rules counted (`last_builder` — with
+  the lybi.ai domain rule in place any named address can go); never the last
   every-agent manager (`last_manager`). The last two are checked inside the
   DELETE itself, under a transaction-level advisory lock
   (`access/lastRowGuard.js`), so two removals at the same moment cannot leave

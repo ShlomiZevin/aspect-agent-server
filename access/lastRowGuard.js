@@ -1,6 +1,6 @@
 /**
  * "Never remove the last one" for the management center's team page:
- * the last Builder `email` rule (access/people.js) and the last every-agent
+ * the last Builder rule, domain rules counted (access/people.js) and the last every-agent
  * grant (builder/services/manageAccess.js).
  *
  * The DELETE carries its own count (`... AND (SELECT count(*) ...) > 1`) and

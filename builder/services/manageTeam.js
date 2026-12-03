@@ -15,7 +15,7 @@
  *
  * Only an every-agent manager reaches this (manageRoute.js requireAll). The
  * guards live here, not in the page: nobody turns off their own switch, and
- * the last `email` rule and the last every-agent grant stay. The data is the
+ * the last Builder rule (domains counted) and the last every-agent grant stay. The data is the
  * environment's, the same in every scope. The Builder MCP only reads it
  * (`/access`); there is no grant through the MCP.
  *
@@ -47,7 +47,7 @@ const MSG = {
   nothing: 'צריך לבחור לפחות הרשאה אחת.',
   exists: 'הכתובת הזו כבר ברשימה. אפשר לשנות את ההרשאות בשורה שלה.',
   own: 'אי אפשר לכבות הרשאה של עצמך.',
-  lastBuilder: 'זו הכתובת האחרונה עם גישה אישית לבילדר, ולכן אי אפשר לכבות אותה.',
+  lastBuilder: 'זו הגישה האחרונה לבילדר, ולכן אי אפשר לכבות אותה.',
   lastManager: 'זו ההרשאה האחרונה לכל הסוכנים במרכז הניהול, ולכן אי אפשר לכבות אותה.',
   noLock: 'בסביבה הזו הבילדר פתוח בלי כניסה, ולכן אין גישה לבילדר להפעיל או לכבות.',
   badChange: 'צריך לשנות הרשאה אחת בכל פעם.',
@@ -82,7 +82,7 @@ const lockOn = () => access.settings.enabled();
  *     builder: boolean, builderVia: string | null, manageAll: boolean,
  *     agents: Array<{ slug: string, name: string }>,
  *   }>,
- *   counts: { builder: number, manageAll: number },
+ *   counts: { builder: number, manageAll: number },   // builder = every rule, domains included
  *   checkedAt: string,
  * }>}
  */
@@ -132,7 +132,7 @@ async function list() {
     builderLock: lock,
     domains: domains.map(d => ({ value: d.value, note: d.note })),
     people: rows,
-    counts: { builder: emailRules.length, manageAll: grants.filter(g => !g.agent).length },
+    counts: { builder: rules.length, manageAll: grants.filter(g => !g.agent).length },
     checkedAt: new Date().toISOString(),
   };
 }

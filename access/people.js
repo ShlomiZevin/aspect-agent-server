@@ -173,7 +173,7 @@ async function revokeEmail(email) {
     lock: 'builder_access:email',
     sql: `DELETE FROM builder_access
            WHERE kind = 'email' AND value = $1
-             AND (SELECT count(*) FROM builder_access WHERE kind = 'email') > 1
+             AND (SELECT count(*) FROM builder_access) > 1
            RETURNING id`,
     params: [e],
   });
