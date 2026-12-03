@@ -13,6 +13,7 @@
 
 const db = require('../services/db.pg');
 const policy = require('./policy');
+const { deleteUnlessLast } = require('./lastRowGuard');
 
 const CACHE_MS = 30 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
@@ -124,7 +125,66 @@ function rosterNameOf(row, roster) {
   return null;
 }
 
+// ─── The management center's "צוות" page (builder/services/manageTeam.js) ──
+// Reads here are never cached: the page shows what the table says now.
+// Writes touch only `email` rules — a domain rule is changed by a migration
+// or access-admin.js — and drop this instance's cache at once.
+
+/** Every rule, domains first. */
+async function listRules() {
+  const { rows } = await db.query(
+    `SELECT kind, value, note, granted_by, created_at FROM builder_access ORDER BY kind, value`,
+  );
+  return rows.map(r => ({
+    kind: r.kind, value: r.value, note: r.note || null, grantedBy: r.granted_by || null,
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : null,
+  }));
+}
+
+/** builder_people rows of these addresses (name, last sign-in), by address. */
+async function peopleByEmail(emails) {
+  const list = [...new Set((emails || []).map(clean).filter(Boolean))];
+  if (!list.length) return new Map();
+  const { rows } = await db.query(
+    `SELECT email, name, last_signed_in_at, blocked_at FROM builder_people WHERE email = ANY($1::text[])`,
+    [list],
+  );
+  return new Map(rows.map(r => [r.email, r]));
+}
+
+/** Let one address open the Builder (an `email` rule). Already there = nothing changes. */
+async function grantEmail(email, { grantedBy = null, note = null } = {}) {
+  await db.query(
+    `INSERT INTO builder_access (kind, value, note, granted_by) VALUES ('email', $1, $2, $3)
+     ON CONFLICT (kind, value) DO NOTHING`,
+    [clean(email), note, grantedBy],
+  );
+  rules = { at: 0, rows: [] };
+}
+
+/**
+ * Remove one address's `email` rule — never the last one (access/lastRowGuard.js:
+ * two removals at once take turns, so they cannot leave none).
+ * @returns {Promise<'removed' | 'none' | 'last'>}
+ */
+async function revokeEmail(email) {
+  const e = clean(email);
+  const rows = await deleteUnlessLast({
+    lock: 'builder_access:email',
+    sql: `DELETE FROM builder_access
+           WHERE kind = 'email' AND value = $1
+             AND (SELECT count(*) FROM builder_access WHERE kind = 'email') > 1
+           RETURNING id`,
+    params: [e],
+  });
+  rules = { at: 0, rows: [] };
+  if (rows.length) return 'removed';
+  const left = await db.query(`SELECT 1 FROM builder_access WHERE kind = 'email' AND value = $1`, [e]);
+  return left.rows.length ? 'last' : 'none';
+}
+
 module.exports = {
   allowedBy, person, recordSignIn, checkSession, checkOwner, signOutEverywhere, rosterNameOf, clean,
+  listRules, peopleByEmail, grantEmail, revokeEmail,
   _resetForTests: () => { rules = { at: 0, rows: [] }; people.clear(); },
 };

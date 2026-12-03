@@ -7,11 +7,13 @@
  * grant closes the door at once, whatever session token the browser holds.
  *
  * Read by builder/routes/manageRoute.js (the door) and the Builder MCP
- * (`/access`, `/agents/<slug>/access` — read only; granting is done in the
- * database for now, by decision).
+ * (`/access`, `/agents/<slug>/access` — read only, never a grant). The
+ * every-agent grant is given and taken on the management center's "צוות"
+ * page (manageTeam.js); per-agent grants are still rows added by the team.
  */
 
 const db = require('../../services/db.pg');
+const { deleteUnlessLast } = require('../../access/lastRowGuard');
 
 /** Lowercased, trimmed — the shape the table's CHECK enforces. */
 function cleanEmail(email) {
@@ -105,4 +107,37 @@ async function listGrants({ slug = null } = {}) {
   }));
 }
 
-module.exports = { cleanEmail, grantsFor, agentsFor, canOpen, listGrants };
+// ─── The every-agent grant, from the management center's "צוות" page ──
+// (builder/services/manageTeam.js). Only `agent_id IS NULL` rows: a
+// per-agent grant (a customer's manager) is never written from there.
+
+/** Give an address every agent. Already there = nothing changes. */
+async function grantAll(email, { grantedBy = null, note = null } = {}) {
+  await db.query(
+    `INSERT INTO manage_access (email, agent_id, note, granted_by) VALUES ($1, NULL, $2, $3)
+     ON CONFLICT DO NOTHING`,
+    [cleanEmail(email), note, grantedBy],
+  );
+}
+
+/**
+ * Take every agent away from an address — never from the last one
+ * (access/lastRowGuard.js). Its per-agent grants stay.
+ * @returns {Promise<'removed' | 'none' | 'last'>}
+ */
+async function revokeAll(email) {
+  const clean = cleanEmail(email);
+  const rows = await deleteUnlessLast({
+    lock: 'manage_access:all',
+    sql: `DELETE FROM manage_access
+           WHERE email = $1 AND agent_id IS NULL
+             AND (SELECT count(*) FROM manage_access WHERE agent_id IS NULL) > 1
+           RETURNING id`,
+    params: [clean],
+  });
+  if (rows.length) return 'removed';
+  const left = await db.query(`SELECT 1 FROM manage_access WHERE email = $1 AND agent_id IS NULL`, [clean]);
+  return left.rows.length ? 'last' : 'none';
+}
+
+module.exports = { cleanEmail, grantsFor, agentsFor, canOpen, listGrants, grantAll, revokeAll };

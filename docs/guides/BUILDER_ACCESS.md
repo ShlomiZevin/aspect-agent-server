@@ -32,6 +32,42 @@ keeps serving.
 - **Blocking** someone, or removing their rule, acts within 30 seconds:
   `node scripts/access-admin.js block --env <env> --email <address>`.
 
+## Who may grant what — the management center's "צוות" page
+
+`/lybi/manage/all/team` (also under any agent's address — the same list).
+Only an **every-agent manager** (`manage_access` row with `agent_id` NULL)
+sees it in the menu, and the server answers anyone else `403 not_all`
+(`GET/POST/PATCH/DELETE /api/manage/team`, `builder/services/manageTeam.js`).
+One row per address: the `email` rules of `builder_access` + every address in
+`manage_access`; name and last sign-in from `builder_people`.
+
+| Switch | What it writes | Through |
+|---|---|---|
+| **Builder** | an `email` row in `builder_access` (`granted_by` = the manager's address) | `access/people.js` `grantEmail` / `revokeEmail` — drops this instance's 30 s cache at once; other instances follow within 30 s |
+| **Management center** | the every-agent row in `manage_access` (`agent_id` NULL) | `builder/services/manageAccess.js` `grantAll` / `revokeAll` — read on every request, so it acts at once |
+
+- **Never changed there:** a domain rule (shown as one read-only line, e.g. "כל
+  מי שבכתובת @lybi.ai נכנס/ת לבילדר"; a person it covers shows the Builder
+  switch on and locked), and per-agent grants (a customer's manager — shown as
+  a read-only "מנהל/ת של: …" line). Those stay rows added by the team.
+- **The address:** trimmed + lowercased, exactly one address (one @, a dotted
+  domain, no spaces). A bare domain (`lybi.ai`, `@lybi.ai`) is refused
+  (`domain_not_email`). A company address or a Gmail is fine.
+- **Guards, on the server** (each with a Hebrew sentence the page shows):
+  nobody turns off their own switch or removes themselves (`own_switch`);
+  never the last Builder `email` row (`last_builder`); never the last
+  every-agent manager (`last_manager`). The last two are checked inside the
+  DELETE itself, under a transaction-level advisory lock
+  (`access/lastRowGuard.js`), so two removals at the same moment cannot leave
+  none. Removing a person checks both before deleting either.
+- **Sign-ins:** only someone the Builder lets in is written to `builder_people`,
+  so a management-only person shows "—", never "עוד לא נכנס/ה".
+- **Lock off** (`LYBI_ACCESS` unset): `builder_access` is not read or written;
+  the Builder switch is off and locked, and only the every-agent switch works.
+- **The MCP only reads it** (`/access`: the domain and named-address rules, the
+  every-agent managers, every grant). There is no grant through the MCP.
+- Test: `node scripts/test-manage-team.js` (offline).
+
 ## Which door each address has
 
 `access/manifest.js`, one ordered list. **An address that is not listed needs
@@ -239,6 +275,8 @@ tag is per instance; compare tags within one instance (`labels.instanceId`).
 
 - `node scripts/test-public-limits.js` (offline): the public chat limits on the real
   `server.js` (unset, inert, on) and who is never counted.
+- `node scripts/test-manage-team.js` (offline): the management center's team
+  page — validation, the every-agent door, the guards, the MCP listing.
 - `node scripts/test-access-lock.js` (offline): boots the real `server.js` off /
   report / on and asks every mounted route; then the lock's own code over stand-ins.
 - `TEST_PG_URL=… node scripts/test-access-db.js`: migration 076, every statement

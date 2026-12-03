@@ -37,6 +37,15 @@
  *   GET    /api/manage/agents/:slug/field-setup         every field's setup (#1022) + canEdit
  *   POST   /api/manage/agents/:slug/field-setup         { token, changes: [{ field, crewId, handling }] } — a new version
  *          (403 'read_only' without an every-agent grant; 409 'changed' when the agent changed since `token`)
+ *   GET    /api/manage/team                      the "צוות" page: who opens the Builder, who manages every agent
+ *   POST   /api/manage/team                      { email, builder: bool, manage: bool } — add a person
+ *   PATCH  /api/manage/team/:email               { builder: bool } or { manage: bool } — one switch
+ *   DELETE /api/manage/team/:email               both switches off (per-agent grants stay)
+ *          every-agent grant only (403 'not_all'); each write answers with the whole list;
+ *          refusals carry a Hebrew `error` the page shows: 400 'bad_email' | 'domain_not_email' |
+ *          'nothing_chosen' | 'bad_change', 403 'own_switch', 404 'not_in_team',
+ *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
+ *          (builder/services/manageTeam.js)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -50,6 +59,7 @@ const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
 const manageUsers = require('../services/manageUsers');
 const fieldSetup = require('../services/fieldSetup');
+const manageTeam = require('../services/manageTeam');
 const { safeError } = require('../../services/safeError');
 const access = require('../../access');
 const people = require('../../access/people');
@@ -310,6 +320,50 @@ router.get('/users', requireAll, async (req, res) => {
     res.json({ scope: 'all', agentSlug: null, filter: agent, ...data });
   } catch (err) {
     fail(res, err, 'all users');
+  }
+});
+
+// ─── The team ("צוות") ──────────────────────────────────────────────
+// builder/services/manageTeam.js: who may open the Builder (an `email` rule)
+// and who manages every agent. Every-agent managers only, the same data in
+// either scope; every write answers with the whole list again.
+
+function teamFail(res, err, what) {
+  if (err instanceof manageTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/team', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.list());
+  } catch (err) {
+    teamFail(res, err, 'read the team');
+  }
+});
+
+router.post('/team', requireAll, async (req, res) => {
+  try {
+    const b = req.body || {};
+    res.status(201).json(await manageTeam.add({ email: b.email, builder: b.builder, manage: b.manage }, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'add a person');
+  }
+});
+
+router.patch('/team/:email', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.set(req.params.email, req.body || {}, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'change a switch');
+  }
+});
+
+router.delete('/team/:email', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.remove(req.params.email, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'remove a person');
   }
 });
 

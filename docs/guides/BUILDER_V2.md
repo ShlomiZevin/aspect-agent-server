@@ -3176,3 +3176,22 @@ It is not connected to agents yet, so what comes in is checked, counted and logg
 **no value is saved**. Nothing was deleted from the database: the old records are read
 only, the old policies are not read. Everything about it: `gate/README.md`.
 Tests: `node scripts/test-gate.js`.
+
+### 75. Management center — the "צוות" page, and "משתמשי קצה"
+
+- **"משתמשים" is now "משתמשי קצה"** (the agent's customers, §64): the menu label and
+  the page title only; the address stays `/users`.
+- **"צוות"** (`/lybi/manage/<scope>/team`, `src/manage/pages/TeamPage/`): the people who
+  work on the platform, one row per address, two switches — **Builder** (an `email` rule
+  in `builder_access`) and **Management center** (the every-agent grant). Per-agent
+  grants and domain rules are shown read only. "הוספת אדם" in a modal (Builder on by
+  default); a switch turns off, and a person is removed, after ConfirmModal.
+- **Every-agent managers only:** the registry entry has `allOnly: true`
+  (`pagesFor(me)` keeps it out of the menu and the routes of anyone else) and the server
+  answers `403 not_all`. Same list in either scope.
+- **Server:** `GET/POST/PATCH/DELETE /api/manage/team` → `builder/services/manageTeam.js`
+  (validation, the guards: own switch, the last Builder address, the last every-agent
+  manager); writes through `access/people.js` and `builder/services/manageAccess.js`.
+  Every write answers with the whole list. The MCP's `/access` lists the Builder rules and
+  the every-agent managers; it never grants. Who may grant what: `BUILDER_ACCESS.md`.
+- **Tests:** `node scripts/test-manage-team.js` (offline).

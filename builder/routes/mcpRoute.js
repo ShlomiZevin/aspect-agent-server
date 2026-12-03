@@ -1030,10 +1030,12 @@ sign-in. Who may sign in, and to which agents:
 
 | To see | Fetch |
 |---|---|
-| Every grant: each address, and either "every agent" or the agents it opens | \`${base}/access\` |
+| Every grant: each address, and either "every agent" or the agents it opens; the every-agent managers; and who may open the Builder (whole domains + named addresses) | \`${base}/access\` |
 | Who can open one agent's pages (every-agent people + that agent's own grants) | \`${base}/agents/<slug>/access\` |
 
-Read only — access is granted by the Lybi team, not through this door. When
+Read only — never a grant through this door. An every-agent manager turns the
+Builder and every-agent switches on the management center's "צוות" page
+(\`/lybi/manage/all/team\`); per-agent grants are added by the Lybi team. When
 someone says "I can't get in to the management center", read this first: it
 is usually a different Google address from the one that was granted.
 
@@ -3534,26 +3536,51 @@ router.get('/agents/:slug/users/:userId', async (req, res) => {
 });
 
 // ─── Management center access (task #985) — read only ──────────────
-// Grants live in manage_access (builder/services/manageAccess.js);
-// granting is done by the Lybi team, not here.
+// Grants live in manage_access (builder/services/manageAccess.js), Builder
+// sign-in rules in builder_access (access/people.js). Both are changed on
+// the management center's "צוות" page by an every-agent manager
+// (builder/services/manageTeam.js) — never here.
 
 function accessLine(g) {
   const who = g.agent ? `${g.agent.name} (${g.agent.slug})` : 'EVERY agent';
   return `- ${g.email} → ${who}${g.note ? ` · ${g.note}` : ''}${g.grantedBy ? ` · granted by ${g.grantedBy}` : ''}${g.createdAt ? ` · since ${g.createdAt.slice(0, 10)}` : ''}`;
 }
 
+function ruleLine(r) {
+  const who = r.kind === 'domain' ? `every address @${r.value} (its Google Workspace)` : r.value;
+  return `- ${who}${r.note ? ` · ${r.note}` : ''}${r.grantedBy ? ` · granted by ${r.grantedBy}` : ''}${r.createdAt ? ` · since ${r.createdAt.slice(0, 10)}` : ''}`;
+}
+
 router.get('/access', async (req, res) => {
   try {
-    const grants = await manageAccess.listGrants();
+    const lock = access.settings.enabled();
+    const [grants, rules] = await Promise.all([manageAccess.listGrants(), lock ? people.listRules() : []]);
     const env = environments.currentEnvironment(urls(req).origin);
-    const page = `${env ? env.app : '<the Lybi site>'}/lybi/manage`;
-    const people = new Set(grants.map(g => g.email));
+    const site = env ? env.app : '<the Lybi site>';
+    const page = `${site}/lybi/manage`;
+    const addresses = new Set(grants.map(g => g.email));
+    const every = grants.filter(g => !g.agent).map(g => g.email);
+    const domains = rules.filter(r => r.kind === 'domain');
+    const emails = rules.filter(r => r.kind === 'email');
     sendText(res, [
       `Management center access (${page}) — sign-in with Google; the address must match one below.`,
-      `${people.size} address(es), ${grants.length} grant(s). "EVERY agent" = all agents, including the "all agents" view.`,
+      `${addresses.size} address(es), ${grants.length} grant(s). "EVERY agent" = all agents, including the "all agents" view.`,
+      `Every-agent managers (${every.length}): ${every.length ? every.join(', ') : 'none'}.`,
       '',
       ...(grants.length ? grants.map(accessLine) : ['No one has access yet.']),
       '',
+      'Builder sign-in — who may open the Builder, Admin and this MCP (their own link):',
+      ...(lock
+        ? [
+          `Whole domains (${domains.length}):`,
+          ...(domains.length ? domains.map(ruleLine) : ['- none']),
+          `Named addresses (${emails.length}):`,
+          ...(emails.length ? emails.map(ruleLine) : ['- none']),
+        ]
+        : ['- no sign-in on this environment (the access lock is off): the Builder is open.']),
+      '',
+      `Granting: an every-agent manager, on the management center's "צוות" page (${site}/lybi/manage/all/team) —`,
+      'the Builder switch (a named address) and the every-agent switch. Never through this MCP.',
       `One agent: ${urls(req).base}/agents/<slug>/access. Read only.`,
     ].join('\n'));
   } catch (err) {
