@@ -127,6 +127,10 @@ const access = require('./access');
 access.settings.check();
 if (access.settings.enabled()) app.use(access.gate);
 app.use('/api/access', access.router);
+// Flood protection for the public customer chat (#1039): per visitor IP,
+// how often and how big. Off unless LYBI_PUBLIC_LIMITS=on (and the lock is
+// on); before the 50 MB parsers below, so its small body limit holds.
+require('./access/publicLimits').mount(app);
 
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));

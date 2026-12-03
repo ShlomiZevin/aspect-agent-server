@@ -14,6 +14,7 @@ nothing changes, except that `GET /api/access/config` answers `{"mode":"off"}`.
 | `LYBI_ACCESS_CUSTOMER` | `on` | a customer's conversation is served only to its owner. Turned on last |
 | `LYBI_ACCESS_CUSTOMER_TABS_UNTIL` | ISO time | until then, a `/go` tab open since before pages had tokens goes on writing in the conversation it is in |
 | `LYBI_ENV_KEY_<ENV>` | a `read` service key | this server may copy agents from that (locked) environment |
+| `LYBI_PUBLIC_LIMITS` | unset / `off` · `on` | per-IP limits on the public customer chat, only while `LYBI_ACCESS=on` (see "Public chat limits") |
 
 **Emergency off:** `LYBI_ACCESS=off` on the Cloud Run service. A value that is
 none of the above stops the new revision from starting, so the previous one
@@ -177,8 +178,67 @@ of them fails. The next one works.
 in, for anything that keeps evidence. `email` is null for a service key and
 for our own calls.
 
+## Public chat limits (#1039)
+
+Basic flood protection for the public customer chat, per visitor IP:
+`access/publicLimits.js`, mounted once in server.js right after the gate.
+Nothing else: no cost caps, no captcha, no Cloud Armor.
+
+**The switch:** `LYBI_PUBLIC_LIMITS=on`. Unset or `off`: nothing of it exists,
+not even `trust proxy` (Aspect). It is active only while `LYBI_ACCESS=on`,
+because only then is "no staff credential" the same as "a visitor". With the
+lock off or in report it stays inert and says so once at boot, so the
+emergency `LYBI_ACCESS=off` always starts. A mistyped value stops the new
+revision from starting.
+
+| What | Default | Override |
+|---|---|---|
+| Messages (V2 `POST /api/agents/:slug/conversations/:id/messages` + V1 `POST /api/finance-assistant/stream`, one count) | 20 a minute | `LYBI_PUBLIC_LIMITS_MESSAGES_PER_MINUTE` |
+| New V2 conversations (`POST /api/agents/:slug/conversations`) | 20 an hour | `LYBI_PUBLIC_LIMITS_CONVERSATIONS_PER_HOUR` |
+| Uploads (`POST /api/voice/transcribe`, `POST /api/chat-attachments`) | 20 a minute | `LYBI_PUBLIC_LIMITS_UPLOADS_PER_MINUTE` |
+| Cooldown once over (never shorter than until a place in the window is free) | 120 s | `LYBI_PUBLIC_LIMITS_COOLDOWN_SECONDS` |
+| Body of the three JSON routes above | 1 MB | `LYBI_PUBLIC_LIMITS_JSON_BODY_KB` |
+| Voice clip (by Content-Length) | 25 MB | `LYBI_PUBLIC_LIMITS_UPLOAD_MB` |
+| Proxies that append to X-Forwarded-For | 1 | `LYBI_PUBLIC_LIMITS_PROXY_HOPS` |
+
+The routes are lines of `access/manifest.js` (a renamed line fails at boot).
+Chat attachments keep their own 15 MB; every other route keeps 50 MB.
+
+- **Over the limit:** `429 {"error":"Too many requests. Please try again in a
+  few minutes.","code":"rate_limited","retryAfter":<s>}` + `Retry-After`.
+  Too big: `413 {"code":"too_large"}`.
+- **Never counted:** a signed-in Builder session, a service key (any scope),
+  and our own server's calls (simulations, load tests, the MCP's
+  conversations carry `access/internal.js`). What the gate decided; nothing
+  is checked twice. The V1 pages and the CCO deck send no Builder token, so
+  a Lybi person there counts as a visitor.
+- **The address:** Cloud Run's front end appends the caller to
+  X-Forwarded-For, so `trust proxy = 1` makes `req.ip` its last entry and a
+  made-up header changes nothing. IPv6 is counted by its /64.
+- **In memory, per instance.** Each Cloud Run instance counts on its own and a
+  new one starts from zero: with N instances a visitor gets up to N times the
+  numbers. Enough against one noisy caller; not a hard ceiling.
+
+**Verify on staging** (after the deploy, from two networks, e.g. office Wi-Fi
+and a phone hotspot):
+
+```bash
+# 21 quick calls, each a 400 (no file) — no model call, no cost. The 21st is the 429.
+for i in $(seq 1 21); do curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'X-Forwarded-For: 1.2.3.4' <server>/api/voice/transcribe; done
+gcloud logging read 'textPayload:"[public-limits]"' --project=lybi-staging --freshness=1h --limit=50
+```
+
+Each instance logs its first visitor (`first visitor on this instance`) and
+every block (`429`) with `key: "a.b.c.x #<tag>"`: the first three parts must
+be YOUR address (never `1.2.3.4`, never a Google one), the two networks get
+two different keys, and `forwarded` is the number of X-Forwarded-For entries
+that arrived (2 with the made-up one: the front end added exactly one). The
+tag is per instance; compare tags within one instance (`labels.instanceId`).
+
 ## Tests
 
+- `node scripts/test-public-limits.js` (offline): the public chat limits on the real
+  `server.js` (unset, inert, on) and who is never counted.
 - `node scripts/test-access-lock.js` (offline): boots the real `server.js` off /
   report / on and asks every mounted route; then the lock's own code over stand-ins.
 - `TEST_PG_URL=… node scripts/test-access-db.js`: migration 076, every statement
