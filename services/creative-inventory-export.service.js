@@ -26,6 +26,7 @@
  */
 
 const crypto = require('crypto');
+const { Transform } = require('stream');
 const { google } = require('googleapis');
 const { Storage } = require('@google-cloud/storage');
 const gcsService = require('./gcs.service');
@@ -34,8 +35,10 @@ const driveToGcs = require('./drive-to-gcs.service');
 const { writeDailyStock } = require('./creative-inventory.service');
 
 const CREATIVE_FOLDER_ID = '1OHvMrdGc7ziRvdjylMso5RIJACOPjYAw';
-const ENTRIES_FILE = 'CustomerOrdersCreativeMaterials.csv';
-const EXITS_FILE = 'SalesCreativeMaterials.csv';
+// Renamed by Reut 2026-12-06 (were CustomerOrdersCreativeMaterials.csv /
+// SalesCreativeMaterials.csv, creative items only).
+const ENTRIES_FILE = 'InStock.csv';
+const EXITS_FILE = 'Sales.csv';
 
 const BUCKET = 'aspect-clients-data';
 // Outside zolstock/ on purpose: the loader and the Drive sync own that prefix.
@@ -136,9 +139,25 @@ async function findInputs(drive) {
   return { entries: found[ENTRIES_FILE], exits: found[EXITS_FILE] };
 }
 
-async function downloadText(drive, fileId) {
-  const res = await drive.files.get({ fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
-  return Buffer.from(res.data).toString('utf8');
+/**
+ * Streams a Drive file. Sales.csv is ~740 MB, too big to hold as one string.
+ * The bytes are checked against Drive's md5 before the stream ends, so a cut
+ * download fails the run instead of building the table from half a file.
+ */
+async function openDriveFile(drive, file) {
+  const res = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' });
+  const md5 = crypto.createHash('md5');
+  const checked = new Transform({
+    transform(chunk, _enc, cb) { md5.update(chunk); cb(null, chunk); },
+    flush(cb) {
+      const got = md5.digest('hex');
+      cb(file.md5Checksum && got !== file.md5Checksum
+        ? new Error(`${file.name}: download md5 ${got} does not match Drive's ${file.md5Checksum}`)
+        : null);
+    },
+  });
+  res.data.on('error', err => checked.destroy(err));
+  return res.data.pipe(checked);
 }
 
 let running = null;
@@ -206,11 +225,6 @@ async function buildTable({ force, log }) {
   }
 
   log(`[creative-stock] rebuilding from ${ENTRIES_FILE} (${inputs.entries.modifiedTime}) + ${EXITS_FILE} (${inputs.exits.modifiedTime})`);
-  const [entriesCsv, exitsCsv] = await Promise.all([
-    downloadText(drive, inputs.entries.id),
-    downloadText(drive, inputs.exits.id),
-  ]);
-
   const upload = out.createWriteStream({
     resumable: true,
     contentType: 'text/csv; charset=utf-8',
@@ -229,7 +243,20 @@ async function buildTable({ force, log }) {
 
   // BOM so Excel opens the Hebrew header correctly; Qlik ignores it.
   await write('﻿');
-  const stats = await writeDailyStock(entriesCsv, exitsCsv, write);
+  let stats;
+  try {
+    stats = await writeDailyStock(
+      () => openDriveFile(drive, inputs.entries),
+      () => openDriveFile(drive, inputs.exits),
+      write,
+    );
+  } catch (err) {
+    // An unfinished resumable upload never replaces the object, so the
+    // previous table stays live.
+    upload.destroy(err);
+    await done.catch(() => {});
+    throw err;
+  }
   upload.end();
   await done;
 

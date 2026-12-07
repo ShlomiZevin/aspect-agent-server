@@ -4,7 +4,7 @@
  * for the calculation rules.
  *
  * Usage:
- *   node scripts/export-creative-inventory.js <CustomerOrdersCreativeMaterials.csv> <SalesCreativeMaterials.csv> <out.csv>
+ *   node scripts/export-creative-inventory.js <InStock.csv> <Sales.csv> <out.csv>
  */
 
 const fs = require('fs');
@@ -24,8 +24,8 @@ async function main() {
 
   const started = Date.now();
   const stats = await writeDailyStock(
-    fs.readFileSync(entriesPath, 'utf8'),
-    fs.readFileSync(exitsPath, 'utf8'),
+    () => fs.createReadStream(entriesPath),
+    () => fs.createReadStream(exitsPath),
     write,
   );
   await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())));
