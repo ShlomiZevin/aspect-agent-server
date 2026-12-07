@@ -297,6 +297,8 @@ app.use('/api/release-notes', require('./taskboard/routes/release-notes.routes')
 // Itzik's internal operations tool (task #115). Tied to no customer.
 // See aspect-management/README.md.
 app.use('/api/management', require('./aspect-management/routes/management.routes'));
+// Aspect Management 2 — Itzik's own management platform (schema am2). See aspect-management-2/README.md.
+app.use('/api/management-2', require('./aspect-management-2'));
 
 // Files attached in chat (task #100): upload → digest, and filling an attached
 // spreadsheet back in its own structure. See chat-attachments/.

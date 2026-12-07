@@ -56,6 +56,7 @@ Env: `.env` locally, `.env.production` in the container; `deploy.sh` picks `.env
 | `verification/` | Verification runs, one subfolder per thing checked. See the rule below. |
 | `hq/` | Lybi HQ — internal company brain. See `hq/README.md`. |
 | `aspect-management/` | Itzik's internal operations tool (task #115): hours, projects, clients, quotes. Hebrew only, tied to no customer, `am_*` tables in the platform DB. See `aspect-management/README.md`. |
+| `aspect-management-2/` | Itzik's own management platform (his code, ported): customers, projects, tasks, time, profitability, CRM, AI assistant. `/api/management-2`, tables in schema `am2` of the platform DB, platform sign-in on `aspect`. See `aspect-management-2/README.md`. |
 | `modules/` | **Aspect Modules** — optional per-client capabilities, one folder + one descriptor each. Smart Replenishment is module #1. A dataset with no module row is byte-identical to before, and that is unit-asserted. See `docs/features/modules.md`. |
 | `otto/` | **Otto** — client-built custom screens (chat → plan → spec build, probe-verified; the model never writes SQL or HTML). Gated per client on the `otto` module; run `scripts/test-otto-unit.js` after touching it. See `docs/features/otto.md`. |
 | `db/schema/*.js` | Drizzle table definitions (`index.js`, `builder.js`). |

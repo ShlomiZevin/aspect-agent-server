@@ -1,0 +1,48 @@
+# Aspect Management 2
+
+Itzik's own management platform: customers, projects, tasks, timesheets, people and load,
+profitability, a CEO dashboard, CRM (leads, pipeline, quotes), permissions and an audit log, with
+an AI assistant that works through scoped tools. Itzik built it himself with Claude Code and sent it
+as a standalone app (Express + TypeScript server, React client, its own database and logins). This
+folder is that code **ported into the platform** and kept as close to his as possible. It is
+separate from the first management tool (`aspect-management/`, `/aspect/management`), and the two
+share nothing.
+
+The UI is at `/aspect/management-2` (Hebrew, RTL), in `aspect-react-client/src/aspect-management-2/`.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `index.js` | The router, mounted with one line in `server.js` at `/api/management-2`. |
+| `routes/` | His API: `ops` (dashboard, customers, projects, people), `work` (tasks, time, audit, export), `sales`, `admin` (users & permissions), `ai`, `auth`. |
+| `services/actions.js` | Every write: permission check, validation (zod) and audit. The UI and the AI use the same functions. |
+| `auth/rbac.js` | Roles, permissions and `scopeFor()`. Every read and every AI tool is filtered through it. |
+| `services/metrics.js` | All business formulas (profitability, load, anomalies). |
+| `ai/` | The assistant: a tool loop (`agent.js`), its tools (`tools.js`), the Anthropic call (`provider.js`). |
+| `db/schema.js` | His Drizzle schema, with every table in the Postgres schema **`am2`**. |
+| `db/seed.js`, `db/demo-data.json` | His demo dataset loader. Also used to import his prototype's export. |
+
+## What changed from his package
+
+- **Database:** his 32 tables live in schema `am2` inside the platform DB, because his `users` and `tasks` names would clash with the platform's. Migration `db/migrations/078_aspect_management_2.sql` is derived from his Drizzle SQL. His numeric money/hours columns read as numbers through a custom type, because the platform's Drizzle 0.36 has no numeric `mode: 'number'`.
+- **Sign-in:** the platform's own sign-in on project `aspect` (login + password, or Google). The client then calls `POST /auth/platform` with the session's email, and that returns this tool's own 12-hour token (HS256, `node:crypto`; secret `AM2_JWT_SECRET`, else derived from the DB password). The email must have a live `aspect` grant. An active user row with that email gets in; nobody is added automatically, not even an Aspect admin. The people in the tool are the ones Itzik adds in its admin screen. He was created by hand as the first user (ceo), login `itzik@aspect-tech.com`. His dev, Google and Microsoft modes are gone.
+- **Users create their own logins:** creating a user in his `/admin` screen also creates the platform login (`services/signin-accounts.service.js`, the same code as the admin's accounts page) with a password shown once. A generated password is `aspect` + 4 digits; he can also type his own (at least 8 characters). "סיסמה חדשה" resets it. Switching a user off revokes the login and switching them on restores it. A login that also opens other projects is never changed from here.
+- **No in-memory cache:** his data snapshot lived per process, which is wrong on a multi-instance service. It now lives for one request (`services/snapshot.js`), and the role matrix is read per call.
+- **AI:** his tool loop calls `@anthropic-ai/sdk` directly (`services/llm.js` does not expose a raw tool loop), with the key the platform uses (`provider_config` `anthropic_api_key`, else `ANTHROPIC_API_KEY`). The model is `claude-sonnet-5-5` (`AM2_AI_MODEL` overrides it). Usage is logged through `usageLogger`.
+- No helmet or rate limits of its own (the platform has none). `/report` is still his standalone phone screen.
+
+## Setting it up
+
+```bash
+node db/migrations/run-078-aspect-management-2.js      # schema am2 + tables; skips when am2 exists
+node scripts/seed-aspect-management-2.js               # optional: his demo data (REPLACES am2)
+node scripts/import-aspect-management-2.js export.json # his real data from the prototype (REPLACES am2)
+```
+
+Then an Aspect admin opens `/aspect/management-2`, signs in, and becomes the first user. Everyone
+else is added in the users screen (`/aspect/management-2/admin`).
+
+**Known gap, the same as the first tool:** the platform's sign-in gives the server no token to
+check, so `/auth/platform` trusts the signed-in email (it does require a live `aspect` grant).
+Inside the tool, his own token and RBAC are enforced server-side.
