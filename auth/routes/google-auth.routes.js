@@ -25,6 +25,7 @@ const db = require('../../services/db.pg');
 const { allowedEmails } = require('../../db/schema');
 const signin = require('../../services/google-auth.service');
 const passwords = require('../../services/password.service');
+const accounts = require('../../services/signin-accounts.service');
 
 const router = express.Router();
 
@@ -112,68 +113,12 @@ admin.get('/', handle(async (req, res) => {
 }));
 
 admin.post('/', handle(async (req, res) => {
-  const { email, tenant, role, note, invitedBy } = req.body;
-  const clean = String(email ?? '').trim().toLowerCase();
-
-  // Not a full RFC check — just enough to catch a typo before it becomes a
-  // grant nobody can use and nobody notices is broken.
-  // A customer's own user need not be an address — e.g. `thereforyou.aspect.com`
-  // (task #113); it signs in with its password.
-  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
-  const isUserName = /^[a-z0-9][a-z0-9._-]{2,63}$/.test(clean);
-  if (!isEmail && !isUserName) {
-    return res.status(400).json({ error: 'Use an email address or a user name (letters, digits, dots, dashes)' });
-  }
-  if (role && !['user', 'admin'].includes(role)) {
-    return res.status(400).json({ error: 'role must be user or admin' });
-  }
-
-  const drizzle = db.getDrizzle();
-
-  // One account per login. Adding a login that already exists adds this
-  // project to it (and brings it back if it was revoked) — which is what
-  // whoever typed it on this project's page meant.
-  const [existing] = await drizzle
-    .select().from(allowedEmails)
-    .where(eq(allowedEmails.email, clean))
-    .limit(1);
-
-  if (existing) {
-    const tenants = existing.tenants === null || !tenant
-      ? existing.tenants
-      : Array.from(new Set([...existing.tenants, tenant]));
-    const [revived] = await drizzle
-      .update(allowedEmails)
-      .set({ revokedAt: null, tenants, role: role || existing.role, note: note ?? existing.note })
-      .where(eq(allowedEmails.id, existing.id))
-      .returning();
-    return res.status(200).json({ allowed: strip(revived) });
-  }
-
-  // A password may be set at invite time, or generated so it can be read out
-  // once and handed over. Either way only the hash is stored, so the plaintext
-  // below is the only time anyone will see it.
-  let passwordHash = null;
-  let plaintext = null;
-  if (req.body.password || req.body.generatePassword) {
-    plaintext = req.body.password || passwords.generate();
-    passwordHash = await passwords.hash(plaintext);
-  }
-
-  const [created] = await drizzle
-    .insert(allowedEmails)
-    .values({
-      email: clean,
-      tenants: tenant ? [tenant] : null,
-      role: role || 'user',
-      note: note || null,
-      invitedBy: invitedBy || null,
-      passwordHash,
-      passwordSetAt: passwordHash ? new Date() : null,
-    })
-    .returning();
-
-  res.status(201).json({ allowed: strip(created), password: plaintext });
+  const { email, tenant, role, note, invitedBy, password, generatePassword } = req.body;
+  // The checks, the "a login that exists gains this project" rule and the hashing live in
+  // services/signin-accounts.service.js — Aspect Management 2 creates logins through it too.
+  const { allowed, password: plaintext, created } = await accounts.addAccount({ email, tenant, role, note, invitedBy, password, generatePassword });
+  if (!created) return res.status(200).json({ allowed });
+  res.status(201).json({ allowed, password: plaintext });
 }));
 
 /**
