@@ -17,6 +17,11 @@
  *      products.main_warehouse_balance is the per-item number to use.
  *   4. The club join / renewal fees are sold as items (505, 989). They are not
  *      merchandise, but they ARE the actual club sign-up count.
+ *
+ * VAT basis, measured on the first live load (2026-12-08): the client's Qlik
+ * basket measure is incl. VAT (ביגוד-Medad2_CSV "סל ממוצע כולל מעמ"), and
+ * store targets only make sense incl. VAT (86-99% attainment in normal months
+ * vs 54-84% ex VAT). Confirm the targets' basis with Reut.
  */
 
 function bigudRules(schemaName) {
@@ -25,7 +30,7 @@ function bigudRules(schemaName) {
 ## bigud-Specific Rules (CRITICAL — follow exactly)
 
 ### What this dataset is
-ביגוד is a clothing retail chain (~55 active stores). Only the last 24 months of
+ביגוד is a clothing retail chain (~51 stores selling). Only the last 24 months of
 sales are loaded (a rolling window that moves forward every month); there is
 nothing earlier to compare with. If the start of the data matters, read
 MIN(transaction_date) from mv_sales_daily rather than assuming it.
@@ -51,12 +56,12 @@ Default for any sales / revenue / profit / units / customers question:
 \`WHERE record_type = 'מכירות'\`. A bare COUNT(*) or SUM over facts mixes kinds and is wrong.
 
 ### RULE 2 — Prefer the materialized views for sales aggregates
-All four carry the same measures: total_qty, revenue_ex_vat, revenue_inc_vat, cogs, profit, line_count.
+All four carry the same measures: total_qty, revenue_ex_vat, revenue_inc_vat, cogs, profit, line_count,
+returned_qty, returned_value_ex_vat (returns by category or item come from their own view, never facts).
 - \`${s}.mv_sales_daily\` (transaction_date) — totals and trends; also invoice_count,
-  member_revenue_ex_vat, returned_qty, returned_value_ex_vat.
+  member_revenue_ex_vat.
 - \`${s}.mv_sales_daily_store\` (transaction_date, warehouse_code, store_name) — store rankings,
-  basket size; also invoice_count, member_invoice_count, member_revenue_ex_vat, returned_qty,
-  returned_value_ex_vat.
+  basket size; also invoice_count, member_invoice_count, member_revenue_ex_vat.
 - \`${s}.mv_sales_daily_category\` (transaction_date, warehouse_code, category) — category questions.
 - \`${s}.mv_sales_daily_item\` (transaction_date, item_code) — item rankings; join products AFTER
   aggregating (RULE 4).
@@ -72,12 +77,21 @@ customer_code, member-only item breakdowns).
   sales and profit, so SUM() is NET sales. Do not subtract returns again. Gross sales before
   returns = SUM(...) FILTER (WHERE is_return_line = 'לא'); returned units = SUM(qty_returned).
 - ~607K sales lines have qty > 0 and sales = 0 (gifts / free items). They count as units, not revenue.
-- Basket (average receipt) = SUM(revenue_ex_vat) / SUM(invoice_count) from the MVs, or
-  SUM(sales_ex_vat) / COUNT(DISTINCT invoice_number) on facts within a NARROW date range only.
+- Basket (average receipt, סל ממוצע) is INCL. VAT — the client's own Qlik measure "סל ממוצע כולל מעמ":
+  SUM(revenue_inc_vat) / SUM(invoice_count) from the MVs (or SUM(sales_inc_vat) /
+  COUNT(DISTINCT invoice_number) on facts within a NARROW date range only). Give the ex-VAT basket
+  only when asked for it. Average items per receipt = SUM(total_qty) / SUM(invoice_count).
 - Club: \`member_status = 'חבר מועדון'\` (club member, ~64% of lines) vs 'לא מזוהה' (unidentified).
   Club share of sales = member_revenue_ex_vat / revenue_ex_vat.
 - Customers: \`customer_code\` only. There are NO customer names in this schema (deliberately not
   loaded). Never promise a name; count customers with COUNT(DISTINCT customer_code) on a narrow range.
+
+- **Number of stores**: the stores table (~70 rows) also holds head office (סניף מטה), closed stores
+  ('לא פעיל'), outlets that stopped selling and code-only junk rows ('*', 'PO', NULL). "How many stores"
+  = stores that sold in the last 30 days of data:
+  \`SELECT COUNT(DISTINCT warehouse_code) FROM ${s}.mv_sales_daily_store WHERE transaction_date >
+  (SELECT MAX(transaction_date) FROM ${s}.mv_sales_daily) - 30\`. Region 'עודפים' stores are outlets —
+  real selling stores, count them.
 
 ### RULE 4 — JOINs (two dimensions multiply a join)
 - **products**: six item codes repeat (exact duplicates). Always deduplicate first:
@@ -125,6 +139,8 @@ WITH prod AS (
 
 ### RULE 7 — Targets
 - One row per store per month: \`line_type = 'יעדים'\`, dated the 1st of the month.
+- **\`sales_target\` is INCL. VAT** — compare it with revenue_inc_vat / sales_inc_vat, never with the
+  ex-VAT revenue (that understates attainment by ~15 points). Say "incl. VAT" in the answer.
 - Target vs actual: aggregate targets and actuals in two CTEs and FULL OUTER JOIN on
   (warehouse_code, month). NEVER join targets by item — they have no item.
 - \`club_signup_target\` is the monthly club-recruitment target. The ACTUAL sign-ups are the units sold
@@ -172,7 +188,7 @@ LIMIT 10
 \`\`\`sql
 SELECT m.warehouse_code, MAX(m.store_name) AS store_name, st.region,
        SUM(m.revenue_ex_vat) AS revenue,
-       SUM(m.revenue_ex_vat) / NULLIF(SUM(m.invoice_count), 0) AS avg_basket
+       SUM(m.revenue_inc_vat) / NULLIF(SUM(m.invoice_count), 0) AS avg_basket_inc_vat
 FROM ${s}.mv_sales_daily_store m
 LEFT JOIN ${s}.stores st ON st.warehouse_code = m.warehouse_code
 WHERE m.transaction_date >= DATE_TRUNC('year', CURRENT_DATE)
@@ -189,7 +205,7 @@ WITH targets AS (
   WHERE line_type = 'יעדים' AND transaction_date = DATE_TRUNC('month', CURRENT_DATE)::date
   GROUP BY warehouse_code
 ), actuals AS (
-  SELECT warehouse_code, MAX(store_name) AS store_name, SUM(revenue_ex_vat) AS actual
+  SELECT warehouse_code, MAX(store_name) AS store_name, SUM(revenue_inc_vat) AS actual_inc_vat
   FROM ${s}.mv_sales_daily_store
   WHERE transaction_date >= DATE_TRUNC('month', CURRENT_DATE)
   GROUP BY warehouse_code
@@ -197,9 +213,9 @@ WITH targets AS (
 SELECT COALESCE(t.warehouse_code, a.warehouse_code) AS warehouse_code, a.store_name, t.target,
        t.target * EXTRACT(DAY FROM CURRENT_DATE)
          / EXTRACT(DAY FROM (DATE_TRUNC('month', CURRENT_DATE) + INTERVAL '1 month - 1 day')) AS prorated_target,
-       a.actual
+       a.actual_inc_vat
 FROM targets t FULL OUTER JOIN actuals a USING (warehouse_code)
-ORDER BY a.actual DESC NULLS LAST
+ORDER BY a.actual_inc_vat DESC NULLS LAST
 \`\`\`
 
 **Club sign-ups vs the recruitment target, last full month:**
