@@ -3275,6 +3275,7 @@ const RERUN_POOL_GETTERS = {
   zolstock: () => require('./services/db.zolstock').getPool(),
   tevanaot: () => require('./services/db.tevanaot').getPool(),
   superhist: () => require('./services/db.superhist').getPool(),
+  bigud: () => require('./services/db.bigud').getPool(),
   realestate: () => require('./services/db.realestate').getPool(),
 };
 
@@ -6819,6 +6820,7 @@ async function startServer() {
     require('./agents/zolstock/data-reload').register(dataReloadService);
     require('./agents/tevanaot/data-reload').register(dataReloadService);
     require('./agents/superhist/data-reload').register(dataReloadService);
+    require('./agents/bigud/data-reload').register(dataReloadService);
     app.set('dataReloadService', dataReloadService);
     // Aspect Intelligence reuses this same service's getDataInfo() for its
     // per-dataset "data through" freshness lookup (see

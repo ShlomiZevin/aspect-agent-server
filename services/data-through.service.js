@@ -36,6 +36,7 @@ const KNOWN_FACT_TABLES = {
   // order. Without this entry the data loader and the chat header showed no
   // "data from" date at all.
   superhist: 'orders',
+  bigud: 'facts',
   // The real-estate developer demo (synthetic, seeded): leads are the freshest
   // fact — one arrives most days, deals only a few times a month.
   realestate: 'leads',

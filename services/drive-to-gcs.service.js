@@ -66,6 +66,23 @@ const CLIENTS = {
     // for bulk the transfer should not carry, like zer4u's 2.3 GB linktable.
     skipStems: new Set(),
   },
+  bigud: {
+    // Set from the Data Loader → Configuration tab (bigud_drive_folder_id),
+    // like superhist: no code default, so a missing DB value fails the sync
+    // loudly instead of pulling some other client's folder.
+    folderId: null,
+    gcsPrefix: 'bigud/',
+    // Passthrough: reload-bigud.js keys FILE_TO_TABLE on the exact Drive names
+    // ("ביגוד-Facts_CSV.csv"). The club and birthday files carry personal
+    // data and are never loaded, so they are not transferred either; the
+    // Qlik metadata files are a kilobyte each and stay, like superhist.
+    mode: 'passthrough',
+    skipStems: new Set([
+      'ביגוד-havrei moadon',
+      'ביגוד-birthday',
+      'ביגוד-shnat i mimush',
+    ]),
+  },
   tevanaot: {
     folderId: '1AVS2i7P2DSPWEWtKRAQhA08nkDiYGJe5',
     gcsPrefix: 'tevanaot/',
