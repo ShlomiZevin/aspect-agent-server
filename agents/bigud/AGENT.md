@@ -40,7 +40,10 @@ customer code stays.
 
 - `warehouses` is a 15 warehouses × 74 stores cross product — never join facts to it.
 - Six item codes repeat in `products` — join through `DISTINCT ON (item_code)`.
-- `main_warehouse_stock` repeats the per-item number on every store row — MAX per item, never SUM.
+- `facts.main_warehouse_stock` repeats each item's rows on every store code — never used;
+  main-warehouse stock comes from `products.main_warehouse_balance`.
+- The club join (505) and renewal (989) fees are sold as items: excluded from item
+  rankings, and item 505 is the actual club sign-up count against `club_signup_target`.
 - Return lines are negative, so SUM is already net sales.
 - Old targets and calendar rows (2022-2023) come as YYYY-MM-DD; the loader cannot
   parse them and they are deleted at Phase 2.
