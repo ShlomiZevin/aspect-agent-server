@@ -39,7 +39,6 @@ const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
 const redact = require('../../access/redact');
-const providerRefusal = require('../../services/providerRefusal');
 
 const KEEP_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
@@ -111,8 +110,6 @@ function classify(err) {
   // An addon run that returned but failed our checks (#920) — the model's
   // answer was cut off, empty or not JSON. A setup problem, not a bug.
   if (['output_cut_off', 'empty_output', 'bad_json'].includes(code)) return 'model_bad_answer';
-  // The provider declined for policy / safety reasons (services/providerRefusal.js).
-  if (providerRefusal.detect(e)) return 'model_refusal';
   if (status === 429 || /rate.?limit|too many requests|quota/i.test(msg)) return 'model_rate_limit';
   if (/ETIMEDOUT|ESOCKETTIMEDOUT/.test(code) || e.name === 'AbortError' || /timed? ?out|timeout/i.test(msg)) return 'model_timeout';
   if (/refus|content.?(policy|filter)|safety/i.test(msg)) return 'model_refusal';

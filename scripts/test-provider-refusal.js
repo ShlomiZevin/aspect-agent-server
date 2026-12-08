@@ -279,7 +279,7 @@ function detectionTests() {
     ['out of credit', new OpenAISDK.RateLimitError(429, { message: 'You exceeded your current quota', code: 'insufficient_quota' }, undefined, headers())],
   ];
   for (const [name, e] of notRefusals) check(`not a refusal: ${name}`, PR.detect(e) === null);
-  check('error center: a refusal is model_refusal', errorCenter.classify(wrapped) === 'model_refusal' && errorCenter.classify(cyberStreamError()) === 'model_refusal');
+  check('error center: classify() is unchanged for a refusal (never model_refusal — V1 / Aspect untouched)', errorCenter.classify(wrapped) !== 'model_refusal' && errorCenter.classify(cyberStreamError()) !== 'model_refusal');
   check('error center: other kinds unchanged', errorCenter.classify(notRefusals[2][1]) === 'model_rate_limit'
     && errorCenter.classify(notRefusals[3][1]) === 'model_timeout'
     && errorCenter.classify(notRefusals[0][1]) === 'model_other'
@@ -380,6 +380,29 @@ async function normalErrorTests() {
   }
 }
 
+// ─── E2. V1 / Aspect calls (no builderRuntime flag) ─────────────────
+
+async function v1Tests() {
+  section('E2. A V1 / Aspect call that is refused is recorded exactly as before');
+  await world();
+  const llm = need('services/llm.js');
+  const kinds = async code => (await all('SELECT area, kind FROM error_events WHERE code = $1', [code]));
+  quiet(true);
+  let streamErr = null;
+  let shotErr = null;
+  try {
+    try { for await (const _ of llm.sendMessageStreamWithPrompt(ATTACK, 'conv-x', { model: 'gpt-5.5', prompt: 'p', historyMessages: [] })) { /* none */ } } catch (e) { streamErr = e; }
+    try { await llm.sendOneShot('p', ATTACK, { model: 'gpt-5.5', context: 'v1-oneshot' }); } catch (e) { shotErr = e; }
+  } finally { quiet(false); }
+  await settle();
+  check('V1 stream: still throws the same message', streamErr && streamErr.message.startsWith(`Failed to stream crew response: ${CYBER_MSG}`));
+  check('V1 one-shot: still throws the same message', shotErr && shotErr.message.startsWith('Failed to get one-shot response: 400 This content was flagged'));
+  const s = await kinds('stream');
+  const o = await kinds('v1-oneshot');
+  check('V1 stream: recorded as before (area model, kind model_other)', s.length === 1 && s[0].area === 'model' && s[0].kind === 'model_other', s);
+  check('V1 one-shot: recorded as before (area model, kind model_other)', o.length === 1 && o[0].kind === 'model_other', o);
+}
+
 // ─── G. Claude ─────────────────────────────────────────────────────
 
 async function claudeTests() {
@@ -447,6 +470,7 @@ async function surfaceTests() {
   languageTests();
   await turnTests();
   await normalErrorTests();
+  await v1Tests();
   await claudeTests();
   await surfaceTests();
   if (E) await E.close();

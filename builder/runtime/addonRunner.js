@@ -521,6 +521,8 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       ...(maxTokens > STREAM_ABOVE ? { stream: true } : {}),
       withMeta: true,
       userId: usageUser,
+      // The error center: a provider refusal here is `model_refusal` (llm.js).
+      builderRuntime: true,
       ...routeOpt,
     });
     if (!r || typeof r !== 'object' || !('stopReason' in r)) return r; // tool-use shape
@@ -530,7 +532,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     return opts.withMeta ? r : r.text;
   };
   addonLlm.sendMessageStreamWithPrompt = (message, convId, config = {}) =>
-    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, userId: usageUser, ...routeOpt });
+    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, userId: usageUser, builderRuntime: true, ...routeOpt });
   const addonLogUsage = typeof logUsage === 'function'
     ? row => logUsage({ ...row, userId: usageUser, ...(route === 'vertex' ? { route } : {}) })
     : logUsage;

@@ -3285,7 +3285,9 @@ Now, for every agent, built in (not a setting):
   `provider_refusal`, group = the Talker; detail: provider, providerCode, model, fallbackSent),
   never alerted, never a failed stream (`llm.js` leaves a refusal to a caller that handles it).
   A refusal of any OTHER add-on (an extractor on the same message) stays that add-on's failure,
-  now classified `model_refusal` (no alert) instead of falling into `code` / `model_other`.
+  recorded by `llm.js` as `model_refusal` (no alert) — for Builder runtime calls only
+  (`addonRunner` passes `builderRuntime: true`). `errorCenter.classify` is unchanged, so V1 /
+  Aspect records are exactly as before (a refusal there stays `model_other`).
   The management center's problems page has a sentence for the new kind.
 - **Unchanged:** Aspect / V1 crews, turns the provider answers, and every other error (500,
   timeout, rate limit — same events, same records).
