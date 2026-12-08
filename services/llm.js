@@ -14,6 +14,7 @@ const modelRoute = require('./modelRoute');
  */
 const errorCenter = require('../builder/services/errorCenter');
 const errorRules = require('../builder/services/errorRules');
+const providerRefusal = require('./providerRefusal');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -151,6 +152,10 @@ class LLMService {
         }
         return;
       } catch (err) {
+        // A provider refusal (services/providerRefusal.js) for a caller that
+        // handles it itself — the Builder Talker sends a fixed reply and
+        // records it as handled. Not recorded here, never retried.
+        if (config.handlesRefusal && providerRefusal.detect(err)) throw err;
         const waitMs = noteModelError(err, config.model, 'stream', attempt, !yielded);
         if (waitMs == null) throw err;
         await sleep(waitMs);

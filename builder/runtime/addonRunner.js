@@ -58,6 +58,7 @@ const { isMultiField, valuesOf, orderByEnum } = require('./multiValue');
 const { chosenLimitOf, outputLimitOf, STREAM_ABOVE } = require('./outputLimit');
 const { webSearchFor, withWebSearchRule, promptAsShown } = require('../../services/webSearch');
 const modelRoute = require('../../services/modelRoute');
+const refusalTurn = require('./refusalTurn');
 
 /** `{}`, `[]`, or blank text — a value that says nothing. */
 function isEmptyValue(v) {
@@ -569,6 +570,10 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       // after it, so nothing streams to the customer until it decided.
       reply: typeof ctx.replySoFar === 'string' ? ctx.replySoFar : '',
       holdTokens: ctx.holdReply === true,
+      // A provider refusal on a Builder user turn → the Talker sends the fixed
+      // reply (builder/runtime/refusalTurn.js). Unset = fail as before.
+      refusalFallback: ctx.refusalFallback === true,
+      uiLang: ctx.lang || null,
       // Agent-wide static parameters. Plugins that evaluate conditions
       // (Rules, Transition Router) pass these through so `#name`
       // operands resolve (task #826).
@@ -629,6 +634,11 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     }
     return { result: null, didTransition: false, broke: false };
   }
+
+  // ── The provider refused and the Talker sent the fixed reply ──
+  // (refusalTurn.js): recorded once in the error center as a handled refusal.
+  // The runner marks the turn so later turns leave it out of the history.
+  if (result.refusal) refusalTurn.recordHandled(result.refusal, { instanceId: instance.instanceId, model: modelString });
 
   // ── Merge memory writes + persist. Writes are visible to ──
   // downstream addons this same turn (readers close over `memory`).
@@ -811,6 +821,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     // Guardrail (#963): its verdict, what was applied, why — run card,
     // export, conversation state, simulated-turn digest.
     ...(result.guardrail ? { guardrail: result.guardrail } : {}),
+    // A provider refusal (refusalTurn.js): who refused, why, the fixed reply
+    // that was sent instead — run card, export, MCP.
+    ...(result.refusal ? { refusal: result.refusal } : {}),
     // The lane is in addon.start.meta — surfacing it on addon.output
     // too means the UserChat history view can colour offline runs
     // even when rehydrating from `addon_runs.run_data` without the

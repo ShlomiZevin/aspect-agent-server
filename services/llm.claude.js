@@ -4,6 +4,7 @@ const path = require('path');
 const providerConfigService = require('./provider-config.service');
 const webSearchLib = require('./webSearch');
 const modelRoute = require('./modelRoute');
+const providerRefusal = require('./providerRefusal');
 
 /**
  * Newer Claude models reject `temperature` with a 400 (sampling settings
@@ -354,6 +355,9 @@ class ClaudeService {
       if (error && error.usage) wrapped.usage = error.usage;
       // Keep the provider's HTTP status (429 = rate limit) for the error center / retry.
       wrapped.status = error.status || error.statusCode || null;
+      // A policy / safety refusal keeps saying so through the wrap (services/providerRefusal.js).
+      const refusal = error.refusal || providerRefusal.fromError(error, 'anthropic');
+      if (refusal) wrapped.refusal = refusal;
       throw wrapped;
     }
   }
@@ -779,6 +783,17 @@ class ClaudeService {
         claudeOutputTokens += msgOut;
         webSearchCount += msgSearches;
 
+        // Claude declined (`stop_reason: 'refusal'`) — not an error by itself.
+        // Only a caller that handles refusals (the Builder Talker, which sends
+        // a fixed reply instead) gets it as one; every other caller gets the
+        // stream exactly as before. The billed tokens ride on the error.
+        if (stopReason === 'refusal' && config.handlesRefusal) {
+          throw providerRefusal.refusalError(
+            { provider: 'anthropic', code: 'refusal', message: '' },
+            { usage: { inputTokens: claudeInputTokens, outputTokens: claudeOutputTokens } },
+          );
+        }
+
         // The server's own search loop paused (its 10-step limit): send the
         // turn back as it is and it resumes where it stopped.
         if (stopReason === 'pause_turn') {
@@ -875,6 +890,10 @@ class ClaudeService {
       console.error('❌ Claude Streaming Error:', error.message);
       const err = new Error(`Failed to stream Claude response: ${error.message}`);
       err.status = error.status || error.statusCode || null;
+      // A policy / safety refusal keeps saying so through the wrap (services/providerRefusal.js).
+      const refusal = error.refusal || providerRefusal.fromError(error, 'anthropic');
+      if (refusal) err.refusal = refusal;
+      if (error.usage) err.usage = error.usage;
       throw err;
     }
   }

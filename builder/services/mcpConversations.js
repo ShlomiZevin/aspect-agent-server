@@ -299,12 +299,21 @@ async function sendMessage({ conversationId, text, base, timeoutMs }) {
       if (written.length) out.fieldsWritten = written;
       const moved = runs.map(r => r.transition).filter(Boolean);
       if (moved.length) out.transition = moved[moved.length - 1];
+      const refused = runs.find(r => r.providerRefusal);
+      if (refused) {
+        out.providerRefusal = {
+          ...refused.providerRefusal,
+          note: 'The model provider refused this turn (policy / safety). The customer got the fixed reply above, and this message and its reply are left out of the history every model gets from now on, so the conversation goes on.',
+        };
+      }
       out.addons = runs.map(r => ({
         label: r.label, pluginId: r.pluginId, lane: r.lane, status: r.status,
         // Web search switch (#967): the queries this addon searched.
         ...(r.webSearch ? { webSearches: r.webSearch.searches.map(s => s.query).filter(Boolean) } : {}),
         // Guardrail (#963): verdict + what was applied (flag / approve / replace / block).
         ...(r.guardrail ? { guardrail: r.guardrail } : {}),
+        // The provider refused this Talker's call; the fixed reply went out (refusalTurn.js).
+        ...(r.providerRefusal ? { providerRefusal: r.providerRefusal } : {}),
         // Field setup (#1022): refused write-backs, and what was done with the message.
         ...(r.rejectedWrites && r.rejectedWrites.some(w => w.reason) ? { refused: r.rejectedWrites.filter(w => w.reason).map(w => ({ field: w.field, reason: w.reason })) } : {}),
         ...(r.fieldHandling ? { fieldHandling: r.fieldHandling } : {}),

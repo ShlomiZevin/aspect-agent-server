@@ -37,7 +37,7 @@ function normalizeLevel(include) {
 
 const FORMAT = {
   messages: 'messages[] in chronological order; each has role (user|assistant|system), text, at (ISO time) and crew when known.',
-  outputs: 'messages[] in chronological order; each has role, text, at, crew when known. Assistant messages carry addonRuns[] — the addons that ran on that turn, in run order: label, pluginId, lane (main|offline), status, output (parsed, else raw), fieldWrites, rejectedWrites, targetedKb (each {{dc:FIELD[:SECTION]}} lookup the prompt resolved: field, section, values selected at that moment, injected = the values whose content went into the prompt; text at the full level), transition, skipReason, webSearch (when the addon searched the web: count + each query with its sources), guardrail (a Guardrail verdict: verdict, applied, reason, held), fieldHandling (field setup: what was done with the customer\'s message for this field) and blanked (the run\'s words were removed by field setup). A message carries fieldHandling when field setup touched it.',
+  outputs: 'messages[] in chronological order; each has role, text, at, crew when known. Assistant messages carry addonRuns[] — the addons that ran on that turn, in run order: label, pluginId, lane (main|offline), status, output (parsed, else raw), fieldWrites, rejectedWrites, targetedKb (each {{dc:FIELD[:SECTION]}} lookup the prompt resolved: field, section, values selected at that moment, injected = the values whose content went into the prompt; text at the full level), transition, skipReason, webSearch (when the addon searched the web: count + each query with its sources), guardrail (a Guardrail verdict: verdict, applied, reason, held), fieldHandling (field setup: what was done with the customer\'s message for this field) blanked (the run\'s words were removed by field setup) and providerRefusal (on a Talker run: the model provider refused the call for policy / safety reasons — provider, code, the provider\'s message — and the fixed reply in fallback was sent instead). A message carries fieldHandling when field setup touched it, and providerRefusal when its turn was refused: that customer message and its reply are left out of the history every model gets from then on.',
   full: 'Same as the outputs level, plus each addon run carries prompt — the exact assembled prompt the addon\'s LLM received.',
 };
 
@@ -109,6 +109,8 @@ function exportRun(row, level) {
   if (d.broke) out.brokeChain = true;
   // Guardrail (#963): the verdict, what was applied, why.
   if (d.guardrail) out.guardrail = d.guardrail;
+  // The provider refused this Talker's call; the fixed reply went out (refusalTurn.js).
+  if (d.refusal) out.providerRefusal = d.refusal;
   // Web search switch (#967): what was searched and which pages came back.
   if (d.webSearch && d.webSearch.count > 0) {
     out.webSearch = {
@@ -208,6 +210,8 @@ async function exportConversation({ conversationId, include, agentSlug }) {
     if (m.role === 'assistant' && meta.replyTiming) entry.replyTiming = meta.replyTiming;
     if (meta.proactive) entry.proactive = true;
     if (meta.fieldHandling) entry.fieldHandling = meta.fieldHandling;
+    // A refused turn (refusalTurn.js): left out of every later model history.
+    if (meta.providerRefusal) entry.providerRefusal = meta.providerRefusal;
     if (level !== 'messages' && m.role === 'assistant') {
       entry.addonRuns = runs.map(r => exportRun(r, level));
     }

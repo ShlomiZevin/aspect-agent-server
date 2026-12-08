@@ -46,6 +46,9 @@ const RULES = {
     userMessage: 'That took too long on my side — please send it again.',
   },
   model_refusal: { alert: false },
+  // The provider refused a Talker's call and the customer got the fixed reply
+  // (builder/runtime/refusalTurn.js) — the conversation goes on. Nothing to fix.
+  model_refusal_handled: { alert: false },
   model_bad_answer: { alert: false },
   model_other: { alert: true },
   database: { alert: true },

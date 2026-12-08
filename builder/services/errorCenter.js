@@ -39,6 +39,7 @@ const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
 const redact = require('../../access/redact');
+const providerRefusal = require('../../services/providerRefusal');
 
 const KEEP_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
@@ -50,7 +51,10 @@ const AREAS = ['turn', 'addon', 'model', 'offline', 'trigger', 'profiler', 'live
 // (Cloud Run 429/5xx under load) — set by the caller that knows, never guessed.
 // connection_lost: the customer's browser lost the reply stream mid-turn (#978) —
 // reported by the customer chat itself (POST /api/errors/client-drop), never guessed.
-const KINDS = ['model_no_credit', 'model_rate_limit', 'model_timeout', 'model_refusal', 'model_bad_answer', 'model_other', 'database', 'external', 'server_unavailable', 'connection_lost', 'user_input', 'code'];
+// model_refusal_handled: the provider refused a Talker's call for policy / safety
+// reasons and the customer got the fixed reply instead — set by the runtime
+// (builder/runtime/refusalTurn.js), never guessed.
+const KINDS = ['model_no_credit', 'model_rate_limit', 'model_timeout', 'model_refusal', 'model_refusal_handled', 'model_bad_answer', 'model_other', 'database', 'external', 'server_unavailable', 'connection_lost', 'user_input', 'code'];
 const SOURCES = ['builder', 'customer', 'simulation'];
 
 // ─── Context and "already recorded" ────────────────────────────────
@@ -107,6 +111,8 @@ function classify(err) {
   // An addon run that returned but failed our checks (#920) — the model's
   // answer was cut off, empty or not JSON. A setup problem, not a bug.
   if (['output_cut_off', 'empty_output', 'bad_json'].includes(code)) return 'model_bad_answer';
+  // The provider declined for policy / safety reasons (services/providerRefusal.js).
+  if (providerRefusal.detect(e)) return 'model_refusal';
   if (status === 429 || /rate.?limit|too many requests|quota/i.test(msg)) return 'model_rate_limit';
   if (/ETIMEDOUT|ESOCKETTIMEDOUT/.test(code) || e.name === 'AbortError' || /timed? ?out|timeout/i.test(msg)) return 'model_timeout';
   if (/refus|content.?(policy|filter)|safety/i.test(msg)) return 'model_refusal';

@@ -36,6 +36,7 @@
 const db = require('../../services/db.pg');
 const { messages, conversations } = require('../../db/schema');
 const { eq, asc, and, gt, lt } = require('drizzle-orm');
+const { isLeftOutOfHistory } = require('./refusalTurn');
 
 function drizzle() {
   return db.getDrizzle();
@@ -115,8 +116,15 @@ async function lastTransitionMessageId(conversationId) {
   return Number.isFinite(id) ? Number(id) : null;
 }
 
+/**
+ * Rows → what a model gets. THE one place every add-on's history passes
+ * (Talker, Thinker, extractors, Summarizer, Live Brain, Profiler, Guardrail —
+ * all through loadHistory): a turn the model provider refused is left out
+ * (`metadata.providerRefusal`, builder/runtime/refusalTurn.js), so it never
+ * reaches a model again and the conversation goes on.
+ */
 function format(rows) {
-  return rows.map(m => ({ role: m.role, content: m.content }));
+  return rows.filter(m => !isLeftOutOfHistory(m)).map(m => ({ role: m.role, content: m.content }));
 }
 
 /**

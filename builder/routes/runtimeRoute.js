@@ -32,6 +32,7 @@ const conversationAudience = require('../runtime/conversationAudience');
 const { suspensionOf } = require('../runtime/userSuspension');
 const { mergeMetadata } = require('../runtime/conversationMeta');
 const streamSurface = require('../runtime/streamSurface');
+const { isLeftOutOfHistory } = require('../runtime/refusalTurn');
 const customerDeletion = require('../services/customerDeletion');
 const access = require('../../access');
 
@@ -751,12 +752,13 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
     // Recent conversation for grounding (last 20 turns, chronological).
     let history = [];
     try {
-      const rows = await drizzle().select({ role: messages.role, content: messages.content })
+      const rows = await drizzle().select({ role: messages.role, content: messages.content, metadata: messages.metadata })
         .from(messages)
         .where(eq(messages.conversationId, Number(convId)))
         .orderBy(desc(messages.id))
         .limit(20);
-      history = rows.reverse();
+      // A turn the provider refused never reaches a model again (refusalTurn.js).
+      history = rows.reverse().filter(m => !isLeftOutOfHistory(m));
     } catch { /* history is best-effort */ }
     const historyText = history
       .map(m => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`)
@@ -1258,6 +1260,8 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
         convRow,
         receivedAt,
         runnable,
+        // The fixed reply after a provider refusal falls back to it (refusalTurn.js).
+        lang,
       }));
     } finally {
       stopRegistry.end(stopKey, stopHandle);

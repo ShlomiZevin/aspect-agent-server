@@ -134,6 +134,8 @@ const KINDS = {
   model_rate_limit:   { problem: 'הלקוח לא קיבל תשובה בגלל עומס', handled: BUSY_WAIT, ask: 'customer', transient: true, icon: 'busy' },
   model_timeout:      { problem: 'הלקוח חיכה ולא קיבל תשובה', handled: 'הלקוח חיכה לתשובה יותר מהרגיל', ask: 'customer', transient: true, icon: 'clock' },
   model_refusal:      { problem: 'הסוכנת לא הסכימה לענות ללקוח', handled: SMALL_GLITCH, ask: 'customer', transient: false, icon: 'alert' },
+  // The provider refused the message and the customer got the fixed reply (refusalTurn.js).
+  model_refusal_handled: { problem: 'הלקוח לא קיבל תשובה, כי ההודעה שלו נחסמה מסיבות בטיחות', handled: 'ההודעה של הלקוח נחסמה מסיבות בטיחות, והוא קיבל תשובה מנומסת קבועה', ask: 'customer', transient: false, icon: 'alert' },
   model_bad_answer:   { problem: 'הלקוח קיבל תשובה ריקה או חלקית', handled: SMALL_GLITCH, ask: 'customer', transient: false, icon: 'alert' },
   model_other:        { problem: 'הסוכנת לא הצליחה לענות בגלל תקלה זמנית', handled: TEMP_GLITCH, ask: 'customer', transient: true, icon: 'busy' },
   database:           { problem: 'הלקוח לא קיבל תשובה בגלל תקלה במערכת', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' },
@@ -183,6 +185,7 @@ const REASONS_BY_KIND = {
   model_rate_limit:   'עומס אצל ספק ה־AI',
   model_timeout:      'עבר הזמן ולא חזרה תשובה',
   model_refusal:      'ה־AI סירב לענות',
+  model_refusal_handled: 'ספק ה־AI חסם את ההודעה מסיבות בטיחות, ונשלחה תשובה קבועה',
   model_bad_answer:   'חזרה תשובה ריקה או לא תקינה',
   model_other:        'תקלה זמנית אצל ספק ה־AI',
   database:           'תקלה בשמירת הנתונים',
