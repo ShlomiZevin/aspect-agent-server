@@ -108,6 +108,7 @@ Origin is the same with `./deploy.sh aspect` and `npm run deploy:freeda`.
   prompt for a staging deploy.
 - Startup tolerates a dead database — a 200 from the health check doesn't prove the DB
   is up; the real turn does.
+- **A client build from a clean worktree has no `.env.staging`** (env files with server addresses are not in git). On 2026-12-08 two staging builds fell back to Aspect's server and the staging site loaded nothing for an hour. Copy `.env.<mode>` into the worktree before `vite build`; since client 98f3d9f the build stops by itself if it's missing.
 - Writing a file inside the server folder at runtime is lost on every deploy (it's baked
   into the image). State goes in Postgres or GCS.
 - Staging's scheduler is **paused** on purpose — deploying doesn't start it.
