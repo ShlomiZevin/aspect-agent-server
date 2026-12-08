@@ -2333,17 +2333,15 @@ bank's own GCP project), all three providers.
   `google@vertex` (no schema change; Direct rows unchanged). Admin → LLM
   Usage rows carry `route: 'vertex'` and show "via Vertex" under the model.
 - **Builder (WYSIWYG):** agent page → Setup card → its own row under the
-  title: **Model route [BETA] [Direct | Vertex]** (`ModelRouteControl.tsx`). On Vertex an amber pill
+  title: **Model route [Direct | Vertex]** (`ModelRouteControl.tsx`). On Vertex an amber pill
   "⚠ N not on Vertex" lists (tooltip) every add-on / panel whose model isn't
   on Vertex and every OpenAI add-on with Web search on; on Direct the same
   list is in the Vertex button's tooltip, so it shows BEFORE switching. The
   pill is always rendered (visibility only) — nothing moves when toggling.
-- **BETA (shipped to staging before Vertex is live):** the label carries a
-  "Beta" badge (tooltip: Vertex isn't active yet, agents on Vertex won't
-  answer), switching TO Vertex asks first in the Builder's confirm modal
-  ("Switch to Vertex" / "Cancel"; back to Direct needs none), and the MCP
-  entry page + `model-route` answers say BETA. Remove all three once Vertex
-  quota / Google approval exist and `check-vertex-route.js --live` passes.
+- **Live since 2026-12-08 (was BETA):** `check-vertex-route.js --live` passes
+  on lybi-staging for Claude (Sonnet 5.5 and 4.6), so the Beta badge, the
+  switch confirm and the MCP's "not active yet" lines are gone. OpenAI models
+  are not on Vertex — those steps fail there, and the pill names them.
 - **MCP:** `GET /builder/mcp/agents/<slug>/model-route` (route, this server's
   Vertex config, what fails); `POST … { "route": "vertex" | "direct" }` (a
   new active version, never published; the answer lists what now fails). A

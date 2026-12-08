@@ -471,10 +471,7 @@ It is stored as \`crewTree.parents\` in the agent body. A body you POST
 without \`crewTree\` keeps the current tree — leave it out unless you mean
 to change it. Loops and unknown crew ids are refused.
 
-**Model route — Direct or Vertex (BETA).** Vertex is NOT active yet
-(Google quota / approval pending): an agent switched to Vertex gets no
-answers — every Vertex call fails — until it is. Say so before switching.
-Where the agent's model calls go:
+**Model route — Direct or Vertex.** Where the agent's model calls go:
 \`direct\` (our own provider keys — the default) or \`vertex\` (the same
 models and prompts, but every call goes through Google Vertex AI — some
 banks require it). It is \`modelRoute\` in the agent body (absent = Direct).
@@ -1571,7 +1568,6 @@ function modelRouteLines(base, agent, agentBody, crews) {
   try { cfg = modelRoute.vertexConfig(); } catch { cfg = null; }
   const lines = [
     `Model route: ${route === 'vertex' ? 'VERTEX — every model call of this agent goes through Google Vertex AI' : 'DIRECT — our own provider keys (the default)'}.`,
-    'BETA: Vertex is not active yet (Google quota / approval pending) — on Vertex this agent\'s calls fail and it gets no answers until it is.',
     cfg
       ? `Vertex on this server: project ${cfg.projectId}, location ${cfg.location} (OpenAI models: global).`
       : 'Vertex on this server: NOT set up (VERTEX_PROJECT_ID is empty) — a Vertex agent\'s calls fail here until it is.',

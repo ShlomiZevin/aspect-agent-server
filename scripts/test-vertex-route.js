@@ -675,10 +675,10 @@ async function mcpPart() {
   try {
     const entry = await get('/');
     check('Entry page: Reading row + "Model route" section + the easy-to-get-wrong line',
-      entry.status === 200 && entry.text.includes('/agents/<slug>/model-route') && /\*\*Model route — Direct or Vertex \(BETA\)\.\*\*/.test(entry.text)
+      entry.status === 200 && entry.text.includes('/agents/<slug>/model-route') && /\*\*Model route — Direct or Vertex\.\*\*/.test(entry.text)
       && /`modelRoute` in the agent body/.test(entry.text) && /vertex: true/.test(entry.text), entry.text.slice(0, 120));
-    check('Entry page says the route is BETA and Vertex is not active yet',
-      /Model route — Direct or Vertex \(BETA\)/.test(entry.text) && /Vertex is NOT active yet/.test(entry.text));
+    check('Entry page no longer calls Vertex BETA / not active (live since 2026-12-08)',
+      !/\(BETA\)/.test(entry.text) && !/NOT active yet/.test(entry.text));
 
     mcpState.body = { ...BODY };
     const r1 = await get('/agents/bank/model-route');
@@ -686,7 +686,7 @@ async function mcpPart() {
       r1.status === 200 && /Model route: DIRECT/.test(r1.text) && /project lybi-staging, location global/.test(r1.text)
       && /If this agent is switched to Vertex, these would fail — 1:/.test(r1.text) && /Crew "Main" · Voice — GPT-5\.6 Terra \(gpt-5\.6-terra\) is not on Vertex/.test(r1.text)
       && !/claude-haiku-5-5/.test(r1.text) && /Still direct on either route/.test(r1.text), r1.text);
-    check('GET model-route carries the BETA line', /BETA: Vertex is not active yet/.test(r1.text), r1.text);
+    check('GET model-route has no BETA / not-active line', !/BETA|not active yet/.test(r1.text), r1.text);
     check('GET model-route on an unknown agent → 404 with what to do', (await get('/agents/nope/model-route')).status === 404);
 
     const bad = await post('/agents/bank/model-route', { route: 'bogus' });
@@ -697,7 +697,7 @@ async function mcpPart() {
     check('POST { route: "vertex" } → a NEW version with modelRoute "vertex", made active (never published)',
       r2.status === 200 && sv && sv.body.modelRoute === 'vertex' && sv.number === 2 && mcpState.activated.includes(sv.versionId)
       && /Model route: Vertex/.test(sv.description) && /NOT live to customers/.test(r2.text), r2.text);
-    check('POST model-route answer carries the BETA line', /BETA: Vertex is not active yet/.test(r2.text), r2.text);
+    check('POST model-route answer has no BETA / not-active line', !/BETA|not active yet/.test(r2.text), r2.text);
     check('… the rest of the body is unchanged', sv && JSON.stringify({ ...sv.body, modelRoute: undefined }) === JSON.stringify({ ...BODY, modelRoute: undefined }));
     check('… and the answer lists the add-on that now FAILS on Vertex',
       /Model route: VERTEX/.test(r2.text) && /These FAIL on Vertex right now \(no fallback to the direct API\) — 1:/.test(r2.text) && /gpt-5\.6-terra/.test(r2.text), r2.text);
