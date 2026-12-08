@@ -31,7 +31,9 @@ const MEASURES = `
           SUM(sales_inc_vat)  AS revenue_inc_vat,
           SUM(cogs)           AS cogs,
           SUM(profit)         AS profit,
-          COUNT(*)            AS line_count`;
+          COUNT(*)            AS line_count,
+          SUM(qty_returned)   AS returned_qty,
+          SUM(sales_ex_vat) FILTER (WHERE is_return_line = 'כן') AS returned_value_ex_vat`;
 
 function mvs(schema) {
   return [
@@ -44,9 +46,7 @@ function mvs(schema) {
         SELECT
           transaction_date,${MEASURES},
           COUNT(DISTINCT invoice_number)                                     AS invoice_count,
-          SUM(sales_ex_vat) FILTER (WHERE member_status = 'חבר מועדון')     AS member_revenue_ex_vat,
-          SUM(qty_returned)                                                  AS returned_qty,
-          SUM(sales_ex_vat) FILTER (WHERE is_return_line = 'כן')             AS returned_value_ex_vat
+          SUM(sales_ex_vat) FILTER (WHERE member_status = 'חבר מועדון')     AS member_revenue_ex_vat
         FROM ${schema}.facts
         WHERE record_type = 'מכירות'
         GROUP BY transaction_date
@@ -67,9 +67,7 @@ function mvs(schema) {
           MAX(store_name)                                                    AS store_name,${MEASURES},
           COUNT(DISTINCT invoice_number)                                     AS invoice_count,
           COUNT(DISTINCT invoice_number) FILTER (WHERE member_status = 'חבר מועדון') AS member_invoice_count,
-          SUM(sales_ex_vat) FILTER (WHERE member_status = 'חבר מועדון')     AS member_revenue_ex_vat,
-          SUM(qty_returned)                                                  AS returned_qty,
-          SUM(sales_ex_vat) FILTER (WHERE is_return_line = 'כן')             AS returned_value_ex_vat
+          SUM(sales_ex_vat) FILTER (WHERE member_status = 'חבר מועדון')     AS member_revenue_ex_vat
         FROM ${schema}.facts
         WHERE record_type = 'מכירות'
         GROUP BY transaction_date, warehouse_code

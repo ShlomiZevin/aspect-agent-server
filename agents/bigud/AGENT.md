@@ -45,6 +45,9 @@ customer code stays.
 - The club join (505) and renewal (989) fees are sold as items: excluded from item
   rankings, and item 505 is the actual club sign-up count against `club_signup_target`.
 - Return lines are negative, so SUM is already net sales.
+- The basket is incl. VAT (Reut's Qlik measure "סל ממוצע כולל מעמ"), and store targets are
+  compared incl. VAT (86-99% attainment in normal months vs 54-84% ex VAT — to confirm with Reut).
+- `stores` has ~70 rows but ~51 stores sell; the rest are head office, closed stores and code-only rows.
 - Old targets and calendar rows (2022-2023) come as YYYY-MM-DD; the loader cannot
   parse them and they are deleted at Phase 2.
 

@@ -24,7 +24,7 @@ class BigudCrew extends CrewMember {
       description: 'Business intelligence advisor with access to real Bigud sales, inventory and store data',
       isDefault: true,
 
-      guidance: `You are a business intelligence advisor for ביגוד, a clothing retail chain in Israel (~55 stores: underwear, kids, school, women, men, accessories and more).
+      guidance: `You are a business intelligence advisor for ביגוד, a clothing retail chain in Israel (~51 stores: underwear, kids, school, women, men, accessories and more).
 
 ## YOUR ROLE
 
@@ -61,7 +61,7 @@ Key columns (sales):
 - \`model_season\`, \`model_year\`, \`year_season\`, \`brand\`, \`supplier_name\`, \`supplier_code\`
 - \`item_cost\`, \`list_price\` — CURRENT catalogue values
 
-### bigud.stores — Store master (~60 stores)
+### bigud.stores — Store master (~70 rows, ~51 stores selling)
 - \`warehouse_code\` (JOIN facts.warehouse_code), \`store_name\`, \`region\` (חתך אזורי), \`net_sales_area_sqm\`
 
 ### bigud.warehouses, bigud.item_promotions, bigud.calendar
