@@ -40,6 +40,7 @@ const ENV_FALLBACKS = {
   newdeli_import_months:             'NEWDELI_IMPORT_MONTHS',
   thestock_import_months:            'THESTOCK_IMPORT_MONTHS',
   superhist_import_months:           'SUPERHIST_IMPORT_MONTHS',
+  bigud_import_months:               'BIGUD_IMPORT_MONTHS',
   // Data Loader — per-schema kill switch, checked on every load/index call
   // (see services/reload-guard.js). Edited from the Data Loader Configuration tab.
   zer4u_reload_enabled:              'ZER4U_RELOAD_ENABLED',
@@ -49,6 +50,7 @@ const ENV_FALLBACKS = {
   zolstock_reload_enabled:           'ZOLSTOCK_RELOAD_ENABLED',
   tevanaot_reload_enabled:           'TEVANAOT_RELOAD_ENABLED',
   superhist_reload_enabled:          'SUPERHIST_RELOAD_ENABLED',
+  bigud_reload_enabled:              'BIGUD_RELOAD_ENABLED',
   // GCS folder each schema's loader reads CSVs from (services/gcs-folder.service.js).
   // No real env var backs these today - the fallback names are just for
   // consistency with the rest of this map; the actual default lives in each
@@ -60,6 +62,7 @@ const ENV_FALLBACKS = {
   zolstock_gcs_folder:               'ZOLSTOCK_GCS_FOLDER',
   tevanaot_gcs_folder:               'TEVANAOT_GCS_FOLDER',
   superhist_gcs_folder:              'SUPERHIST_GCS_FOLDER',
+  bigud_gcs_folder:                  'BIGUD_GCS_FOLDER',
   // Google Drive source folder ID - optional per schema. Only zer4u/hypertoy
   // have one configured today, but the field/mechanism is available to every
   // schema; setting it is what turns on Drive sync for that client.
@@ -70,6 +73,7 @@ const ENV_FALLBACKS = {
   zolstock_drive_folder_id:          'ZOLSTOCK_DRIVE_FOLDER_ID',
   tevanaot_drive_folder_id:          'TEVANAOT_DRIVE_FOLDER_ID',
   superhist_drive_folder_id:         'SUPERHIST_DRIVE_FOLDER_ID',
+  bigud_drive_folder_id:             'BIGUD_DRIVE_FOLDER_ID',
   // Per-customer LLM keys (task #61) — overrides the shared anthropic_api_key
   // / openai_api_key ("Thinking" / "Talking" module) for one agent at a time,
   // so its spend is 100% attributable to that customer's own key. Falls back
@@ -93,10 +97,12 @@ const ENV_FALLBACKS = {
   zer4u_openai_api_key:              'ZER4U_OPENAI_API_KEY',
   realestate_anthropic_api_key:      'REALESTATE_ANTHROPIC_API_KEY',
   realestate_openai_api_key:         'REALESTATE_OPENAI_API_KEY',
+  bigud_anthropic_api_key:           'BIGUD_ANTHROPIC_API_KEY',
+  bigud_openai_api_key:              'BIGUD_OPENAI_API_KEY',
 };
 
 // Agent scopes that have their own per-customer LLM keys (see above).
-const PER_CUSTOMER_SCOPES = ['zolstock', 'superhist', 'thestock', 'hypertoy', 'tevanaot', 'zer4u', 'realestate'];
+const PER_CUSTOMER_SCOPES = ['zolstock', 'superhist', 'thestock', 'hypertoy', 'tevanaot', 'zer4u', 'realestate', 'bigud'];
 
 // All known config keys (in display order)
 const ALL_KEYS = Object.keys(ENV_FALLBACKS);

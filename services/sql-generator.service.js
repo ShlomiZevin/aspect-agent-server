@@ -931,6 +931,13 @@ ORDER BY avg_order_value DESC
       return require('./schema-rules/superhist.rules').superhistRules(schemaName);
     }
 
+    // A Qlik wide fact with eight row kinds, two dimensions that multiply a
+    // join, and a main-warehouse stock repeated per store. See
+    // services/schema-rules/bigud.rules.js.
+    if (schemaName === 'bigud') {
+      return require('./schema-rules/bigud.rules').bigudRules(schemaName);
+    }
+
     // The TechZone demo (task #112): anchor every period on the last closed
     // month of the finance books, finance only through its views. See
     // services/schema-rules/aspect.rules.js.
