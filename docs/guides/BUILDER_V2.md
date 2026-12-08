@@ -3193,3 +3193,54 @@ Tests: `node scripts/test-gate.js`.
   Every write answers with the whole list. The MCP's `/access` lists the Builder rules and
   the every-agent managers; it never grants. Who may grant what: `BUILDER_ACCESS.md`.
 - **Tests:** `node scripts/test-manage-team.js` (offline).
+
+### 76. Data retention — each kind of data kept for a set time, then deleted automatically
+
+Per environment, one period per kind of data: **conversations** (messages and replies),
+**fields** (collected values), **context** (what the steps thought and wrote: thinking,
+summaries, KB retrieval, Live Brain, Profiler) and **run records** (add-on runs with their
+full prompts, trigger and error texts, thinking steps). Each is "keep" (the default — as
+before, nothing deleted, nothing runs) or 7 / 30 / 90 / 365 days. Deleting on request
+(§71) works at any time, whatever the periods.
+
+- **"Older than N days" = the conversation's last activity** (its newest message; its
+  creation when it has none), for every kind. A conversation quiet for N days loses that
+  kind whole; one still in use loses nothing — no half history, no fields vanishing
+  mid-conversation, no trigger forgetting it fired. Accepted consequence: a conversation
+  that never goes quiet keeps everything. The conversations period deletes the whole
+  conversation with everything about it, exactly as §71 does, so it wins over a longer
+  period of another kind.
+- **What each kind touches** is declared on the places of `customerDataMap.js`
+  (`retention`) — the same list deletion walks; every place of a conversation must say
+  (`test-retention.js` A fails otherwise). Fields: the blob's `memory` becomes `{}` and
+  `handled` goes. Context: its five sections become `{}` (never missing keys — a blob without
+  `memory` would read as a legacy one). Runs: `addon_runs`, `error_events`, `thinking_steps`
+  deleted; `trigger_events` keep the row (the nudge counter) without brief / filter / reason /
+  error. Kept: `runCounts`, the offline counters (numbers, no words), cost rows, protection
+  statistics.
+- **Only Lybi conversations** (`kind = 'user'` with a V2 surface: live, builder-preview,
+  simulation). Never: the people (`users`, user-level context), Alfred chats, V1 / Aspect.
+- **How it runs** (`builder/services/dataRetention.js`): no Cloud Scheduler. On Cloud Run
+  each copy checks every 15 min (first 2 min after start); with something set it claims a
+  lease row in `provider_config` (`data_retention_lease`, the trigger clock's pattern) and
+  sweeps only when the last sweep is 6 h old. One sweep at a time across copies; a dead
+  copy's lease expires in 10 min. A local server never sweeps by itself. Batches of 100
+  conversations, each a short transaction: lock (`FOR UPDATE SKIP LOCKED`), re-check idle in
+  a new statement (a customer who just wrote is seen and blocks the lock), run the steps,
+  `assertEmpty`, write the counts into the record — or roll back together.
+- **The record:** every sweep is a row in `customer_deletions` (`what = 'retention'`,
+  actor `automatic` or who pressed "run now", the conversations deleted whole, counts per
+  kind and table, state running / done / failed, interrupted when its lease is gone).
+- **Settings:** `provider_config` key `data_retention`, one JSON blob
+  `{ periods, changedAt, changedBy }`; anything unreadable reads as keep.
+- **Surfaces:** the management center's "זמן שמירת מידע" page (`/lybi/manage/<scope>/retention`,
+  the same in every scope; edit in a window, a shorter period asks first with how many
+  conversations the next sweep reaches; anyone reads, the Lybi team — an every-agent grant —
+  changes and runs, `403 read_only` otherwise) → `builder/routes/retentionRoute.js`, mounted
+  in `manageRoute.js`. The Builder MCP: `GET/POST /retention`, `POST /retention/run`
+  (writes need a personal link of an every-agent manager, and `confirm: true` when they
+  would delete something).
+- **Migration 079** (Lybi environments, after 077): lets `customer_deletions` hold the
+  record. Before it the periods can be set but no sweep runs, and both surfaces say so.
+- **Tests:** `node scripts/test-retention.js` (in-process Postgres; `TEST_PG_URL` for a
+  local one or lybi_test).

@@ -26,7 +26,32 @@
  * `columns` = every identifying column of the table. A step whose table or
  * column does not exist in this database is skipped (Aspect's database has
  * none of the Lybi-only tables) — except `core`, without which nothing runs.
+ *
+ * ── Retention (dataRetention.js) ─────────────────────────────────────
+ * An environment may keep each KIND of data for a set number of days
+ * (RETENTION_KINDS). Its sweep reads THIS list, so deleting and retention
+ * can never disagree about where the data is:
+ *   conversations  the place's `conversation` step — the whole conversation
+ *                  goes, exactly as a person deleting it
+ *   fields / context / runs
+ *                  `retention[kind]` — { match, set? } on rows of conversations
+ *                  that have been quiet for that kind's period; only `:conv`
+ *                  may be used there
+ * Every place with a `conversation` step declares `retention`: those steps,
+ * or a sentence saying why only the conversations period reaches it.
+ * `scripts/test-retention.js` fails when one does not.
  */
+
+const RETENTION_KINDS = ['conversations', 'fields', 'context', 'runs'];
+
+// The Builder memory blob (runtime/builderMemory.js): `memory` (+ `handled`,
+// field setup) are the FIELDS; these sections are the CONTEXT. `runCounts`
+// is bookkeeping (numbers per add-on, the AddonFilter cap) and stays, as do
+// the offline counters (namespace builder_offline).
+const CONTEXT_SECTIONS = ['thinking', 'summary', 'retrieval', 'panels', 'profilerPanels'];
+const KEEPS_WITHOUT_FIELDS = [...CONTEXT_SECTIONS, 'runCounts'];
+const sqlList = list => `ARRAY[${list.map(k => `'${k}'`).join(', ')}]::text[]`;
+const MEMORY_ROW = `conversation_id = ANY(:conv) AND namespace = 'builder_memory' AND jsonb_typeof(data) = 'object'`;
 
 // HQ and other internal tools write llm_usage rows whose conversation_id is a
 // number from ANOTHER table (hq_worker_conversations). Never match those.
@@ -38,16 +63,31 @@ const PLACES = [
     table: 'addon_runs', columns: ['conversation_id', 'message_id'],
     conversation: { match: 'conversation_id = ANY(:conv)' },
     // `message` is special (turns, silent runs) — customerDeletion.deleteMessages.
+    retention: { runs: { match: 'conversation_id = ANY(:conv)' } },
   },
   { // Fields, thinking, summaries, Live Brain, Profiler; user-level rows too.
     table: 'context_data', columns: ['user_id', 'conversation_id'],
     conversation: { match: 'conversation_id = ANY(:conv)' },
     user: { match: 'user_id = :user' },
+    // The blob stays a blob of the canonical shape: an emptied section is
+    // `{}`, never a missing key (a blob without `memory` reads as a legacy
+    // one). A legacy blob — domains at the root — is all fields.
+    retention: {
+      fields: {
+        match: `${MEMORY_ROW} AND (data->'memory' IS DISTINCT FROM '{}'::jsonb OR data ? 'handled')`,
+        set: `data = jsonb_build_object('memory', '{}'::jsonb) || COALESCE((SELECT jsonb_object_agg(e.key, e.value) FROM jsonb_each(data) e WHERE e.key = ANY(${sqlList(KEEPS_WITHOUT_FIELDS)})), '{}'::jsonb)`,
+      },
+      context: {
+        match: `${MEMORY_ROW} AND EXISTS (SELECT 1 FROM jsonb_each(data) e WHERE e.key = ANY(${sqlList(CONTEXT_SECTIONS)}) AND e.value <> '{}'::jsonb)`,
+        set: `data = data || '${JSON.stringify(Object.fromEntries(CONTEXT_SECTIONS.map(k => [k, {}])))}'::jsonb`,
+      },
+    },
   },
   { // Freeda symptom tracking.
     table: 'user_symptoms', columns: ['user_id', 'conversation_id'],
     conversation: { match: 'conversation_id = ANY(:conv)' },
     user: { match: 'user_id = :user' },
+    retention: 'Freeda (V1) only; a Lybi conversation has none',
   },
   { // What a trigger said and the field values its filter read.
     table: 'trigger_events', columns: ['conversation_id', 'message_id'],
@@ -55,45 +95,60 @@ const PLACES = [
     // The row is also the nudge counter: one deleted message must not make
     // the trigger fire again, so it stays with its words blanked.
     message: { match: 'message_id = ANY(:msg)', set: 'message_id = NULL, brief_used = NULL, filter_result = NULL' },
+    // Same for retention: the counter stays (the message is still there), the words go.
+    retention: {
+      runs: {
+        match: 'conversation_id = ANY(:conv) AND (brief_used IS NOT NULL OR filter_result IS NOT NULL OR match_reason IS NOT NULL OR error IS NOT NULL)',
+        set: 'brief_used = NULL, filter_result = NULL, match_reason = NULL, error = NULL',
+      },
+    },
   },
   { // Error texts may quote the conversation.
     table: 'error_events', columns: ['conversation_id', 'message_id'],
     conversation: { match: 'conversation_id = ANY(:conv)' },
     message: { match: 'message_id = ANY(:msg)' },
+    retention: { runs: { match: 'conversation_id = ANY(:conv)' } },
   },
   { // Detector ids only, never text: the statistic stays, the link goes.
     table: 'protection_events', columns: ['conversation_id'],
     conversation: { match: 'conversation_id = ANY(:conv)', set: 'conversation_id = NULL' },
+    retention: 'detector ids only, no words: unlinked when the conversation goes',
   },
   { // Cost rows: the money stays; the ids (an external id may hold a phone) go.
     table: 'llm_usage', columns: ['conversation_id', 'user_id'],
     conversation: { match: `conversation_id = ANY(:convKey || :convExt) AND ${USAGE_OURS}`, set: 'conversation_id = NULL, user_id = NULL' },
     user: { match: `user_id = ANY(:userKey) AND ${USAGE_OURS}`, set: 'conversation_id = NULL, user_id = NULL' },
+    retention: 'cost rows, no words: unlinked when the conversation goes',
   },
   { // Feedback text and contact details.
     table: 'message_feedback', columns: ['assistant_message_id', 'user_message_id', 'created_by'],
     conversation: { match: `assistant_message_id IN (${MESSAGES_OF_CONV}) OR user_message_id IN (${MESSAGES_OF_CONV})` },
     user: { match: 'created_by = :user' },
     message: { match: 'assistant_message_id = ANY(:msg) OR user_message_id = ANY(:msg)' },
+    retention: 'feedback on the messages: goes with the conversation',
   },
   {
     table: 'thinking_steps', columns: ['conversation_id', 'message_id'],
     conversation: { match: `conversation_id = ANY(:conv) OR message_id IN (${MESSAGES_OF_CONV})` },
     message: { match: 'message_id = ANY(:msg)' },
+    retention: { runs: { match: 'conversation_id = ANY(:conv)' } },
   },
   { // Files attached in a V1 / Aspect chat — the bytes are in the row.
     table: 'chat_attachments', columns: ['conversation_external_id', 'user_external_id'],
     conversation: { match: 'conversation_external_id = ANY(:convExt)' },
     user: { match: 'user_external_id = ANY(:userExt)' },
+    retention: 'V1 / Aspect chats only; a Lybi conversation has none',
   },
   { // Simulation jobs: the job and its script are test setup and stay; the
     // pointer to the deleted conversation goes (kept in JSON, no column).
     table: 'test_runs', columns: [],
     conversation: { match: `type = 'simulation' AND input->>'conversationId' = ANY(:convKey)`, set: `input = input - 'conversationId'` },
+    retention: 'test setup: its pointer goes when the conversation goes',
   },
   { // Alfred's apply log belongs to an Alfred chat (conversations.kind 'alfred').
     table: 'alfred_apply_jobs', columns: ['chat_id', 'owner_user_id'],
     conversation: { match: 'chat_id = ANY(:conv)' },
+    retention: 'Alfred chats are not customer conversations and are never swept',
   },
   // Who wrote a V1 prompt / crew: configuration, kept without the person.
   { table: 'crew_prompts', columns: ['created_by'], user: { match: 'created_by = :user', set: 'created_by = NULL' } },
@@ -102,15 +157,18 @@ const PLACES = [
     table: 'messages', core: true, columns: ['conversation_id'],
     conversation: { match: 'conversation_id = ANY(:conv)' },
     message: { match: 'id = ANY(:msg)' },
+    retention: 'the conversation itself: its messages go only with it, never one by one',
   },
   {
     table: 'users', core: true, columns: ['external_id', 'email', 'phone', 'whatsapp_conversation_id'],
     conversation: { match: 'whatsapp_conversation_id = ANY(:conv)', set: 'whatsapp_conversation_id = NULL' },
+    retention: 'the pointer goes when the conversation goes; the person stays',
   },
   { // After everything that points at it. `metadata.name` starts as the
     // first 60 characters of the customer's first message.
     table: 'conversations', core: true, columns: ['user_id', 'external_id', 'openai_conversation_id'],
     conversation: { match: 'id = ANY(:conv)' },
+    retention: 'the conversation itself',
   },
   { table: 'users', core: true, columns: [], user: { match: 'id = :user' } },
 ];
@@ -156,4 +214,4 @@ const NOT_CUSTOMER_SOURCES = [
   /^scripts\/cloud-sql\//,
 ];
 
-module.exports = { PLACES, NOT_CUSTOMER, NOT_CUSTOMER_SOURCES };
+module.exports = { PLACES, NOT_CUSTOMER, NOT_CUSTOMER_SOURCES, RETENTION_KINDS, CONTEXT_SECTIONS };

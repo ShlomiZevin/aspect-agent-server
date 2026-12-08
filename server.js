@@ -6931,6 +6931,10 @@ async function startServer() {
       console.log('   Still gated by the clock\'s own on/off switch — this only permits it to run.');
     }
 
+    // Data retention: on Cloud Run only, a check every 15 min that sweeps when a period is set
+    // and the last sweep is 6 h old — one copy at a time (builder/services/dataRetention.js).
+    require('./builder/services/dataRetention').startAutoSweep();
+
     // Start Express server
     app.listen(PORT, () => {
       console.log(`✅ Agent server running at http://localhost:${PORT}`);

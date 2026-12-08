@@ -46,6 +46,9 @@
  *          'nothing_chosen' | 'bad_change', 403 'own_switch', 404 'not_in_team',
  *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
  *          (builder/services/manageTeam.js)
+ *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
+ *          data retention for the whole environment — retentionRoute.js (anyone reads;
+ *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -152,6 +155,9 @@ async function meOf(user) {
 }
 
 router.use(requireManageUser);
+
+// Data retention — the environment's periods and the automatic deletion (retentionRoute.js).
+router.use('/retention', require('./retentionRoute'));
 
 router.get('/me', async (req, res) => {
   try {

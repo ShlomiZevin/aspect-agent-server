@@ -925,6 +925,14 @@ async function removeIfPresent(slug) {
     check('access: unknown agent → 404', (await get('/agents/zz-no-such-agent/access')).status === 404);
     check('access is read only (no POST)', (await post('/access', { email: 'x@y.z' })).status === 404);
 
+    // ── data retention — reads here; every write is refused without a personal link ──
+    section('data retention');
+    check('entry page teaches retention', doc.text.includes(`${base}/retention`) && doc.text.includes(`${base}/retention/run`));
+    const ret = await get('/retention');
+    check('retention read: every kind and the last sweeps', ret.status === 200 && ret.text.includes('# Data retention of this environment') && /Run records .*: /.test(ret.text) && /Last sweeps \(\d+\):/.test(ret.text), ret.text.slice(0, 200));
+    check('retention change without a personal link → 403, nothing changed', (await post('/retention', { runs: 365, confirm: true })).status === 403);
+    check('retention run without a personal link → 403', (await post('/retention/run', {})).status === 403);
+
     // ── the agent's customer-chat users, real / test (tasks #999, #982) — read only ──
     section('users');
     check('entry page teaches the users pages', doc.text.includes(`${base}/agents/<slug>/users`) && doc.text.includes(`${base}/agents/<slug>/users/<user id>`));

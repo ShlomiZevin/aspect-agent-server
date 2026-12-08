@@ -77,6 +77,7 @@ const crewTree = require('../services/crewTree');
 const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
 const fieldSetup = require('../services/fieldSetup');
+const dataRetention = require('../services/dataRetention');
 const { safeError } = require('../../services/safeError');
 const protectionEvents = require('../services/protectionEvents');
 const access = require('../../access');
@@ -404,6 +405,7 @@ saved for the others unless the person passes it on.
 | Why a trigger did or didn't fire for one conversation at one moment, clause by clause | \`${base}/agents/<slug>/triggers/<triggerId>/explain?conversationId=<id>&at=<ISO time>\` |
 | **Another environment's agents** — read from that environment's own server, each marked whether it is already here (a copy, or a different agent with the same slug) | \`${base}/environments/<env>/agents\` |
 | What copying one of them here would carry and do — changes nothing | \`${base}/environments/<env>/agents/<slug>\` |
+| **How long this environment keeps data** — the period of conversations, fields, context and run records, and what each automatic deletion removed | \`${base}/retention\` |
 
 Costs are estimates at list price (the model list with prices: \`${origin}/api/models\`);
 cache discounts are not counted, so the real bill can only be lower. They
@@ -1035,6 +1037,33 @@ Builder and every-agent switches on the management center's "צוות" page
 (\`/lybi/manage/all/team\`); per-agent grants are added by the Lybi team. When
 someone says "I can't get in to the management center", read this first: it
 is usually a different Google address from the one that was granted.
+
+**How long this environment keeps data — the automatic deletion**
+
+One setting for the whole environment, a period per kind of data:
+conversations (messages and replies), fields (collected values), context
+(what the steps thought and wrote: thinking, summaries, KB retrieval, Live
+Brain, Profiler) and run records (add-on runs with their full prompts,
+trigger and error texts). Each is "keep" (the default — nothing is deleted)
+or 7 / 30 / 90 / 365 days, counted from the conversation's LAST ACTIVITY
+(its newest message): a conversation quiet that long loses that kind of
+data; one still in use loses nothing. The conversations period deletes the
+whole conversation with everything about it, as deleting it by hand does.
+The people themselves, Alfred chats and Aspect are never touched.
+
+| To | Call |
+|---|---|
+| See the periods, whether it is ready, and the last sweeps with what each deleted | \`GET ${base}/retention\` |
+| Change some periods (only the kinds you send) | \`POST ${base}/retention { "fields": 30, "runs": 7, "context": "keep" }\` |
+| Run the deletion now | \`POST ${base}/retention/run {}\` |
+
+Changing and running delete data for good: they need the person's own
+personal Lybi link, owned by a Lybi-team (every-agent) manager. A change
+that would delete something at the next sweep is refused once with what it
+would delete; tell the person, and only with their yes send it again with
+\`"confirm": true\`. The automatic deletion runs every 6 hours while the
+server is up; every run is recorded with its counts. The management center
+page "זמן שמירת מידע" shows and changes the same.
 
 **The user's next line, written for you**
 
@@ -3607,6 +3636,125 @@ router.get('/agents/:slug/access', async (req, res) => {
   } catch (err) {
     simFail(res, err, 'read who can open this agent');
   }
+});
+
+// ─── Data retention ────────────────────────────────────────────────
+/**
+ * How long this environment keeps each kind of data, and the automatic
+ * deletion (builder/services/dataRetention.js — the management center's
+ * "זמן שמירת מידע" page uses the same). Reading is open; changing and
+ * running delete data for good, so they need a personal link whose owner
+ * is an every-agent manager (the Lybi team), and a change that would
+ * delete something at the next sweep needs `confirm: true`.
+ */
+const RETENTION_WORDS = {
+  conversations: 'Conversations (messages and replies — a conversation goes whole, with everything about it)',
+  fields: 'Fields (the collected values)',
+  context: 'Context (what the steps thought and wrote: thinking, summaries, KB retrieval, Live Brain, Profiler)',
+  runs: 'Run records (add-on runs with their full prompts, trigger and error texts, thinking steps)',
+};
+const periodWords = d => (d ? `${d} days` : 'keep (never deleted)');
+
+function sweepLine(s) {
+  const t = s.totals;
+  const detail = Object.entries(s.kinds || {})
+    .map(([k, tables]) => `${k}: ${Object.entries(tables).map(([tb, n]) => `${tb} ${n}`).join(', ') || 'nothing'}`).join(' · ');
+  return `- #${s.id} ${s.at.replace('T', ' ').slice(0, 16)} UTC · ${s.state} · ${s.trigger === 'manual' ? `run now by ${s.actor}` : 'automatic'}`
+    + ` — conversations ${t.conversations}, fields ${t.fields}, context ${t.context}, run records ${t.runs}`
+    + `${detail ? ` (${detail})` : ''}${s.error ? ` · error: ${s.error}` : ''}`;
+}
+
+function retentionText(base, st) {
+  return [
+    '# Data retention of this environment',
+    '',
+    'How long each kind of data is kept after a conversation\'s LAST ACTIVITY (its newest message), then deleted automatically. A conversation still in use loses nothing. Only Lybi conversations (customer chat, Builder chat, simulations); the people themselves, Alfred chats and Aspect are never touched.',
+    '',
+    ...st.kinds.map(k => `- ${RETENTION_WORDS[k]}: ${periodWords(st.periods[k])}`),
+    '',
+    st.changedAt ? `Last changed ${st.changedAt.replace('T', ' ').slice(0, 16)} UTC by ${st.changedBy}.` : 'Never set: everything is kept.',
+    st.ready ? null : 'NOT READY: this environment\'s database lacks migration 079, so no sweep runs (the periods can still be set).',
+    st.auto ? `Automatic: checks every 15 minutes while the server is up and sweeps every ${st.everyHours} h.` : 'Automatic: off on this server (not Cloud Run). "Run now" works.',
+    st.running ? 'A sweep is running now.' : null,
+    '',
+    `Last sweeps (${st.sweeps.length}):`,
+    ...(st.sweeps.length ? st.sweeps.map(sweepLine) : ['- none yet']),
+    '',
+    `Change: POST ${base}/retention { "conversations"?: "keep" | ${st.choices.join(' | ')}, "fields"?, "context"?, "runs"? } — only the kinds you send change.`,
+    `Run now: POST ${base}/retention/run {}`,
+    'Both delete data for good: tell the person exactly what will go, and get their yes first. They need your personal Lybi link and a Lybi-team (every-agent) manager behind it.',
+  ].filter(l => l !== null).join('\n');
+}
+
+/** The every-agent manager behind this personal link, or null (refused, answered). */
+async function retentionWriter(req, res) {
+  const owner = linkOwner(req);
+  if (!owner || !owner.email) {
+    res.status(403).type('text/plain').send('Nothing changed. Data retention deletes data for good, so it changes only through the personal Lybi link of someone on the Lybi team (an every-agent manager of the management center), or on the management center\'s "זמן שמירת מידע" page.');
+    return null;
+  }
+  const grants = await manageAccess.grantsFor(owner.email);
+  if (!grants || !grants.all) {
+    res.status(403).type('text/plain').send(`Nothing changed. ${owner.email} is not an every-agent manager of the management center, so they can read data retention but not change or run it.`);
+    return null;
+  }
+  return owner.email;
+}
+
+function retentionFail(res, err, what) {
+  if (err instanceof dataRetention.RetentionError) return res.status(err.status).type('text/plain').send(`Nothing changed — ${err.message}`);
+  console.error(`[builder-mcp] ${what} failed:`, safeError(err));
+  return res.status(500).type('text/plain').send(`Could not ${what}.`);
+}
+
+router.get('/retention', async (req, res) => {
+  try { sendText(res, retentionText(urls(req).base, await dataRetention.status())); } catch (err) { retentionFail(res, err, 'read data retention'); }
+});
+
+router.post('/retention', async (req, res) => {
+  try {
+    const input = { ...(req.body || {}) };
+    const confirm = input.confirm === true;
+    delete input.confirm;
+    delete input.name;
+    const who = await retentionWriter(req, res);
+    if (!who) return;
+    const patch = dataRetention.validatePatch(input);
+    const { periods } = await dataRetention.getSettings();
+    const shorter = Object.keys(patch).filter(k => patch[k] && (!periods[k] || patch[k] < periods[k]));
+    if (shorter.length && !confirm) {
+      const counts = await dataRetention.preview({ ...periods, ...patch });
+      const hits = shorter.filter(k => counts[k] > 0);
+      if (hits.length) {
+        return res.status(409).type('text/plain').send([
+          'Nothing saved yet. With these periods the next sweep (within hours) deletes, for good:',
+          ...hits.map(k => `- ${RETENTION_WORDS[k]}: of ${counts[k]} conversation(s)`),
+          '',
+          'Tell the person, and if they say yes send the same again with "confirm": true.',
+        ].join('\n'));
+      }
+    }
+    await dataRetention.setSettings(patch, who);
+    sendText(res, [`Saved by ${who}.`, '', retentionText(urls(req).base, await dataRetention.status())].join('\n'));
+  } catch (err) { retentionFail(res, err, 'change data retention'); }
+});
+
+router.post('/retention/run', async (req, res) => {
+  try {
+    const who = await retentionWriter(req, res);
+    if (!who) return;
+    const job = dataRetention.sweep({ trigger: 'manual', actor: who });
+    job.catch(() => { /* recorded on the sweep */ });
+    const out = await Promise.race([job, new Promise(r => setTimeout(() => r({ pending: true }), 50000).unref())]);
+    const skipped = {
+      running: 'A sweep is already running. Read the state again in a minute.',
+      nothing_set: 'Nothing to run: every kind is kept.',
+      not_ready: 'This environment needs database migration 079 first; nothing was deleted.',
+    };
+    if (out.skipped) return res.status(409).type('text/plain').send(skipped[out.skipped] || out.skipped);
+    const head = out.pending ? 'Still running — read the state again in a minute:' : 'Done:';
+    sendText(res, [head, '', retentionText(urls(req).base, await dataRetention.status())].join('\n'));
+  } catch (err) { retentionFail(res, err, 'run the deletion'); }
 });
 
 module.exports = router;

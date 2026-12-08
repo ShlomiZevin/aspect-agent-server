@@ -110,14 +110,20 @@ async function tablesHere(client) {
   return here;
 }
 
-/** The steps this database can run for `by`. Only a missing optional table / column is skipped. */
+/**
+ * The steps this database can run. Only a missing optional table / column is skipped.
+ * `by` = conversation | user | message, or `retention:<kind>` (fields | context | runs,
+ * the places' `retention[kind]` — dataRetention.js).
+ */
 function stepsFor(here, by) {
+  const kind = by.startsWith('retention:') ? by.slice('retention:'.length) : null;
   const steps = [];
   for (const p of PLACES) {
-    if (!p[by]) continue;
+    const step = kind ? (p.retention && typeof p.retention === 'object' ? p.retention[kind] : null) : p[by];
+    if (!step) continue;
     const cols = here.get(p.table);
-    const usable = cols && p.columns.every(c => cols.has(c) || !new RegExp(`\\b${c}\\b`).test(`${p[by].match} ${p[by].set || ''}`));
-    if (usable) steps.push({ table: p.table, ...p[by] });
+    const usable = cols && p.columns.every(c => cols.has(c) || !new RegExp(`\\b${c}\\b`).test(`${step.match} ${step.set || ''}`));
+    if (usable) steps.push({ table: p.table, ...step });
     else if (p.core) throw new Error(`customerDeletion: ${p.table} is missing in this database`);
   }
   return steps;
@@ -194,6 +200,18 @@ const conversationParams = convs => ({
   convExt: convs.map(c => c.external_id).filter(Boolean),
 });
 
+/**
+ * Delete these conversations whole, inside the caller's transaction, which
+ * already holds their rows FOR UPDATE. Every place's `conversation` step,
+ * then nothing may be left. Adds to `counts`. Shared with retention.
+ */
+async function removeConversations(client, here, convs, counts) {
+  const steps = stepsFor(here, 'conversation');
+  const params = conversationParams(convs);
+  await runSteps(client, steps, params, counts);
+  await assertEmpty(client, steps, params);
+}
+
 async function deleteConversation({ conversationId, agentSlug, door, actor }) {
   const id = idOf(conversationId);
   if (!id) throw notFound('conversation');
@@ -202,11 +220,8 @@ async function deleteConversation({ conversationId, agentSlug, door, actor }) {
     const conv = await lockConversation(client, id, agentSlug);
     stopRegistry.stop(stopRegistry.convKey(id));
     const here = await tablesHere(client);
-    const steps = stepsFor(here, 'conversation');
-    const params = conversationParams([conv]);
     const counts = {};
-    await runSteps(client, steps, params, counts);
-    await assertEmpty(client, steps, params);
+    await removeConversations(client, here, [conv], counts);
     const evidence = await writeEvidence(client, here, {
       what: 'conversation', door, actor, agentSlug, convIds: [id], counts: dropZeros(counts), taskIds,
     });
@@ -392,5 +407,7 @@ module.exports = {
   deleteUser, deleteConversation, deleteMessages, actorOf, DeletionError, REMOVED_PROMPT,
   // For field setup's hide / remove (runtime/messageHandling.js, #1022).
   traces: { inTransaction, tablesHere, cleanRuns, cleanTitle, blankRuns },
+  // For retention (dataRetention.js): the same walk over the same map.
+  walk: { inTransaction, tablesHere, stepsFor, run, runSteps, assertEmpty, removeConversations, dropZeros, V2_KINDS },
   _internal: { bind, stepsFor, tablesHere, idOf, taskIdsLinking },
 };
