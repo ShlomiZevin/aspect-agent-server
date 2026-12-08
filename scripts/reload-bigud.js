@@ -21,7 +21,8 @@
  *     28.0M sales lines (record_type 'מכירות', dated)
  *     321K  inventory snapshot (record_type 'מלאי', undated)
  *     204K  item orders, retail channel (sales_channel set, undated)
- *     153K  main-warehouse stock, the same per-item number on every store row
+ *     153K  main-warehouse stock, each item's rows repeated on every store code
+ *           (the rules send stock questions to products.main_warehouse_balance)
  *     112K  min / max stock levels per store x item (undated)
  *     7.8K  purchase orders (purchase_order set, dated)
  *     2.2K  store targets (line_type 'יעדים', 1st of the month)

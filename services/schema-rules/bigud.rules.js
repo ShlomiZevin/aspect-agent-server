@@ -12,8 +12,11 @@
  *      them is a sale, and the kinds are told apart by WHICH columns are set.
  *   2. Two dimension files multiply a join: warehouses is a 15 x 74 cross
  *      product, and six item codes repeat in products.
- *   3. The main-warehouse stock is repeated on every store row — summing it
- *      across stores multiplies it by ~69.
+ *   3. facts.main_warehouse_stock repeats each item's rows on every one of ~68
+ *      store codes — summing it multiplies stock ~68x. The catalogue's
+ *      products.main_warehouse_balance is the per-item number to use.
+ *   4. The club join / renewal fees are sold as items (505, 989). They are not
+ *      merchandise, but they ARE the actual club sign-up count.
  */
 
 function bigudRules(schemaName) {
@@ -40,7 +43,7 @@ mv_sales_daily_item.
 | store targets (monthly) | \`line_type = 'יעדים'\` | yes, 1st of month | sales_target, qty_target, target_standard_hours, club_signup_target |
 | purchase orders | \`purchase_order IS NOT NULL\` | yes (order date) | po_qty, po_balance, po_unit_price, po_total_price, po_balance_value, order_status |
 | item orders (retail channel) | \`sales_channel IS NOT NULL\` | NO | qty_ordered, qty_arrived, qty_outstanding |
-| main-warehouse stock per item | \`main_warehouse_stock IS NOT NULL\` | NO | main_warehouse_stock (see RULE 6) |
+| main-warehouse stock rows | \`main_warehouse_stock IS NOT NULL\` | NO | DO NOT USE — see RULE 6 |
 | min / max stock levels | \`inv_min IS NOT NULL OR inv_max IS NOT NULL\` | NO | inv_min, inv_max |
 | Qlik link rows (~350, item_code like '0_0') | — | — | none; never select them |
 
@@ -94,6 +97,11 @@ WITH prod AS (
 - **warehouses**: NOT a master — every one of the 15 warehouses is repeated for each of 74 stores
   (1,110 rows). NEVER join facts to it directly. For a warehouse's name use
   \`(SELECT DISTINCT warehouse_code, warehouse_name FROM ${s}.warehouses)\`.
+- **Not merchandise**: department \`צירופי וחידושי מועדון\` (family_code '989': item 505 = club join
+  fee, item 989 = club renewal) and the service codes '1001111', '1001212' (shirt printing),
+  '1001619', '000' (general codes). Any "top / best-selling / slowest items" ranking MUST exclude them
+  (\`p.family_code IS DISTINCT FROM '989' AND item_code NOT IN ('1001111','1001212','1001619','000')\`) —
+  otherwise the club fees top every ranking by units. Keep them in revenue totals: they are real money.
 - **item_promotions**: an item can have several active promotions (61.6K rows for 42.8K items) —
   aggregate or DISTINCT before joining.
 
@@ -111,16 +119,22 @@ WITH prod AS (
 - Current stock by store / warehouse: \`SUM(inventory_balance)\`, value \`SUM(inventory_value)\`
   from \`record_type = 'מלאי'\`, grouped by warehouse_code; \`location_kind\` says 'חנות' (store) or
   'מחסן' (warehouse).
-- **main_warehouse_stock is the SAME per-item number repeated on every store row** (2,224 items x 69
-  store codes). NEVER SUM it across rows. Per item: \`MAX(main_warehouse_stock)\` grouped by item_code;
-  a chain total is the SUM of those per-item maxima.
+- **Main-warehouse stock = \`products.main_warehouse_balance\`** (per item, through the DISTINCT ON
+  CTE; \`in_main_warehouse_stock\` = 'כן' when there is any). NEVER use facts.main_warehouse_stock: the
+  same rows of each item are repeated on every one of ~68 store codes, so any SUM over it is ~68x too big.
 
 ### RULE 7 — Targets
 - One row per store per month: \`line_type = 'יעדים'\`, dated the 1st of the month.
 - Target vs actual: aggregate targets and actuals in two CTEs and FULL OUTER JOIN on
   (warehouse_code, month). NEVER join targets by item — they have no item.
-- \`club_signup_target\` is the monthly club-recruitment target. There is NO actual sign-up count in
-  this schema (the club model is a separate agent) — say so instead of inventing a proxy.
+- \`club_signup_target\` is the monthly club-recruitment target. The ACTUAL sign-ups are the units sold
+  of item '505' (club join fee) at that store in that month — \`SUM(qty_sold)\` over sales lines with
+  \`item_code = '505'\` (mv_sales_daily_item has no store, so use facts with a month filter). Item '989'
+  is a renewal, not a new member.
+- In recent months \`club_signup_target\` and \`target_standard_hours\` are 0 on every store: the client
+  stopped setting them. 0 there means "no target set", never "a target of zero" — say so instead of
+  reporting 100% attainment or an infinite overshoot. A month can also have no target rows at all
+  (one month is missing entirely); report it as missing, not as zero.
 
 ### RULE 8 — Same store
 \`same_store = 'Same Store'\` marks lines of stores that count for like-for-like comparison. Use it when
@@ -139,7 +153,7 @@ WHERE transaction_date >= DATE_TRUNC('month', CURRENT_DATE)
 **Top 10 items this year:**
 \`\`\`sql
 WITH prod AS (
-  SELECT DISTINCT ON (item_code) item_code, item_name, model FROM ${s}.products ORDER BY item_code
+  SELECT DISTINCT ON (item_code) item_code, item_name, model, family_code FROM ${s}.products ORDER BY item_code
 ), agg AS (
   SELECT item_code, SUM(total_qty) AS qty, SUM(revenue_ex_vat) AS revenue, SUM(profit) AS profit
   FROM ${s}.mv_sales_daily_item
@@ -148,6 +162,8 @@ WITH prod AS (
 )
 SELECT a.item_code, p.item_name, p.model, a.qty, a.revenue, a.profit
 FROM agg a LEFT JOIN prod p USING (item_code)
+WHERE p.family_code IS DISTINCT FROM '989'
+  AND a.item_code NOT IN ('1001111', '1001212', '1001619', '000')
 ORDER BY a.qty DESC
 LIMIT 10
 \`\`\`
@@ -184,6 +200,28 @@ SELECT COALESCE(t.warehouse_code, a.warehouse_code) AS warehouse_code, a.store_n
        a.actual
 FROM targets t FULL OUTER JOIN actuals a USING (warehouse_code)
 ORDER BY a.actual DESC NULLS LAST
+\`\`\`
+
+**Club sign-ups vs the recruitment target, last full month:**
+\`\`\`sql
+WITH targets AS (
+  SELECT warehouse_code, SUM(club_signup_target) AS signup_target
+  FROM ${s}.facts
+  WHERE line_type = 'יעדים'
+    AND transaction_date = (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month')::date
+  GROUP BY warehouse_code
+), joins AS (
+  SELECT warehouse_code, MAX(store_name) AS store_name, SUM(qty_sold) AS signups
+  FROM ${s}.facts
+  WHERE record_type = 'מכירות' AND item_code = '505'
+    AND transaction_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month'
+    AND transaction_date <  DATE_TRUNC('month', CURRENT_DATE)
+  GROUP BY warehouse_code
+)
+SELECT COALESCE(t.warehouse_code, j.warehouse_code) AS warehouse_code, j.store_name,
+       t.signup_target, j.signups
+FROM targets t FULL OUTER JOIN joins j USING (warehouse_code)
+ORDER BY j.signups DESC NULLS LAST
 \`\`\`
 `;
 }
