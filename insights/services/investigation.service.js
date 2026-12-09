@@ -417,8 +417,9 @@ function todayInIsrael() {
 }
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const MONTHS_HE = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 
-/** "November 2026" / "Q3 2026" -> { label, start, end } as YYYY-MM-DD; anything else -> null. */
+/** "November 2026" / "Q3 2026" -> { label, labelHe, start, end } as YYYY-MM-DD; anything else -> null. */
 function parsePeriod(text) {
   const m = /^(?:(q[1-4])|([a-z]+))\s+(\d{4})$/i.exec(String(text || '').trim());
   if (!m) return null;
@@ -435,6 +436,7 @@ function parsePeriod(text) {
   const iso = d => d.toISOString().slice(0, 10);
   return {
     label: String(text).trim(),
+    labelHe: m[1] ? `רבעון ${m[1][1]} ${year}` : `${MONTHS_HE[first]} ${year}`,
     start: iso(new Date(Date.UTC(year, first, 1))),
     end: iso(new Date(Date.UTC(year, last + 1, 0))),
   };
@@ -1179,7 +1181,7 @@ async function investigate(datasetId, userId, prompt, jobId = null) {
     if ((through && period.start > String(through)) || (from && period.end < String(from))) {
       const span = from && through ? ` (${from} – ${through})` : '';
       const err = new Error(/[֐-׿]/.test(actualPrompt)
-        ? `אין נתונים עבור ${period.label}${span}. ציינו את השנה בשאלה.`
+        ? `אין נתונים עבור ${period.labelHe}${span}. ציינו את השנה בשאלה.`
         : `There is no data for ${period.label}${span}. Please name the year in the question.`);
       err.status = 422;
       throw err;
