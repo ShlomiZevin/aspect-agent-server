@@ -24,6 +24,17 @@ function q(name) {
 }
 
 /**
+ * "Last N days", counted back from the newest date IN THE DATA, not from
+ * today: an export that lags (superhist arrives a day late, others weeks)
+ * would otherwise show an empty or short window. Same anchor Intelligence uses.
+ */
+function periodClause(rs, rawCol, from) {
+  if (!rs.period) return '';
+  const col = rawCol(rs.period.field);
+  return `${col} > (SELECT MAX(${col}) FROM ${from}) - (${Number(rs.period.lastDays)} * INTERVAL '1 day')`;
+}
+
+/**
  * Compile one result set against the brief.
  * @returns {{sql: string, columns: string[]}} — columns in output order.
  */
@@ -80,7 +91,9 @@ function compileResultSet(rs, brief, schemaName) {
   // The row filter. Over raw columns for plain sets; for aggregates it can
   // only reference group-by fields (a measure filter would be HAVING, which
   // the catalog does not offer — a screen that needs it needs a view).
-  let whereSql = '';
+  const clauses = [];
+  const period = periodClause(rs, rawCol, from);
+  if (period) clauses.push(period);
   if (rs.where) {
     const cond = parseCondition(rs.where);
     const resolveForWhere = (fid) => {
@@ -89,8 +102,9 @@ function compileResultSet(rs, brief, schemaName) {
       const c = (rs.computed || []).find(x => x.id === fid);
       return c ? `(${toSQL(parseExpr(c.expr), baseExpr)})` : null;
     };
-    whereSql = ` WHERE ${conditionToSQL(cond, resolveForWhere)}`;
+    clauses.push(conditionToSQL(cond, resolveForWhere));
   }
+  const whereSql = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
 
   let groupSql = '';
   if (rs.aggregate) {
@@ -131,9 +145,11 @@ function compileKpi(card, rs, brief, schemaName) {
     return c ? `(${toSQL(parseExpr(c.expr), (f) => (sourceFields.has(f) ? q(sourceFields.get(f).column) : null))})` : null;
   };
 
-  let baseWhere = '';
-  if (rs.where) baseWhere = conditionToSQL(parseCondition(rs.where), resolve);
-  return compileKpiOverRows(card, from, resolve, baseWhere);
+  const base = [];
+  const period = periodClause(rs, (fid) => q(sourceFields.get(fid).column), from);
+  if (period) base.push(period);
+  if (rs.where) base.push(conditionToSQL(parseCondition(rs.where), resolve));
+  return compileKpiOverRows(card, from, resolve, base.join(' AND '));
 }
 
 function compileKpiOverRows(card, from, resolve, baseWhere = '') {

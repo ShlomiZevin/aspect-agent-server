@@ -61,6 +61,7 @@ THE SPEC FORMAT — return ONLY this JSON shape:
       "select": ["<field ids of that source>"],
       "computed": [ { "id": "shortfall", "label": {"en":"","he":""}, "expr": "safety_stock - qty_on_hand", "format": "int" } ],
       "where": "optional row condition, e.g. shortfall > 0",
+      "period": { "field": "<a date field of this source>", "lastDays": 30 },
       "orderBy": { "field": "<column id>", "dir": "desc" },
       "limit": 500
     }
@@ -88,7 +89,8 @@ Rules — all binding:
 6. Never invent a number, a field or a caveat. Caveats come from the brief's list only.
 7. If the plan names a note that matches a brief caveat, open the screen with a noteLine block.
 8. Order blocks as the user will read them: noteLine, kpiCards, filterBar, dataTable/chart, actionsBar.
-9. When a CHARTS entry names its type — "(pie)", "(bar)", "(line)" — that IS the variant. Never substitute a different chart type for the one the user approved.`;
+9. When a CHARTS entry names its type — "(pie)", "(bar)", "(line)" — that IS the variant. Never substitute a different chart type for the one the user approved.
+10. A time window ("last 30 days", "this week", "last 3 months") is ALWAYS a "period" on every result set it covers — lastDays counts back from the newest date in the data. "where" cannot express dates. Omit "period" only when the plan asks for all of history. Never label a number "last N days" unless its result set carries that period.`;
 
   const revision = previousSpec
     ? `\n\nTHE CURRENT SPEC (this is a revision — change ONLY what the plan's change list names, keep everything else identical):\n${JSON.stringify(previousSpec)}`

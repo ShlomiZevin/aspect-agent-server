@@ -251,6 +251,23 @@ console.log('4. spec validation');
   hugeLimit.resultSets[0].limit = 999999;
   check('limit above cap rejected', validateSpec(hugeLimit, BRIEF).some(e => e.includes('limit')));
 
+  const datedBrief = clone(BRIEF);
+  datedBrief.fields.push({ id: 'day', sourceId: 'stock', column: 'row_date', type: 'date', format: 'date', label: { en: 'Day', he: 'יום' } });
+  const withPeriod = clone(SPEC);
+  withPeriod.resultSets[0].period = { field: 'day', lastDays: 30 };
+  check('period on a date field passes', validateSpec(withPeriod, datedBrief).length === 0,
+    validateSpec(withPeriod, datedBrief).join('; '));
+  const periodOnText = clone(SPEC);
+  periodOnText.resultSets[0].period = { field: 'store', lastDays: 30 };
+  check('period on a non-date field rejected', validateSpec(periodOnText, datedBrief).some(e => e.includes('period.field')));
+  const periodNoDays = clone(SPEC);
+  periodNoDays.resultSets[0].period = { field: 'day', lastDays: 0 };
+  check('period without a positive lastDays rejected', validateSpec(periodNoDays, datedBrief).some(e => e.includes('lastDays')));
+
+  const badTone = clone(SPEC);
+  badTone.blocks[1].cards[0].tone = 'primary';
+  check('bad tone names the allowed tones', validateSpec(badTone, BRIEF).some(e => e.includes("'primary'") && e.includes('normal/alarm/warn/good')));
+
   const agg = clone(SPEC);
   agg.resultSets.push({
     id: 'by_supplier', source: 'stock',
@@ -330,6 +347,21 @@ console.log('5. compiler');
     kpi.sql.includes('SUM') && kpi.sql.includes('WHERE') && !kpi.sql.includes('LIMIT'), kpi.sql);
   check('kpi combines set-where AND card-where',
     (kpi.sql.match(/AND/g) || []).length >= 1, kpi.sql);
+
+  const datedBrief = clone(BRIEF);
+  datedBrief.fields.push({ id: 'day', sourceId: 'stock', column: 'row_date', type: 'date', format: 'date', label: { en: 'Day', he: 'יום' } });
+  const periodRs = { ...clone(rs), period: { field: 'day', lastDays: 30 } };
+  const window = `"row_date" > (SELECT MAX("row_date") FROM "testset"."mv_stock") - (30 * INTERVAL '1 day')`;
+  const periodSql = compileResultSet(periodRs, datedBrief, 'testset').sql;
+  check('period anchored on the newest date in the data, AND the set where',
+    periodSql.includes(`WHERE ${window} AND ("safety_stock" > 0)`), periodSql);
+  const periodKpi = compileKpi(SPEC.blocks[1].cards[1], periodRs, datedBrief, 'testset').sql;
+  check('kpi carries the same period', periodKpi.includes(window), periodKpi);
+  const periodAgg = compileResultSet({
+    id: 'by_supplier', source: 'stock', period: { field: 'day', lastDays: 7 },
+    aggregate: { groupBy: ['supplier'], measures: [{ id: 'total_qty', agg: 'sum', field: 'qty', label: { en: 'T', he: 'ט' } }] },
+  }, datedBrief, 'testset').sql;
+  check('period filters an aggregate set before GROUP BY', /WHERE "row_date" > .*7 \* INTERVAL '1 day'\) GROUP BY/.test(periodAgg), periodAgg);
 
   const aggRs = {
     id: 'by_supplier', source: 'stock',

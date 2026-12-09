@@ -28,6 +28,7 @@ const MAX_RESULT_SETS = 4;
 const MAX_BLOCKS = 10;
 const MAX_LIMIT = 2000;
 const DEFAULT_LIMIT = 500;
+const MAX_PERIOD_DAYS = 3660;
 
 const ID_RE = /^[a-z][a-z0-9_]*$/;
 
@@ -210,6 +211,18 @@ function validateResultSet(rs, brief, errors) {
   }
   if (rs.limit !== undefined && (!Number.isInteger(rs.limit) || rs.limit < 1 || rs.limit > MAX_LIMIT)) {
     errors.push(`${where}: limit must be an integer between 1 and ${MAX_LIMIT}`);
+  }
+  // "Last N days" — expressions have no dates, so without this a screen titled
+  // "last 30 days" silently summed all history (superhist, 2026-12-09).
+  if (rs.period !== undefined) {
+    const f = sourceFields.get(rs.period?.field);
+    if (!f || f.type !== 'date') {
+      const dates = [...sourceFields.values()].filter(x => x.type === 'date').map(x => x.id);
+      errors.push(`${where}: period.field must be a date field of source '${source.id}' — its date fields are: ${dates.join(', ') || 'none'}`);
+    }
+    if (!Number.isInteger(rs.period?.lastDays) || rs.period.lastDays < 1 || rs.period.lastDays > MAX_PERIOD_DAYS) {
+      errors.push(`${where}: period.lastDays must be an integer between 1 and ${MAX_PERIOD_DAYS}`);
+    }
   }
 }
 
