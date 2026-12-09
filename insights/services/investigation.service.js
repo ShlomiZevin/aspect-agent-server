@@ -411,11 +411,18 @@ async function isReplenishmentLive(datasetId) {
   }
 }
 
+/** Today's date in Israel, YYYY-MM-DD — what "this year" means to the person asking. */
+function todayInIsrael() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+}
+
 async function planQuestion(datasetId, config, prompt, userId = null) {
   const [dataThrough, dataFrom] = await Promise.all([
     getDataThroughDate(datasetId),
     getDataFromDate(datasetId),
   ]);
+  const today = todayInIsrael();
+  const year = today.slice(0, 4);
 
   // "replenishment" is offered to PLAN only when the module is live for this
   // dataset. Offering it otherwise would let PLAN commit to a question
@@ -430,7 +437,7 @@ async function planQuestion(datasetId, config, prompt, userId = null) {
     : '';
   const systemPrompt = `You are planning a proactive business-intelligence investigation for ${config.brandLabel}. You will be given an open-ended investigation prompt (like "Main risks for the next 6 months" or "Bundle opportunities hiding in baskets"). Your job is NOT to answer it yet — it is to turn it into exactly ONE concrete, specific, SQL-answerable data question that a text-to-SQL engine could run against a single database table to gather the evidence needed.
 
-${dataThrough ? `The data runs through ${dataThrough} — treat that as "now" for anything relative ("recent," "this quarter," "next 6 months"). Do not assume any other year. A month or quarter named without a year ("in November," "in Q3") means its MOST RECENT occurrence that has started on or before ${dataThrough} — never the same month a year earlier just because the data also holds it (Bigud, 2026-12-09: "November" was planned as November 2025 with November 2026 in the data).\n` : ''}${dataFrom ? `The data STARTS on ${dataFrom} — there is nothing before that date. Every window you choose must fall inside ${dataFrom} to ${dataThrough}. If that span is shorter than a year then a year-on-year comparison is IMPOSSIBLE: it returns zero rows, which reaches the user as "your data is not available" when the real fault is the question. Compare against an earlier period that actually exists instead, and name the period you used.\n\n` : '\n'}The data available: ${config.dataModelDescription}
+${dataThrough ? `The data runs through ${dataThrough} — treat that as "now" for anything relative ("recent," "this quarter," "next 6 months"). Do not assume any other year. Today is ${today}. A month or quarter named without a year ("in November," "in Q3") means that month or quarter of the CURRENT year, ${year} — never another year, even when the data also holds it. If that period of ${year} has no data at all (it starts after ${dataThrough}${dataFrom ? ` or ends before ${dataFrom}` : ''}), do NOT move it to another year: set "missingPeriod" to it, e.g. "November ${year}", and the user is asked to name the year.\n` : ''}${dataFrom ? `The data STARTS on ${dataFrom} — there is nothing before that date. Every window you choose must fall inside ${dataFrom} to ${dataThrough}. If that span is shorter than a year then a year-on-year comparison is IMPOSSIBLE: it returns zero rows, which reaches the user as "your data is not available" when the real fault is the question. Compare against an earlier period that actually exists instead, and name the period you used.\n\n` : '\n'}The data available: ${config.dataModelDescription}
 
 Respond with ONLY a JSON object:
 {
@@ -439,7 +446,8 @@ Respond with ONLY a JSON object:
   "measures": ["the 1-3 business quantities being measured, each 1-2 plain words, e.g. \\"revenue\\", \\"units sold\\", \\"inventory value\\""],
   "dimensions": ["the 1-2 entities the result is broken down BY, each 1-2 plain words SINGULAR, e.g. \\"store\\", \\"product family\\", \\"month\\", \\"campaign\\". Use [] if the answer is a single overall figure with no breakdown."],
   "substitution": null OR { "asked": "the entity the prompt asked about", "used": "the entity you are actually reporting on", "reason": "one short clause saying why" },
-  "scopeAdded": null OR { "scope": "the restriction you added, e.g. \\"the most recent complete month\\"", "reason": "one short clause saying why" }
+  "scopeAdded": null OR { "scope": "the restriction you added, e.g. \\"the most recent complete month\\"", "reason": "one short clause saying why" },
+  "missingPeriod": null OR "a month or quarter named without a year whose ${year} occurrence has no data, in English, e.g. \\"November ${year}\\""
 }
 
 ${replenishmentNote}
@@ -510,6 +518,8 @@ Pick the category that best matches what the investigation prompt is actually ab
         // declared here and carried structurally rather than inferred later.
         substitution: asDeparture(parsed.substitution, ['asked', 'used']),
         scopeAdded: asDeparture(parsed.scopeAdded, ['scope']),
+        missingPeriod: typeof parsed.missingPeriod === 'string' && parsed.missingPeriod.trim()
+          ? parsed.missingPeriod.trim().slice(0, 60) : null,
       };
     } catch (err) {
       lastErr = err;
@@ -1133,7 +1143,19 @@ async function investigate(datasetId, userId, prompt, jobId = null) {
   progress.start(jobId);
   const actualPrompt = prompt && prompt.trim() ? prompt.trim() : await proposeInvestigationPrompt(datasetId, userId, config);
 
-  const { category, dataQuestion, spec, substitution, scopeAdded } = await planQuestion(datasetId, config, actualPrompt, userId);
+  const { category, dataQuestion, spec, substitution, scopeAdded, missingPeriod } = await planQuestion(datasetId, config, actualPrompt, userId);
+
+  // A month named without a year is that month of THIS year. When this year's
+  // has no data, say so and ask for the year — never answer about another one.
+  if (missingPeriod) {
+    const [from, through] = await Promise.all([getDataFromDate(datasetId), getDataThroughDate(datasetId)]);
+    const span = from && through ? ` (${from} – ${through})` : '';
+    const err = new Error(/[֐-׿]/.test(actualPrompt)
+      ? `אין נתונים עבור ${missingPeriod}${span}. ציינו את השנה בשאלה.`
+      : `There is no data for ${missingPeriod}${span}. Please name the year in the question.`);
+    err.status = 422;
+    throw err;
+  }
 
   progress.set(jobId, 'query', dataQuestion);
 

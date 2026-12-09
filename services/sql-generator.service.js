@@ -1116,6 +1116,7 @@ LIMIT 20
    */
   _buildDataRecencySection(schemaName, dataThroughDate) {
     if (!dataThroughDate) return '';
+    const year = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }).slice(0, 4);
     return `
 
 ## ⏱ DATA RECENCY — ANCHOR EVERY RELATIVE DATE TO THIS
@@ -1127,7 +1128,9 @@ This is a periodic export, not a live feed. \`CURRENT_DATE\` is NOT the end of t
 - WRONG: \`WHERE d >= CURRENT_DATE - INTERVAL '4 weeks'\`
 - RIGHT: \`WHERE d >= DATE '${dataThroughDate}' - INTERVAL '4 weeks' AND d <= DATE '${dataThroughDate}'\`
 
-Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison. "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.`;
+Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison. "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.
+
+**A month or quarter named WITHOUT a year ("in November", "בנובמבר", "Q3") means that month or quarter of the current year, ${year} — never another year, even when the data also holds it.** If that period of ${year} has no data (it starts after ${dataThroughDate}), still query it for ${year} and say in the explanation: "There is no data for <month> ${year} — please name the year." Do not answer about an earlier year instead.`;
   }
 
   /**
