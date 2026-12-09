@@ -124,6 +124,7 @@ facts scan). A month of \`mv_sales_monthly_item\` is an acceptable proxy for
 | \`${schemaName}.mv_sales_monthly_item\` | month × item | ~1-2M | item questions WITH a period |
 | \`${schemaName}.mv_sales_item_total\` | item (lifetime) | ~139k | "top N items" with NO period |
 | \`${schemaName}.mv_sales_monthly_category\` | month × category | ~1k | category and margin questions |
+| \`${schemaName}.mv_sales_monthly_store_supplier\` | month × store × supplier | ~300k | sales by supplier, for one store or for all stores |
 | \`${schemaName}.mv_store_inventory\` | store × item | ~2.9M | stock on hand in stores |
 | \`${schemaName}.mv_warehouse_inventory\` | item | ~10k | central warehouse stock and its value |
 | \`${schemaName}.mv_open_orders\` | order line | ~8k | open customer / purchase orders |
@@ -132,6 +133,12 @@ Each sales view carries \`total_qty\`, \`revenue_list_ex_vat\` and
 \`profit_list_ex_vat\`; the item and category views also carry \`item_name\`,
 \`category\`, \`subcategory\`, \`item_family\` and \`supplier\`, already
 deduplicated — so a top-items query needs NO join to \`items\` at all.
+
+**Sales by supplier** — for a store ("סניף רמלה לוד לפי ספק") or overall —
+read \`mv_sales_monthly_store_supplier\` (\`month\`, \`store_number\`,
+\`store_name\`, \`supplier\`, \`total_qty\`, \`revenue_list_ex_vat\`,
+\`profit_list_ex_vat\`). Filter the store by \`store_name ILIKE\` and the month
+range on \`month\`. Never join \`facts\` to \`items\` for this: it times out.
 
 The non-sales views have their OWN column names — do not assume the item
 master's names carry over:

@@ -73,6 +73,7 @@ that data is not in this dataset rather than substituting something adjacent.
 - \`mv_sales_monthly_item\` — per month × item (with name and category)
 - \`mv_sales_item_total\` — lifetime per item; use for "top N items" with no period
 - \`mv_sales_monthly_category\` — per month × category, for margin questions
+- \`mv_sales_monthly_store_supplier\` — per month × store × supplier, for sales by supplier
 - \`mv_store_inventory\` / \`mv_warehouse_inventory\` — current stock
 - \`mv_open_orders\` — customer and purchase orders together
 

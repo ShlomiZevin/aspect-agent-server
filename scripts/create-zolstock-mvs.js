@@ -44,7 +44,7 @@
  *
  * Building logic lives in scripts/lib/mv-builder.js; this file is the list.
  *
- * Run: node scripts/create-zolstock-mvs.js
+ * Run: node scripts/create-zolstock-mvs.js [view_name]   (a name builds that one view only)
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
@@ -213,6 +213,30 @@ function mvs(schema) {
       indexes: [{ name: 'uq_mv_sales_monthly_category', col: 'month, category', unique: true }],
     },
 
+    // ── mv_sales_monthly_store_supplier — month × store × supplier (~300k) ──
+    // "Sales of branch X by supplier" (task #108). Without it that question
+    // grouped every sales row in facts by store and the item's supplier, and
+    // timed out at 15s every time.
+    {
+      name: 'mv_sales_monthly_store_supplier',
+      sql: `
+        SELECT DATE_TRUNC('month', s.row_date)::date AS month,
+               s.store_number,
+               st.store_name,
+               COALESCE(s.supplier, '(ללא ספק)') AS supplier,
+               SUM(s.qty_sold)              AS total_qty,
+               SUM(s.revenue_list_ex_vat)   AS revenue_list_ex_vat,
+               SUM(s.profit_list_ex_vat)    AS profit_list_ex_vat
+          FROM (${SALES(schema)}) s
+          LEFT JOIN ${schema}.stores st ON st.store_number = s.store_number
+         WHERE s.row_date IS NOT NULL
+         GROUP BY 1, 2, 3, 4`,
+      indexes: [
+        { name: 'uq_mv_sales_monthly_store_supplier', col: 'month, store_number, supplier', unique: true },
+        { name: 'idx_mv_sales_monthly_store_supplier_store', col: 'store_number, month' },
+      ],
+    },
+
     // ── mv_store_inventory — store × item stock (~2.9M rows) ──────────────────
     // Since FactT every store-inventory row carries an item key (before, 85%
     // had none and were excluded).
@@ -303,8 +327,10 @@ function mvs(schema) {
   ];
 }
 
-async function createMVs(targetSchema, emitLog) {
+async function createMVs(targetSchema, emitLog, only = null) {
   const schema = targetSchema || SCHEMA;
+  const list = mvs(schema).filter(mv => !only || mv.name === only);
+  if (list.length === 0) throw new Error(`No view named ${only}`);
   const log = emitLog
     ? (msg) => emitLog('creating_mvs', msg)
     : (msg) => console.log(msg);
@@ -312,7 +338,7 @@ async function createMVs(targetSchema, emitLog) {
   await createMVsForSchema({
     pool: getPool(),
     schema,
-    mvs: mvs(schema),
+    mvs: list,
     statementTimeoutMs: 3600000, // 60 min per view
     log,
   });
@@ -321,7 +347,7 @@ async function createMVs(targetSchema, emitLog) {
 }
 
 if (require.main === module) {
-  createMVs().catch(e => { console.error(e.message); process.exit(1); });
+  createMVs(null, null, process.argv[2] || null).catch(e => { console.error(e.message); process.exit(1); });
 }
 
 module.exports = { createMVs, mvs, VAT };
