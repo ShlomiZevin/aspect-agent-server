@@ -165,7 +165,7 @@ function validateResultSet(rs, brief, errors) {
         else checkFieldRef(m.field, 'measure field');
       }
       if (!isBilingual(m?.label)) errors.push(`${mw}: label must carry both en and he`);
-      if (m?.format !== undefined && !FORMATS.includes(m.format)) errors.push(`${mw}: bad format`);
+      if (m?.format !== undefined && !FORMATS.includes(m.format)) errors.push(`${mw}: bad format '${m.format}' — use one of ${FORMATS.join('/')}`);
     }
     if (rs.select?.length) errors.push(`${where}: select and aggregate are mutually exclusive — groupBy IS the row identity`);
   } else {
@@ -186,7 +186,7 @@ function validateResultSet(rs, brief, errors) {
       if (!c?.id || !ID_RE.test(c.id)) errors.push(`${cw}: id must be a lowercase identifier`);
       if (baseCols.has(c?.id) || sourceFields.has(c?.id)) errors.push(`${cw}: id collides with an existing column`);
       if (!isBilingual(c?.label)) errors.push(`${cw}: label must carry both en and he`);
-      if (c?.format !== undefined && !FORMATS.includes(c.format)) errors.push(`${cw}: bad format`);
+      if (c?.format !== undefined && !FORMATS.includes(c.format)) errors.push(`${cw}: bad format '${c.format}' — use one of ${FORMATS.join('/')}`);
       if (typeof c?.expr !== 'string') errors.push(`${cw}: expr must be a string`);
       else validateExprOver(c.expr, baseCols, cw, errors);
     }
@@ -246,8 +246,8 @@ function validateBlock(block, i, spec, brief, errors) {
         errors.push(`${cw}: countWhere requires a where condition`);
       }
       if (card?.where !== undefined) validateExprOver(card.where, cols, `${cw} where`, errors, { condition: true });
-      if (card?.tone !== undefined && !TONES.includes(card.tone)) errors.push(`${cw}: bad tone`);
-      if (card?.format !== undefined && !FORMATS.includes(card.format)) errors.push(`${cw}: bad format`);
+      if (card?.tone !== undefined && !TONES.includes(card.tone)) errors.push(`${cw}: bad tone '${card.tone}' — use one of ${TONES.join('/')}`);
+      if (card?.format !== undefined && !FORMATS.includes(card.format)) errors.push(`${cw}: bad format '${card.format}' — use one of ${FORMATS.join('/')}`);
     }
   }
 
