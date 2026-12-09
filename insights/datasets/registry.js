@@ -26,6 +26,7 @@ const thestock = require('../../services/db.thestock');
 const zolstock = require('../../services/db.zolstock');
 const tevanaot = require('../../services/db.tevanaot');
 const superhist = require('../../services/db.superhist');
+const bigud = require('../../services/db.bigud');
 const aspect = require('../../services/db.aspect');
 const realestate = require('../../services/db.realestate');
 
@@ -252,6 +253,34 @@ const REGISTRY = {
       'Main risks for the next 6 months',
       'Which stores are declining fastest',
       'Which shoe models are overstocked',
+    ],
+  },
+  bigud: {
+    id: 'bigud',
+    about: 'Clothing retail chain. Sales, items, stores, categories and stock.',
+    schemaName: 'bigud',
+    getPool: bigud.getPool,
+    defaultMeta: {
+      name: 'Bigud',
+      description: 'AI-powered business intelligence for ביגוד, a clothing retail chain — sales, profit, stores, categories, stock, club.',
+      logoText: 'BG',
+      gradientFrom: '#1E3A8A',
+      gradientTo: '#DB2777',
+    },
+    defaultBrandLabel: 'ביגוד, a clothing retail chain',
+    // Task #118, main model (ראשי). The how-to lives in
+    // services/schema-rules/bigud.rules.js; this says what can be asked.
+    defaultDataModelDescription: 'a wide Qlik facts table whose sales lines are pre-aggregated into materialized views by day (mv_sales_daily), day x store (mv_sales_daily_store), day x store x category (mv_sales_daily_category) and day x item (mv_sales_daily_item), joined to products (department, division, gender, brand, supplier, season) and stores (region, sales area). Measures: revenue ex VAT and incl. VAT, gross profit, cost of goods, margin %, units sold, receipts, basket (incl. VAT, the client\'s own measure), items per receipt, returns, club members\' share of sales, current stock units and value, monthly store sales targets (incl. VAT). Dimensions: date (day/week/month/quarter/year), store, region, category, department, item, model, gender, brand, club member vs unidentified, same-store flag. IMPORTANT: only the last 24 months are loaded, so year-on-year works only for the latest 12 months. Stock is a current snapshot with no history. Targets exist per store and month only, never per item or category. There are no customer names. The club join and renewal fees are sold as items and must not appear in item rankings.',
+    defaultBootstrapPrompts: [
+      'Which stores are furthest behind their sales target this month, and why',
+      'Which categories have the steepest margin decline recently',
+      'Which items tie up the most stock value with the slowest sell-through',
+      'How is the club members\' share of sales trending, and which stores lead or lag',
+    ],
+    defaultExamplePrompts: [
+      'Main risks for the next 6 months',
+      'Which stores will miss this month\'s target',
+      'Which category has the steepest revenue decline',
     ],
   },
   aspect: {
