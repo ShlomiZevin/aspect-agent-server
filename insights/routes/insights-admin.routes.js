@@ -4,6 +4,7 @@
  * in this codebase (not linked from public nav) — nothing new introduced here.
  *
  * Endpoints:
+ *   GET  /api/admin/intelligence/agents                            — the Aspect agents for the All screen: registered datasets with an active agents row
  *   GET  /api/admin/intelligence/datasets                          — every registered dataset (enabled or not) + config + insight counts + usage (conversations, Otto / MCP apps)
  *   GET  /api/admin/intelligence/datasets/:id/overview             — one project's Overview page: usage, apps, data range + last load cycle, newest insights
  *   GET  /api/admin/intelligence/datasets/:id/conversations        — its real chat conversations (test traffic excluded), most recent first
@@ -27,7 +28,10 @@
  */
 
 const express = require('express');
+const { and, desc, eq, inArray } = require('drizzle-orm');
 const router = express.Router();
+const db = require('../../services/db.pg');
+const { agents } = require('../../db/schema');
 const registry = require('../datasets/registry');
 const intelligenceConfigService = require('../services/intelligence-config.service');
 const investigationService = require('../services/investigation.service');
@@ -69,6 +73,38 @@ router.get('/datasets', async (_req, res) => {
     res.json({ datasets });
   } catch (err) {
     handleError(res, err, 'datasets list');
+  }
+});
+
+/**
+ * The Aspect agents, for the All screen (task #123): every registered
+ * Intelligence dataset that has an active row in the `agents` table, newest
+ * first. The registry is what makes an agent an Aspect one — the same database
+ * still holds other platforms' agents, and none of them has an Intelligence
+ * dataset, so none of them can appear here.
+ */
+router.get('/agents', async (_req, res) => {
+  try {
+    const rows = await db.getDrizzle()
+      .select({ id: agents.id, slug: agents.urlSlug, name: agents.name })
+      .from(agents)
+      .where(and(eq(agents.isActive, true), inArray(agents.urlSlug, registry.all().map(e => e.id))))
+      .orderBy(desc(agents.id));
+    const configs = new Map((await intelligenceConfigService.getAllConfigs()).map(c => [c.id, c]));
+    res.json({
+      agents: rows.map(row => {
+        const entry = registry.get(row.slug);
+        return {
+          slug: row.slug,
+          name: row.name,
+          about: entry.about || entry.defaultMeta.description,
+          demo: Boolean(entry.demo),
+          intelligence: Boolean(configs.get(row.slug)?.enabled),
+        };
+      }),
+    });
+  } catch (err) {
+    handleError(res, err, 'agents list');
   }
 });
 

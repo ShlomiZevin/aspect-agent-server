@@ -11,6 +11,12 @@
  * Adding a 7th dataset later: add one entry here (reusing its existing
  * services/db.<id>.js pool getter) — nothing else needs to change for it to
  * show up in the admin panel and, once enabled there, in the public product.
+ *
+ * This registry is also the list of Aspect agents: adding a customer means
+ * adding its Intelligence (Shlomi, 2026-12-08), so the All screen
+ * (/api/admin/intelligence/agents) lists exactly these entries that have an
+ * active `agents` row. `about` is that screen's one-line "what is this client";
+ * `demo: true` puts an entry under Demos instead of client data agents.
  */
 
 const hypertoy = require('../../services/db.hypertoy');
@@ -30,6 +36,7 @@ const SUPERHIST_DATA_MODEL = "an online grocery order model: orders joined to th
 const REGISTRY = {
   hypertoy: {
     id: 'hypertoy',
+    about: 'Toy retail chain. Sales, profit, inventory and customers.',
     schemaName: 'hypertoy',
     getPool: hypertoy.getPool,
     defaultMeta: {
@@ -55,6 +62,7 @@ const REGISTRY = {
   },
   zer4u: {
     id: 'zer4u',
+    about: 'Flower shop chain. Sales, stock and branch performance.',
     schemaName: 'zer4u',
     getPool: zer4u.getPool,
     defaultMeta: {
@@ -80,6 +88,7 @@ const REGISTRY = {
   },
   newdeli: {
     id: 'newdeli',
+    about: 'Fast-food chain. Orders, branches and revenue.',
     schemaName: 'newdeli',
     getPool: newdeli.getPool,
     defaultMeta: {
@@ -105,6 +114,7 @@ const REGISTRY = {
   },
   thestock: {
     id: 'thestock',
+    about: 'Retail chain, sister brand of Hyper Toy. Customers, payments, products and stock.',
     schemaName: 'thestock',
     getPool: thestock.getPool,
     defaultMeta: {
@@ -133,6 +143,7 @@ const REGISTRY = {
   },
   superhist: {
     id: 'superhist',
+    about: 'The Social Supermarket. Orders, products, members and subsidy.',
     schemaName: 'superhist',
     getPool: superhist.getPool,
     defaultMeta: {
@@ -186,6 +197,7 @@ const REGISTRY = {
   },
   zolstock: {
     id: 'zolstock',
+    about: 'Discount retail chain. Sales, stock, items and stores.',
     schemaName: 'zolstock',
     getPool: zolstock.getPool,
     defaultMeta: {
@@ -215,6 +227,7 @@ const REGISTRY = {
   },
   tevanaot: {
     id: 'tevanaot',
+    about: 'Footwear retailer (shoes). Sales, models, stores and inventory.',
     schemaName: 'tevanaot',
     getPool: tevanaot.getPool,
     defaultMeta: {
@@ -243,6 +256,8 @@ const REGISTRY = {
   },
   aspect: {
     id: 'aspect',
+    about: 'Demo with made-up data: TechZone electronics, an FMCG chain and a fashion chain.',
+    demo: true,
     schemaName: 'aspect',
     getPool: aspect.getPool,
     defaultMeta: {
@@ -288,6 +303,8 @@ const REGISTRY = {
   },
   realestate: {
     id: 'realestate',
+    about: 'Demo with made-up data: Ofek Development, a residential developer. Leads, buyers, apartments.',
+    demo: true,
     schemaName: 'realestate',
     getPool: realestate.getPool,
     defaultMeta: {
