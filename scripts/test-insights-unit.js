@@ -244,6 +244,35 @@ check(
   '+₪465.1K'
 );
 
+console.log('\nfan-out self-join ───────────────────────────────────────');
+const { findFanOutSelfJoin } = require('../services/data-query.service');
+// Live 2026-12-10: daily November rows joined to daily October rows -> x31.
+check(
+  'period self-join on a daily table is flagged',
+  findFanOutSelfJoin(`SELECT nov.store_name, SUM(nov.revenue) AS nov_rev, SUM(oct.revenue) AS oct_rev
+    FROM zolstock.mv_sales_daily_store nov
+    LEFT JOIN zolstock.mv_sales_daily_store oct ON nov.store_number = oct.store_number AND oct.row_date >= DATE '2026-10-01'
+    WHERE nov.row_date >= DATE '2026-11-01' GROUP BY 1`),
+  'zolstock.mv_sales_daily_store'
+);
+check(
+  'one CTE per period, then a join, is not flagged',
+  findFanOutSelfJoin(`WITH nov AS (SELECT s, SUM(r) r FROM x.d WHERE row_date >= DATE '2026-11-01' GROUP BY s),
+    oct AS (SELECT s, SUM(r) r FROM x.d WHERE row_date < DATE '2026-11-01' GROUP BY s)
+    SELECT n.s, n.r, o.r FROM nov n LEFT JOIN oct o ON o.s = n.s`),
+  null
+);
+check(
+  'a self-join that also matches dates is not flagged',
+  findFanOutSelfJoin('SELECT SUM(a.x) FROM s.t a JOIN s.t b ON a.store = b.store AND a.row_date = b.row_date'),
+  null
+);
+check(
+  'a fact-to-dimension join is not flagged',
+  findFanOutSelfJoin('SELECT SUM(f.x) FROM s.facts f JOIN s.stores st ON st.id = f.store_id GROUP BY 1'),
+  null
+);
+
 console.log('\nranked_list bar widths ──────────────────────────────────');
 check(
   'bar widths are computed from the values, relative to the top item',

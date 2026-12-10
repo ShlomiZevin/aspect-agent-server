@@ -10,6 +10,38 @@ const QUERY_TIMEOUT_MS = parseInt(process.env.QUERY_TIMEOUT_MS || '15000');
 const SCHEMA_RE = /^[a-z0-9_]+$/i;
 const TABLE_RE  = /^[a-z0-9_]+$/i;
 
+const TABLE_REF = /\b(FROM|JOIN)\s+([a-z_]\w*\.[a-z_]\w*)(?:\s+(?:AS\s+)?(?!(?:ON|JOIN|WHERE|LEFT|RIGHT|INNER|FULL|CROSS|GROUP|ORDER|LIMIT)\b)([a-z_]\w*))?/gi;
+const DATE_LIKE = /(date|day|month|week|year|period)/i;
+
+/**
+ * Returns the table name when the SQL joins a table to ITSELF in one FROM
+ * clause on a key with no date equality, then aggregates — the fan-out that
+ * multiplies every SUM by the rows per key on the other side. Caught live
+ * 2026-12-10: "top 5 stores, Nov vs Oct" joined daily rows of November to
+ * daily rows of October on store_number, reporting ₪39.5M for a store whose
+ * real November was ₪1.27M (x31). Aggregating each period in its own CTE and
+ * then joining is the correct shape and is not flagged.
+ */
+function findFanOutSelfJoin(sql) {
+  const text = String(sql || '');
+  if (!/\b(SUM|COUNT|AVG)\s*\(/i.test(text)) return null;
+  const refs = [...text.matchAll(TABLE_REF)].map(m => ({
+    kind: m[1].toUpperCase(), table: m[2].toLowerCase(), alias: m[3] || null, start: m.index, end: m.index + m[0].length,
+  }));
+  for (let i = 0; i < refs.length; i++) {
+    for (let j = i + 1; j < refs.length; j++) {
+      const a = refs[i], b = refs[j];
+      if (b.kind !== 'JOIN' || a.table !== b.table) continue;
+      // Same FROM clause: no subquery or CTE boundary in between.
+      if (/\bSELECT\b|\)/i.test(text.slice(a.end, b.start))) continue;
+      const on = (text.slice(b.end).match(/^\s+ON\s+([\s\S]*?)(?=\b(?:LEFT|RIGHT|INNER|FULL|CROSS|JOIN|WHERE|GROUP|ORDER|LIMIT)\b|\)|;|$)/i) || [])[1] || '';
+      const datesMatched = [...on.matchAll(/\w+\.(\w+)\s*=\s*\w+\.(\w+)/g)].some(m => DATE_LIKE.test(m[1]) && DATE_LIKE.test(m[2]));
+      if (!datesMatched) return b.table;
+    }
+  }
+  return null;
+}
+
 /**
  * Data Query Service
  *
@@ -144,6 +176,16 @@ class DataQueryService {
         console.log(`   [attempt ${attempt}] Generated SQL (confidence: ${confidence}): ${sql}`);
         // Safety guard: sql-generator validates too, but enforce here as the last line of defence
         this._validateSQL(sql);
+        // A fan-out self-join runs fine and returns plausible, multiplied
+        // numbers — nothing downstream can tell. Sent back for a rewrite while
+        // attempts remain; the last attempt runs as written rather than fail.
+        const selfJoin = findFanOutSelfJoin(sql);
+        if (selfJoin && attempt < MAX_ATTEMPTS) {
+          console.log(`   [attempt ${attempt}] Fan-out self-join on ${selfJoin}, asking for a rewrite`);
+          prevError = `Your query joins ${selfJoin} to itself on a key without matching dates, then aggregates. Every row of one side is repeated for every matching row of the other (a daily table: ~30x per month), so every SUM is multiplied. Aggregate each period on its own first — one CTE per period grouped by the key, then join the CTEs — or use one pass with SUM(x) FILTER (WHERE date BETWEEN ...) per period.`;
+          prevSql = sql;
+          continue;
+        }
         // Ensure the query can't return more rows than the caller allows
         sql = this._enforceLimit(sql, maxRows);
       } catch (error) {
@@ -556,3 +598,4 @@ class DataQueryService {
 const instance = new DataQueryService();
 module.exports = instance;
 module.exports.DataQueryService = DataQueryService;
+module.exports.findFanOutSelfJoin = findFanOutSelfJoin;
