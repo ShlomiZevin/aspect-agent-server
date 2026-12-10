@@ -1152,14 +1152,18 @@ Respond with ONLY a JSON object: { "prompt": "the new investigation request, one
  * text box involved), proposeInvestigationPrompt() picks the angle instead.
  * @returns {Promise<Object>} the new InsightDetail-shaped record (with id)
  */
-async function investigate(datasetId, userId, prompt, jobId = null) {
-  const entry = getDatasetEntry(datasetId);
+async function enabledConfig(datasetId) {
   const config = await intelligenceConfigService.getConfig(datasetId);
   if (!config.enabled) {
     const err = new Error(`Aspect Intelligence is not enabled for dataset: ${datasetId}`);
     err.status = 404;
     throw err;
   }
+  return config;
+}
+
+async function investigate(datasetId, userId, prompt, jobId = null) {
+  const config = await enabledConfig(datasetId);
 
   // Captured before actualPrompt overwrites an empty prompt with Aspect's own
   // proposed angle — the History page needs to tell "I asked this" apart
@@ -1169,6 +1173,105 @@ async function investigate(datasetId, userId, prompt, jobId = null) {
   progress.start(jobId);
   const actualPrompt = prompt && prompt.trim() ? prompt.trim() : await proposeInvestigationPrompt(datasetId, userId, config);
 
+  const insight = await runPipeline({ datasetId, userId, config, actualPrompt, origin, jobId });
+  await store.insert(datasetId, userId, insight);
+  progress.finish(jobId);
+  return insight;
+}
+
+/** How many earlier versions a report keeps (task #124). */
+const MAX_REPORT_VERSIONS = 10;
+
+/**
+ * "Update the report" (task #124): the same report, rebuilt with the user's
+ * change, through the same plan -> query -> synthesize -> verify pipeline and
+ * the same guards as a new report. The previous version is kept in
+ * `versions`; the id, the place in the history and the tracked state stay.
+ * A failure (no data for the change, impossible result) throws before
+ * anything is written, so the report stays as it was.
+ */
+async function revise(datasetId, userId, insightId, instruction, jobId = null) {
+  const config = await enabledConfig(datasetId);
+  const change = String(instruction || '').trim();
+  if (!change) {
+    const err = new Error('Say what should change in the report.');
+    err.status = 400;
+    throw err;
+  }
+  let current = await store.getById(datasetId, userId, insightId);
+  // COPY-ON-UPDATE, like setTracked's copy-on-save: a shared suggestion is
+  // everyone's, so the update goes to this user's own copy. The copy is only
+  // written once the update succeeded.
+  let isCopy = false;
+  if (!current && userId !== BOOTSTRAP_USER_ID) {
+    const shared = await store.getById(datasetId, BOOTSTRAP_USER_ID, insightId);
+    if (shared) {
+      current = {
+        ...shared,
+        id: `saved-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        seededFrom: shared.id,
+        origin: 'proposed',
+        tracked: false,
+        createdAt: Date.now(),
+      };
+      isCopy = true;
+    }
+  }
+  if (!current) {
+    const err = new Error(`Unknown insight: ${insightId}`);
+    err.status = 404;
+    throw err;
+  }
+
+  progress.start(jobId);
+  // The question the report answers, before any change: a revision of a
+  // revision builds on the original question plus every change since.
+  const basePrompt = current.revision?.basePrompt || current.evidence?.prompt || current.title;
+  const changes = [...(current.revision?.changes || []), change];
+  // The write-up's language is decided from the prompt's own words, so the
+  // wrapper around the change is written in the report's language too.
+  const he = /[֐-׿]/.test(`${basePrompt} ${change}`);
+  const many = changes.length > 1;
+  const intro = he
+    ? `הדוח הזה כבר קיים והמשתמש ביקש לעדכן אותו. יש להחיל ${many ? 'את השינויים הבאים, לפי הסדר,' : 'את השינוי הבא'} ולהשאיר את כל השאר כפי שהיה:`
+    : `This report already exists; the user asked to update it. Apply ${many ? 'these changes, in order,' : 'this change'} and keep everything else as it was:`;
+  const answered = current.evidence?.dataQuestion
+    ? (he ? `\n(הגרסה הנוכחית ענתה על: "${current.evidence.dataQuestion}".)` : `\n(The current version answered: "${current.evidence.dataQuestion}".)`)
+    : '';
+  const actualPrompt = `${basePrompt}\n\n${intro}\n${changes.map(c => `- ${c}`).join('\n')}${answered}`;
+
+  const next = await runPipeline({ datasetId, userId, config, actualPrompt, origin: current.origin, jobId });
+  const { versions = [], ...previous } = current;
+  const version = (current.version || 1) + 1;
+  const updated = {
+    ...next,
+    id: current.id,
+    createdAt: current.createdAt,
+    updatedAt: Date.now(),
+    tracked: current.tracked,
+    trackedOrder: current.trackedOrder,
+    ...(current.seededFrom ? { seededFrom: current.seededFrom } : {}),
+    // A new version is news even on a report already opened.
+    viewed: false,
+    version,
+    revision: { basePrompt, changes },
+    versions: [...versions, { ...previous, version: current.version || 1 }].slice(-MAX_REPORT_VERSIONS),
+  };
+  if (isCopy) {
+    await store.insert(datasetId, userId, updated);
+  } else {
+    await store.updateInsight(datasetId, userId, insightId, row => {
+      for (const k of Object.keys(row)) delete row[k];
+      Object.assign(row, updated);
+    });
+  }
+  progress.finish(jobId);
+  return updated;
+}
+
+/** Plan -> query -> synthesize -> verify; returns the insight, writes nothing. */
+async function runPipeline({ datasetId, userId, config, actualPrompt, origin, jobId }) {
+  const entry = getDatasetEntry(datasetId);
   const { category, dataQuestion, spec, substitution, scopeAdded, undatedPeriod } = await planQuestion(datasetId, config, actualPrompt, userId);
 
   // A month named without a year is that month of THIS year. When this year's
@@ -1435,9 +1538,6 @@ async function investigate(datasetId, userId, prompt, jobId = null) {
       },
     },
   };
-
-  await store.insert(datasetId, userId, insight);
-  progress.finish(jobId);
 
   return insight;
 }
@@ -1718,7 +1818,7 @@ module.exports = {
   // detectSuspiciousResult / reconcileImpactValue are exported for the unit
   // battery. No route calls this.
   __getReplenishmentRowsForTest: getReplenishmentRows,
-  investigate, listGenerated, listGeneratedAll, getGeneratedById, deleteGenerated, deleteGeneratedAny,
+  investigate, revise, listGenerated, listGeneratedAll, getGeneratedById, deleteGenerated, deleteGeneratedAny,
   setTrackedAny, markViewed, bootstrap, listTracked, setTracked, reorderTracked, generateActionPlan,
   classifyPrompt, setDataReloadService,
   /** Real stage progress for a running investigation — see investigation-progress.service.js. */

@@ -43,15 +43,19 @@ const intelligenceConfigService = require('../services/intelligence-config.servi
 function toSummary(insight) {
   const { id, category, categoryLabel, tag, confidence, confidenceLabel, foundAgo, headline,
     impactValue, impactLabel, impactDirection, ctaLabel, chart, isGenerated, tracked,
-    createdAt, origin, viewed, evidence } = insight;
+    createdAt, origin, viewed, evidence, revision, version } = insight;
   return {
     id, category, categoryLabel, tag, confidence, confidenceLabel, foundAgo, headline,
     impactValue, impactLabel, impactDirection, ctaLabel, isGenerated, tracked,
     // My Reports (11a) / Report history (12a) fields — see
     // investigation.service.js's migrateLegacyBlocks for defaults on older
     // records. askedPrompt is what the user actually typed (or, for an
-    // Aspect-proposed report, what Aspect chose to investigate).
-    createdAt, origin, viewed, askedPrompt: evidence?.prompt || headline, shared: !!insight.shared,
+    // Aspect-proposed report, what Aspect chose to investigate). An updated
+    // report (#124) ran its question plus the changes; what was asked is
+    // still the original question.
+    createdAt, origin, viewed,
+    askedPrompt: revision?.basePrompt || evidence?.prompt || headline, shared: !!insight.shared,
+    ...(version > 1 ? { version } : {}),
     chartPreview: { categories: chart.categories, series: chart.series.map(s => ({ key: s.key, points: s.points, color: s.color, dashed: !!s.dashed })) },
   };
 }
@@ -341,6 +345,33 @@ router.post('/:datasetId/investigate', async (req, res) => {
   } catch (err) {
     require('../services/investigation-progress.service').fail(jobId, err.message);
     handleError(res, err, 'investigate');
+  }
+});
+
+// "Update the report" (task #124): the same report, rebuilt with the change
+// the user typed, through the same pipeline and the same progress polling as
+// /investigate. `prompt` is the change. The id stays — except for a shared
+// suggestion, which is updated as the user's own copy under a new id.
+router.post('/:datasetId/:insightId/revise', async (req, res) => {
+  const change = ((req.body && req.body.prompt) || '').trim();
+  const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId.slice(0, 64) : null;
+
+  try {
+    await requireEnabled(req.params.datasetId);
+    const userId = requireUserId(req.body?.userId);
+    const insight = await investigationService.revise(req.params.datasetId, userId, req.params.insightId, change, jobId);
+    res.json({
+      prompt: change,
+      status: 'ready',
+      resultLabel: insight.title,
+      findingsCount: 1,
+      combinedImpactLabel: insight.impactValue,
+      insightIds: [insight.id],
+      version: insight.version,
+    });
+  } catch (err) {
+    require('../services/investigation-progress.service').fail(jobId, err.message);
+    handleError(res, err, 'revise');
   }
 });
 
