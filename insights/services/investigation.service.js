@@ -638,9 +638,11 @@ Respond with ONLY a JSON object with this exact shape (all string fields, ₪ fo
 
 The top-level "chart" field is separate from "blocks" — it's always a small, simple preview used only on the insight's list-view card, so still fill it in even if you don't choose a "chart" block for the detail page. Inside "blocks", the only place you may reason beyond the literal query result is a "scenarios" block's good/neutral/negative values (forward-looking projections — keep them plausible and proportionate to the real current figure). Every other field, in every block, must trace back to the actual data provided.
 
-ARITHMETIC SELF-CHECK before finalizing "impactValue" (and any total figure in "headline"/"title"): if it represents a combined/aggregate total across several items (e.g. "N stores/families... ₪X total"), and you are ALSO listing those same individual items in a block (ranked_list/comparison), ₪X MUST equal the literal sum of the individual item values you put in that block — actually add them up, don't estimate. A frequent real mistake is citing a bigger, rounder headline total (e.g. including borderline/excluded items) while the block only lists the narrower set that supports it — pick ONE consistent set of items and make every figure describing it agree exactly.
+ARITHMETIC SELF-CHECK before finalizing "impactValue" (and any total figure in "headline"/"title"): if it represents a combined/aggregate total across several items (e.g. "N stores/families... ₪X total"), and you are ALSO listing those same individual items in a block (ranked_list/comparison), ₪X MUST equal the literal sum of the individual item values you put in that block — write it as {{calc: a + b + ...}} so code adds them, never your own estimate. A frequent real mistake is citing a bigger, rounder headline total (e.g. including borderline/excluded items) while the block only lists the narrower set that supports it — pick ONE consistent set of items and make every figure describing it agree exactly.
 
 THE IMPACT FIGURE IS WRITTEN ONCE. State it only in "impactValue". Wherever "headline", "title", a "stat_callout" value or any other text restates that SAME figure, write the literal token {{impactValue}} in place of the number — code re-checks "impactValue" against the items you listed and then fills every {{impactValue}} with the verified figure, so your sentences can never disagree with it. Example headline: "5 products sell below cost, eroding {{impactValue}} of gross profit". Use the token ONLY for the impactValue figure itself; write every other number (counts, percentages, individual item values) as normal digits. The token is language-neutral — use it exactly as written in Hebrew text too.
+
+NEVER ADD UP NUMBERS YOURSELF. Any figure you derive rather than copy verbatim from the aggregates — a total of a subset ("the 5 profitable suppliers together"), a difference between two periods, a share — write as {{calc: <expression>}} using the exact aggregate values, e.g. "₪{{calc: 18968.5 + 40143.5 + 156142}}" or "+₪{{calc: 2392835.1 - 1927708.4}}". Code evaluates it and writes the full number with thousands separators (so never put K/M after it). Only digits, + - * / and parentheses inside. This applies everywhere, including "impactValue" and block values.
 
 SOURCE OF NUMBERS — THIS OVERRIDES EVERYTHING ELSE ABOVE: the user message contains a block headed "AUTHORITATIVE AGGREGATES", computed in code over the COMPLETE result set. Those are the only trustworthy totals, per-entity values, rankings and percentages available to you. The raw result rows are a small, arbitrary sample of a much larger result and are there ONLY to show you the shape of the data — reading one raw row as an entity's total, or ranking entities by what you can see in the sample, produces catastrophically wrong findings (a real case: a campaign reported at ₪7,885 whose true total was ₪555,229, and a "top campaign" that was really 20th). Take every figure from the authoritative aggregates. If a number you want to state is not derivable from them, do not state it.`;
 
@@ -1079,9 +1081,52 @@ function bindImpactValue(synthesized) {
   return fill(synthesized);
 }
 
-/** The arithmetic pass and the binding always run together, in this order. */
+/**
+ * CODE DOES THE ADDING. Any figure SYNTHESIZE derives itself — a sum of a
+ * subset, a difference, a ratio — is written as `{{calc: 18968.5 + 40143.5}}`
+ * and evaluated here, so no total on the page is model mental math. Caught
+ * 2026-12-10: "5 profitable suppliers, ₪261,078" listed five addends summing
+ * to ₪262,078, and the rewrite after the fact-check mis-added again.
+ *
+ * Only digits, operators, dots and parentheses are evaluated; anything else
+ * is left as plain text (braces removed) for the verifier to judge.
+ */
+const CALC_TOKEN = /\{\{\s*calc\s*:\s*([^}]*)\}\}/gi;
+const CALC_SAFE = /^[\d.\s+\-*/()]+$/;
+
+function formatCalc(n) {
+  const dp = Math.abs(n) < 100 && !Number.isInteger(n) ? 2 : 0;
+  return n.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+}
+
+function evalCalc(expr) {
+  const clean = String(expr).replace(/,/g, '').trim();
+  if (!clean || !CALC_SAFE.test(clean)) return null;
+  try {
+    const n = Function(`"use strict"; return (${clean});`)();
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function fillCalcTokens(node) {
+  if (typeof node === 'string') {
+    return node.replace(CALC_TOKEN, (_, expr) => {
+      const n = evalCalc(expr);
+      return n === null ? expr.trim() : formatCalc(n);
+    });
+  }
+  if (Array.isArray(node)) return node.map(fillCalcTokens);
+  if (node && typeof node === 'object') {
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, fillCalcTokens(v)]));
+  }
+  return node;
+}
+
+/** The calculation, the arithmetic pass and the binding always run together, in this order. */
 function settleImpactFigure(synthesized, digest) {
-  return bindImpactValue(reconcileImpactValue(synthesized, digest));
+  return bindImpactValue(reconcileImpactValue(fillCalcTokens(synthesized), digest));
 }
 
 // Distinct hues for a genuine multi-series chart (3+ series — e.g. several
@@ -1892,5 +1937,5 @@ module.exports = {
   // 2026-08-07 bugs each of these was fixed for) — not part of the public
   // API surface any route calls into.
   detectSuspiciousResult, looksLikeTimeSeries, reconcileImpactValue, bindImpactValue, settleImpactFigure,
-  normalizeBlocks, withoutBarWidths,
+  normalizeBlocks, withoutBarWidths, fillCalcTokens,
 };

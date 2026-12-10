@@ -244,6 +244,30 @@ check(
   '+₪465.1K'
 );
 
+console.log('\ncalc tokens ─────────────────────────────────────────────');
+const { fillCalcTokens } = require('../insights/services/investigation.service');
+// Live 2026-12-10: five addends summing to 262,078 were stated as 261,078.
+check(
+  'a sum is computed in code, with thousands separators',
+  fillCalcTokens({ value: '₪{{calc: 18968.5 + 40143.5 + 156142 + 30579.57 + 16244.25}}' }).value,
+  '₪262,078'
+);
+check(
+  'a difference between two periods keeps the sign the model wrote',
+  fillCalcTokens({ impactValue: '+₪{{ calc: 2392835.1 - 1927708.4 }}' }).impactValue,
+  '+₪465,127'
+);
+check(
+  'tokens are filled anywhere in the write-up',
+  fillCalcTokens({ blocks: [{ items: [{ sub: 'margin {{calc: 100 * 239924 / 2392835}}%' }] }] }).blocks[0].items[0].sub,
+  'margin 10.03%'
+);
+check(
+  'an expression with anything but numbers and operators is never evaluated',
+  fillCalcTokens('x {{calc: process.exit(1)}}'),
+  'x process.exit(1)'
+);
+
 console.log('\nfan-out self-join ───────────────────────────────────────');
 const { findFanOutSelfJoin } = require('../services/data-query.service');
 // Live 2026-12-10: daily November rows joined to daily October rows -> x31.
