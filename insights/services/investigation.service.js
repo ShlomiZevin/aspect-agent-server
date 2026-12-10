@@ -718,6 +718,19 @@ Raw result rows (JSON, up to ${SAMPLE_LIMIT} — ILLUSTRATIVE SAMPLE ONLY, see a
  * duplicated everywhere the way a JOIN-bug artifact is.
  * @returns {Promise<{verified: boolean, issues: string[]}>}
  */
+/**
+ * A ranked_list item's `pct` is a bar width relative to the top item, not a
+ * share — and normalizeBlocks recomputes it in code anyway. Shown to the
+ * verifier it reads as "100% of the total" and gets rejected (2026-12-10:
+ * "the #1 supplier shows pct=100 but its share is 59.65%"), so it is left out.
+ */
+function withoutBarWidths(blocks) {
+  if (!Array.isArray(blocks)) return blocks;
+  return blocks.map(b => (b?.type === 'ranked_list' && Array.isArray(b.items)
+    ? { ...b, items: b.items.map(({ pct, ...it }) => it) }
+    : b));
+}
+
 async function verifyInsight({ config, queryResult, synthesized, digest, datasetId = null, userId = null }) {
   const { data, rowCount } = queryResult;
   const sampleRows = data.slice(0, SAMPLE_LIMIT);
@@ -749,7 +762,7 @@ Insight to verify:
 headline: ${synthesized.headline}
 title: ${synthesized.title}
 impactValue: ${synthesized.impactValue}
-blocks: ${JSON.stringify(synthesized.blocks)}
+blocks: ${JSON.stringify(withoutBarWidths(synthesized.blocks))}
 chart: ${JSON.stringify(synthesized.chart)}`;
 
   // maxTokens 512 -> 1024 (2026-08-07): caught live via
@@ -920,6 +933,14 @@ function spliceNumber(original, token, newValue) {
  * — only treat it as an aggregate-across-everything claim (the "N stores...
  * ₪X total" shape this function actually targets) when it doesn't.
  */
+/** Every figure a block states as a value (item values, a stat_callout value) — not chart points, not bar widths. */
+function blockFigures(block) {
+  const values = block?.type === 'stat_callout'
+    ? [block.value]
+    : (Array.isArray(block?.items) ? block.items.map(it => it?.value) : []);
+  return values.map(parseNumberToken).filter(Boolean).map(t => t.value);
+}
+
 function reconcileImpactValue(synthesized, digest) {
   if (typeof synthesized.impactValue !== 'string') return synthesized;
   const blocks = Array.isArray(synthesized.blocks) ? synthesized.blocks : [];
@@ -955,6 +976,21 @@ function reconcileImpactValue(synthesized, digest) {
   // numbers in that case. Bail out rather than guess which shape this is.
   const matchesSingleItem = itemValues.some(v => v !== 0 && Math.abs(claimed.value - v) / Math.abs(v) <= 0.05);
   if (matchesSingleItem) return synthesized;
+
+  // impactValue already equal to a figure code computed exactly (a digest
+  // grand total or combined figure), or to one another block states, is a
+  // DIFFERENT quantity from this block's sum/average — leave it. Caught live
+  // 2026-12-10 (#124): "top 5 suppliers, Nov vs Oct" stated the correct
+  // +₪465.1K change (= the revenue_change grand total, and the comparison
+  // block's own figure); the ranked_list held November levels averaging
+  // ₪478.6K, so the change was "corrected" into that average and the verifier
+  // then rejected every rewrite.
+  const known = [
+    ...Object.values(digest?.grandTotals || {}),
+    ...Object.values(digest?.rollups || {}).map(r => r?.value),
+    ...blocks.filter(b => b !== itemBlock).flatMap(blockFigures),
+  ].filter(v => Number.isFinite(v) && v !== 0);
+  if (known.some(v => Math.abs(claimed.value - v) / Math.abs(v) <= 0.02)) return synthesized;
 
   const sum = itemValues.reduce((a, b) => a + b, 0);
   if (sum === 0 || Math.sign(sum) !== Math.sign(claimed.value)) return synthesized; // a sign disagreement is a different, more serious kind of error than a magnitude slip — don't guess at a fix, let VERIFY judge it
@@ -1073,14 +1109,21 @@ function normalizeBlocks(rawBlocks, color, fallbackTitle) {
     .map(b => {
       if (b.type === 'chart') return { type: 'chart', chart: normalizeChart(b, color, fallbackTitle) };
       if (b.type === 'ranked_list') {
+        const items = (b.items || []).slice(0, 10);
+        // Bar widths from the values themselves when every value parses —
+        // the model's own pct is a guess at the same division.
+        const parsed = items.map(it => parseNumberToken(it.value));
+        const top = parsed.every(Boolean) ? Math.max(...parsed.map(t => Math.abs(t.value))) : 0;
         return {
           type: 'ranked_list',
           title: b.title || fallbackTitle,
           unit: b.unit || '',
-          items: (b.items || []).slice(0, 10).map(it => ({
+          items: items.map((it, i) => ({
             label: it.label || '',
             value: it.value ?? '',
-            pct: Math.max(0, Math.min(100, Number(it.pct) || 0)),
+            pct: top > 0
+              ? Math.round(100 * Math.abs(parsed[i].value) / top)
+              : Math.max(0, Math.min(100, Number(it.pct) || 0)),
           })),
         };
       }
@@ -1828,4 +1871,5 @@ module.exports = {
   // 2026-08-07 bugs each of these was fixed for) — not part of the public
   // API surface any route calls into.
   detectSuspiciousResult, looksLikeTimeSeries, reconcileImpactValue, bindImpactValue, settleImpactFigure,
+  normalizeBlocks, withoutBarWidths,
 };

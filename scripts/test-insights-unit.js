@@ -20,7 +20,7 @@
  * Usage: node scripts/test-insights-unit.js
  */
 
-const { detectSuspiciousResult, looksLikeTimeSeries, reconcileImpactValue } = require('../insights/services/investigation.service');
+const { detectSuspiciousResult, looksLikeTimeSeries, reconcileImpactValue, normalizeBlocks, withoutBarWidths } = require('../insights/services/investigation.service');
 
 let pass = 0, fail = 0;
 function check(label, actual, expected) {
@@ -198,6 +198,45 @@ check(
     { regrouped: true, distinctGroups: 10 }
   ).impactValue,
   '₪3.72M'
+);
+
+// Bug (2026-12-10, #124 live test): "top 5 suppliers, Nov vs Oct". The
+// correct +₪465.1K change was the revenue_change grand total and the
+// comparison block's own figure; the ranked_list held November LEVELS whose
+// average is ₪478.6K, so the change was "corrected" into that average.
+const supplierCmp = {
+  impactValue: '+₪465.1K',
+  blocks: [
+    { type: 'ranked_list', items: ['1,427,429', '273,084', '265,188', '237,169', '189,966'].map((value, i) => ({ label: 's' + i, value, pct: 100 })) },
+    { type: 'comparison', items: [{ value: '₪1,927,708' }, { value: '₪2,392,835' }, { value: '+₪465,127' }] },
+  ],
+};
+check(
+  "impactValue equal to another block's figure is NOT folded into this block's average",
+  reconcileImpactValue(supplierCmp, { regrouped: true, distinctGroups: 5, grandTotals: {} }).impactValue,
+  '+₪465.1K'
+);
+check(
+  'impactValue equal to a digest grand total is left alone',
+  reconcileImpactValue({ ...supplierCmp, blocks: [supplierCmp.blocks[0]] }, { regrouped: true, distinctGroups: 5, grandTotals: { revenue_change: 465126.7 } }).impactValue,
+  '+₪465.1K'
+);
+
+console.log('\nranked_list bar widths ──────────────────────────────────');
+check(
+  'bar widths are computed from the values, relative to the top item',
+  normalizeBlocks([supplierCmp.blocks[0]], '#000', 'T')[0].items.map(it => it.pct),
+  [100, 19, 19, 17, 13]
+);
+check(
+  "unparseable values keep the model's own pct",
+  normalizeBlocks([{ type: 'ranked_list', items: [{ label: 'a', value: 'high', pct: 80 }, { label: 'b', value: '12', pct: 40 }] }], '#000', 'T')[0].items.map(it => it.pct),
+  [80, 40]
+);
+check(
+  'the verifier never sees bar widths',
+  JSON.stringify(withoutBarWidths(supplierCmp.blocks)).includes('pct'),
+  false
 );
 
 // Bug #6 (found 2026-08-10 by scripts/test-insights-accuracy.js): a sparse
