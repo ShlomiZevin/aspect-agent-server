@@ -941,6 +941,15 @@ function blockFigures(block) {
   return values.map(parseNumberToken).filter(Boolean).map(t => t.value);
 }
 
+/** |a - b| for every pair — "this month vs last month" is a gap between two known figures. */
+function gaps(values) {
+  const out = [];
+  for (let i = 0; i < values.length; i++) {
+    for (let j = i + 1; j < values.length; j++) out.push(Math.abs(values[i] - values[j]));
+  }
+  return out;
+}
+
 function reconcileImpactValue(synthesized, digest) {
   if (typeof synthesized.impactValue !== 'string') return synthesized;
   const blocks = Array.isArray(synthesized.blocks) ? synthesized.blocks : [];
@@ -985,12 +994,24 @@ function reconcileImpactValue(synthesized, digest) {
   // block's own figure); the ranked_list held November levels averaging
   // ₪478.6K, so the change was "corrected" into that average and the verifier
   // then rejected every rewrite.
+  // The same holds for the gap between two such figures — the update of that
+  // report asked for units instead, so no column or block carried the change
+  // and the model subtracted the two monthly totals itself, correctly.
+  const totals = Object.values(digest?.grandTotals || {});
+  const otherBlocks = blocks.filter(b => b !== itemBlock);
   const known = [
-    ...Object.values(digest?.grandTotals || {}),
+    ...totals,
+    ...gaps(totals),
     ...Object.values(digest?.rollups || {}).map(r => r?.value),
-    ...blocks.filter(b => b !== itemBlock).flatMap(blockFigures),
+    ...otherBlocks.flatMap(blockFigures),
+    ...otherBlocks.flatMap(b => gaps(blockFigures(b))),
   ].filter(v => Number.isFinite(v) && v !== 0);
-  if (known.some(v => Math.abs(claimed.value - v) / Math.abs(v) <= 0.02)) return synthesized;
+  if (known.some(v => Math.abs(Math.abs(claimed.value) - Math.abs(v)) / Math.abs(v) <= 0.02)) return synthesized;
+
+  // An explicitly signed "+₪X" against a list of unsigned levels is a change,
+  // never their sum or average.
+  const explicitPlus = synthesized.impactValue.slice(0, claimed.index).includes('+');
+  if (explicitPlus && !itemBlock.items.some(it => /[+\-−]\s*₪?\s*\d/.test(String(it.value ?? '')))) return synthesized;
 
   const sum = itemValues.reduce((a, b) => a + b, 0);
   if (sum === 0 || Math.sign(sum) !== Math.sign(claimed.value)) return synthesized; // a sign disagreement is a different, more serious kind of error than a magnitude slip — don't guess at a fix, let VERIFY judge it

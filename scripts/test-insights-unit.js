@@ -222,6 +222,28 @@ check(
   '+₪465.1K'
 );
 
+// Same report, version 2: no change column and no block holding the change —
+// the model subtracted the two monthly totals itself, correctly.
+const supplierLevelsOnly = {
+  impactValue: '₪465.1K',
+  blocks: [supplierCmp.blocks[0], { type: 'comparison', items: [{ value: '₪2,392,835' }, { value: '₪1,927,708' }] }],
+};
+check(
+  'impactValue equal to the gap between two block figures is left alone',
+  reconcileImpactValue(supplierLevelsOnly, { regrouped: true, distinctGroups: 5, grandTotals: {} }).impactValue,
+  '₪465.1K'
+);
+check(
+  'impactValue equal to the gap between two grand totals is left alone',
+  reconcileImpactValue({ ...supplierLevelsOnly, blocks: [supplierCmp.blocks[0]] }, { regrouped: true, distinctGroups: 5, grandTotals: { nov_revenue: 2392835.1, oct_revenue: 1927708.4 } }).impactValue,
+  '₪465.1K'
+);
+check(
+  'a "+" change against unsigned levels is never their average',
+  reconcileImpactValue({ impactValue: '+₪465.1K', blocks: [supplierCmp.blocks[0]] }, { regrouped: true, distinctGroups: 5, grandTotals: {} }).impactValue,
+  '+₪465.1K'
+);
+
 console.log('\nranked_list bar widths ──────────────────────────────────');
 check(
   'bar widths are computed from the values, relative to the top item',
