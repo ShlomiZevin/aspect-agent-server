@@ -214,7 +214,12 @@ async function removeIfPresent(slug) {
 
     const proxied = await get('', { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'lybi.ai' });
     check('behind a proxy, URLs use the public host', proxied.text.includes('https://lybi.ai/builder/mcp/agents'));
-    check('…including the bundle URL', proxied.text.includes('https://lybi.ai/api/builder/ai-bundle'));
+    // Where the access lock is on, the bundle is served behind the MCP door itself
+    // (mcpRoute.js entryDoc, #1027); without it, at the old public /api address.
+    const bundleUrl = require('../access/settings').enabled()
+      ? 'https://lybi.ai/builder/mcp/ai-bundle'
+      : 'https://lybi.ai/api/builder/ai-bundle';
+    check('…including the bundle URL', proxied.text.includes(bundleUrl), bundleUrl);
 
     section('code + addons');
     const ts = await get('/code/builder/types/index.ts');
