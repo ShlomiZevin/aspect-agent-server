@@ -46,6 +46,13 @@
  *          'nothing_chosen' | 'bad_change', 403 'own_switch', 404 'not_in_team',
  *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
  *          (builder/services/manageTeam.js)
+ *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
+ *                                                where it shows, its alert setting, 30-day counts
+ *   PUT    /api/manage/error-center/kinds/:kind  { recipients?: [email], minSeverity?: critical|high|medium|low|off }
+ *   DELETE /api/manage/error-center/kinds/:kind  back to the default (high and up, to ERROR_ALERT_EMAIL)
+ *          every-agent grant only (403 'not_all'); each answers with the whole overview;
+ *          refusals: 400 'unknown_kind' | 'bad_severity' | 'bad_recipients' | 'empty_setting'
+ *          (builder/services/errorCenterOverview.js, errorAlertSettings.js)
  *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
  *          data retention for the whole environment — retentionRoute.js (anyone reads;
  *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
@@ -63,6 +70,8 @@ const manageConversation = require('../services/manageConversation');
 const manageUsers = require('../services/manageUsers');
 const fieldSetup = require('../services/fieldSetup');
 const manageTeam = require('../services/manageTeam');
+const errorAlertSettings = require('../services/errorAlertSettings');
+const errorCenterOverview = require('../services/errorCenterOverview');
 const { safeError } = require('../../services/safeError');
 const access = require('../../access');
 const people = require('../../access/people');
@@ -370,6 +379,45 @@ router.delete('/team/:email', requireAll, async (req, res) => {
     res.json(await manageTeam.remove(req.params.email, req.manageUser));
   } catch (err) {
     teamFail(res, err, 'remove a person');
+  }
+});
+
+// ─── The error center ("מרכז התקלות", #1046) ────────────────────────
+// Every kind of error, where it shows, and per kind who gets the email and
+// from which severity (builder/services/errorRegistry.js, errorAlertSettings.js).
+// The setting is the environment's, the same in every scope: every-agent
+// managers only. Every write answers with the whole overview again.
+
+function alertFail(res, err, what) {
+  if (err instanceof errorAlertSettings.AlertSettingsError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/error-center', requireAll, async (req, res) => {
+  try {
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'read the error center');
+  }
+});
+
+router.put('/error-center/kinds/:kind', requireAll, async (req, res) => {
+  try {
+    const b = req.body || {};
+    await errorAlertSettings.set(req.params.kind, { recipients: b.recipients, minSeverity: b.minSeverity }, req.manageUser.email);
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'save the alert setting');
+  }
+});
+
+router.delete('/error-center/kinds/:kind', requireAll, async (req, res) => {
+  try {
+    await errorAlertSettings.reset(req.params.kind);
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'reset the alert setting');
   }
 });
 

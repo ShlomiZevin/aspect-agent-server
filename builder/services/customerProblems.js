@@ -67,6 +67,7 @@
 
 const db = require('../../services/db.pg');
 const { audienceOf } = require('../runtime/conversationAudience');
+const registry = require('./errorRegistry');
 
 /** A customer message still unanswered after this many minutes is a problem. */
 const NO_REPLY_MINUTES = 3;
@@ -118,8 +119,6 @@ const OUTCOMES = {
 // experienced, never how the agent works inside (no "stage", "add-on",
 // "model", "credit", "database"). One short sentence.
 const SMALL_GLITCH = 'הלקוח קיבל תשובה, אבל משהו קטן מאחורי הקלעים לא עבד';
-const TEMP_GLITCH = 'הייתה תקלה זמנית, והלקוח קיבל תשובה בכל זאת';
-const BUSY_WAIT = 'הלקוח חיכה קצת יותר מהרגיל בגלל עומס';
 
 /**
  * Per Error Center kind:
@@ -129,22 +128,12 @@ const BUSY_WAIT = 'הלקוח חיכה קצת יותר מהרגיל בגלל ע�
  *   transient — passes by itself (so an answered turn reads "fixed automatically")
  *   icon      — the row's picture on the page
  */
-const KINDS = {
-  model_no_credit:    { problem: 'הסוכנת הפסיקה לענות ללקוחות', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' },
-  model_rate_limit:   { problem: 'הלקוח לא קיבל תשובה בגלל עומס', handled: BUSY_WAIT, ask: 'customer', transient: true, icon: 'busy' },
-  model_timeout:      { problem: 'הלקוח חיכה ולא קיבל תשובה', handled: 'הלקוח חיכה לתשובה יותר מהרגיל', ask: 'customer', transient: true, icon: 'clock' },
-  model_refusal:      { problem: 'הסוכנת לא הסכימה לענות ללקוח', handled: SMALL_GLITCH, ask: 'customer', transient: false, icon: 'alert' },
-  // The provider refused the message and the customer got the fixed reply (refusalTurn.js).
-  model_refusal_handled: { problem: 'הלקוח לא קיבל תשובה, כי ההודעה שלו נחסמה מסיבות בטיחות', handled: 'ההודעה של הלקוח נחסמה מסיבות בטיחות, והוא קיבל תשובה מנומסת קבועה', ask: 'customer', transient: false, icon: 'alert' },
-  model_bad_answer:   { problem: 'הלקוח קיבל תשובה ריקה או חלקית', handled: SMALL_GLITCH, ask: 'customer', transient: false, icon: 'alert' },
-  model_other:        { problem: 'הסוכנת לא הצליחה לענות בגלל תקלה זמנית', handled: TEMP_GLITCH, ask: 'customer', transient: true, icon: 'busy' },
-  database:           { problem: 'הלקוח לא קיבל תשובה בגלל תקלה במערכת', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' },
-  external:           { problem: 'הלקוח לא קיבל תשובה בגלל תקלה זמנית', handled: TEMP_GLITCH, ask: 'customer', transient: true, icon: 'busy' },
-  server_unavailable: { problem: 'המערכת הייתה עמוסה וההודעה של הלקוח לא נקלטה', handled: BUSY_WAIT, ask: 'shlomi', transient: true, icon: 'busy' },
-  connection_lost:    { problem: 'האינטרנט של הלקוח התנתק באמצע, והוא לא קיבל תשובה', handled: 'האינטרנט של הלקוח התנתק באמצע, והתשובה הגיעה אליו בכל זאת', ask: 'customer', transient: true, icon: 'message' },
-  user_input:         { problem: 'ההודעה של הלקוח לא נקלטה', handled: 'הלקוח קיבל תשובה, אבל חלק מההודעה שלו לא נקלט', ask: 'customer', transient: false, icon: 'message' },
-  code:               { problem: 'הלקוח לא קיבל תשובה בגלל תקלה במערכת', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' },
-};
+// Written down once per kind in the error registry (#1046) — the `customer`
+// words of each kind. Change a kind's sentences there.
+const KINDS = Object.fromEntries(registry.KIND_IDS.map(id => {
+  const { problem, handled, ask, transient, icon } = registry.KINDS[id].customer;
+  return [id, { problem, handled, ask, transient, icon }];
+}));
 
 /** Any kind not in the table above — never an empty row. */
 const FALLBACK = { problem: 'הלקוח לא קיבל תשובה בגלל תקלה', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' };
@@ -168,46 +157,13 @@ function slowOutcome(replyMs) {
 // it from the Builder), a trigger's name, or the area in words. The reason
 // is plain Hebrew; a known error code says it most precisely, else the kind.
 
-/** The runtime's add-on failure codes (builder/runtime/addonRunner.js). */
-const REASONS_BY_CODE = {
-  empty_output:      'חזרה תשובה ריקה',
-  output_cut_off:    'התשובה נקטעה באמצע',
-  bad_json:          'חזרה תשובה לא תקינה',
-  no_verdict:        'חזרה תשובה לא תקינה',
-  bad_output_type:   'חזרה תשובה לא תקינה',
-  no_model:          'לא נבחר מודל',
-  assemble_failed:   'לא הצלחנו להרכיב את ההנחיות',
-  unknown_plugin:    'סוג החלק לא מוכר למערכת',
-  plugin_run_failed: 'תקלה בהרצה',
-};
-const REASONS_BY_KIND = {
-  model_no_credit:    'נגמרה המכסה אצל ספק ה־AI',
-  model_rate_limit:   'עומס אצל ספק ה־AI',
-  model_timeout:      'עבר הזמן ולא חזרה תשובה',
-  model_refusal:      'ה־AI סירב לענות',
-  model_refusal_handled: 'ספק ה־AI חסם את ההודעה מסיבות בטיחות, ונשלחה תשובה קבועה',
-  model_bad_answer:   'חזרה תשובה ריקה או לא תקינה',
-  model_other:        'תקלה זמנית אצל ספק ה־AI',
-  database:           'תקלה בשמירת הנתונים',
-  external:           'תקלה בשירות חיצוני',
-  server_unavailable: 'השרת היה עמוס',
-  connection_lost:    'האינטרנט של הלקוח התנתק',
-  user_input:         'לא הצלחנו לקרוא את ההודעה של הלקוח',
-  code:               'תקלה בקוד של המערכת',
-};
+/** The report points' own reasons (errorRegistry.CODES — the add-on failure codes). */
+const REASONS_BY_CODE = Object.fromEntries(Object.entries(registry.CODES).filter(([, c]) => c.reason).map(([code, c]) => [code, c.reason]));
+/** Each kind's reason (errorRegistry.KINDS[kind].customer.reason). */
+const REASONS_BY_KIND = Object.fromEntries(registry.KIND_IDS.map(id => [id, registry.KINDS[id].customer.reason]));
 const REASON_FALLBACK = 'תקלה לא מוכרת';
 /** The part, when the row names no add-on / trigger. */
-const AREA_PARTS = {
-  turn: 'הטיפול בהודעה',
-  server: 'השרת',
-  model: 'הפנייה לספק ה־AI',
-  addon: 'אחד החלקים של הסוכן',
-  trigger: 'הודעה מתוזמנת',
-  offline: 'עיבוד ברקע',
-  profiler: 'הפרופיילר',
-  'live-brain': 'ה־Live Brain',
-  simulation: 'סימולציה',
-};
+const AREA_PARTS = Object.fromEntries(registry.AREA_IDS.map(id => [id, registry.AREAS[id].part]));
 const PART_FALLBACK = 'המערכת';
 // FSI … PDI: an English add-on name stays one piece inside the Hebrew line.
 const isolate = t => `⁨${t}⁩`;
@@ -238,7 +194,7 @@ function detailOf(lead, rows = [lead]) {
   return `${part}: ${reasonOf(speaker)}${others ? moreParts(others) : ''}`;
 }
 
-const BACKGROUND_AREAS = new Set(['offline', 'profiler', 'live-brain']);
+const BACKGROUND_AREAS = new Set(registry.AREA_IDS.filter(id => registry.AREAS[id].background));
 /** Which row of a turn speaks for it: the most customer-visible area first. */
 const AREA_ORDER = ['turn', 'server', 'model', 'addon', 'trigger', 'offline', 'profiler', 'live-brain', 'simulation'];
 

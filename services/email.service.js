@@ -395,6 +395,7 @@ async function sendErrorCenterAlert({ to, agentSlug, what, error, link }) {
     ['What', what === 'back' ? 'Marked handled, and it happened again' : 'Happened for the first time'],
     ['Where', `${error.area}${error.code ? ' · ' + error.code : ''}`],
     ['Kind', error.kind],
+    ...(error.severity ? [['Severity', error.severity]] : []),
     ['Conversation', error.conversationId ? `#${error.conversationId}${error.source ? ' (' + error.source + ')' : ''}` : '—'],
     ['Time', new Date().toUTCString()],
   ];

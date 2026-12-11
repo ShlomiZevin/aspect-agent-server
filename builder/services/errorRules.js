@@ -1,8 +1,9 @@
 /**
- * Error center — the handling rules (task #903, step 7).
+ * Error center — the handling rules (task #903, step 7), per kind of error.
  *
- * For each kind of error, written down once, what the platform does when
- * it happens. Applied in code here:
+ * Since #1046 every kind is written down once, in builder/services/errorRegistry.js
+ * (its retry, the sentence a customer sees, its severity). This module keeps the
+ * shape its readers have always used:
  *
  *   retry        services/llm.js — a model call that hit this kind is tried
  *                again `times` more, waiting `waitMs[i]` before try i+1.
@@ -11,58 +12,35 @@
  *   userMessage  builder/routes/runtimeRoute.js — what a CUSTOMER (the
  *                outside chat) sees instead of a broken reply. The Builder
  *                test chat and simulations keep the technical message.
- *   alert        builder/services/errorAlerts.js — email Shlomi the first
- *                time a group of this kind appears (or comes back after
- *                being marked handled) in a customer conversation or in
- *                the server itself. Builder / simulation errors only show
- *                in the list — their author is looking at the screen.
+ *   alert        the DEFAULT alerting: the kind's severity is high or above,
+ *                where customers are. Who actually gets an email, and from
+ *                which severity, is a setting per kind
+ *                (errorAlertSettings.js, read by errorAlerts.js).
+ *   alertAnySource  the default alerting also covers the Builder's test chat
+ *                and simulations (out of credit stops everything).
  *   fallback     not yet: switching to a backup model is task #574.
  *
  * Ignoring a known, harmless group is done per group in Admin → Errors
  * (status "Ignored"), not per kind.
- *
- * Start small and grow from what the list shows — every rule here is a
- * decision; change them here, nowhere else.
  */
 
-const DEFAULT_USER_MESSAGE = 'Sorry — something went wrong on my side. Please send that again.';
+const registry = require('./errorRegistry');
 
-const RULES = {
-  // The provider account ran out of prepaid credit (task #925). Never
-  // retried; alerts from ANY conversation — builder and simulations
-  // included — because it stops everything until someone adds credit.
-  model_no_credit: {
-    alert: true,
-    alertAnySource: true,
-    userMessage: 'Sorry — I can\'t answer right now. Please try again a little later.',
-  },
-  model_rate_limit: {
-    retry: { times: 2, waitMs: [2000, 6000] },
-    alert: false,
-    userMessage: 'I\'m getting a lot of messages right now — please send that again in a moment.',
-  },
-  model_timeout: {
-    alert: false,
-    userMessage: 'That took too long on my side — please send it again.',
-  },
-  model_refusal: { alert: false },
-  // The provider refused a Talker's call and the customer got the fixed reply
-  // (builder/runtime/refusalTurn.js) — the conversation goes on. Nothing to fix.
-  model_refusal_handled: { alert: false },
-  model_bad_answer: { alert: false },
-  model_other: { alert: true },
-  database: { alert: true },
-  external: { alert: true },
-  server_unavailable: {
-    alert: true,
-    userMessage: 'I\'m very busy right now — please try again in a minute.',
-  },
-  // The customer's own connection dropped mid-reply (#978) — the turn ran on;
-  // the chat fetches the saved reply by itself. Nothing for us to fix.
-  connection_lost: { alert: false },
-  user_input: { alert: false },
-  code: { alert: true },
-};
+const { DEFAULT_USER_MESSAGE } = registry;
+
+/** The default alert threshold — what the platform did before alert settings existed. */
+const DEFAULT_MIN_SEVERITY = 'high';
+
+function ruleOf(k) {
+  const rule = {};
+  if (k.retry) rule.retry = k.retry;
+  rule.alert = registry.atLeast(k.severity, DEFAULT_MIN_SEVERITY);
+  if (registry.atLeast(k.severityInTests || 'low', DEFAULT_MIN_SEVERITY)) rule.alertAnySource = true;
+  if (k.userMessage) rule.userMessage = k.userMessage;
+  return rule;
+}
+
+const RULES = Object.fromEntries(registry.KIND_IDS.map(id => [id, ruleOf(registry.KINDS[id])]));
 
 function ruleFor(kind) {
   return RULES[kind] || {};
@@ -73,4 +51,4 @@ function userMessageFor(kind) {
   return ruleFor(kind).userMessage || DEFAULT_USER_MESSAGE;
 }
 
-module.exports = { RULES, ruleFor, userMessageFor, DEFAULT_USER_MESSAGE };
+module.exports = { RULES, ruleFor, userMessageFor, DEFAULT_USER_MESSAGE, DEFAULT_MIN_SEVERITY };

@@ -915,6 +915,15 @@ async function removeIfPresent(slug) {
     check('unknown agent → 404 with a pointer', (await get('/agents/zz-no-such-agent/customer-problems')).status === 404);
     await db.query("DELETE FROM error_events WHERE agent_slug = $1 AND code = 'battery_test_cp'", [TEST_SLUG]).catch(() => {});
 
+    // ── the error center (task #1046) — read only here; writes: scripts/test-error-registry.js ──
+    section('error center');
+    check('entry page teaches the error center', doc.text.includes(`${base}/error-center`) && doc.text.includes(`${base}/error-center/kinds/<kind>`));
+    const ecPage = await get('/error-center');
+    const ecKinds = require('../builder/services/errorRegistry').KIND_IDS;
+    check('every kind reads, with its alert setting and this month\'s count',
+      ecPage.status === 200 && ecKinds.every(k => ecPage.text.includes(`\`${k}\``)) && /- Alert: /.test(ecPage.text) && /- Happened: /.test(ecPage.text), ecPage.text.slice(0, 200));
+    check('a change without a personal link → 403', (await post('/error-center/kinds/code', { minSeverity: 'low' })).status === 403);
+
     // ── management center access (task #985) — read only; needs migration 070 ──
     section('management center access');
     check('entry page teaches the access pages', doc.text.includes(`${base}/access`) && doc.text.includes(`${base}/agents/<slug>/access`));

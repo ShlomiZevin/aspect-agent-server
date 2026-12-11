@@ -190,7 +190,8 @@ server, a test that calls a model, a script, or a wording consultation. Use
    `docs/guides/BUILDER_MCP_MAINTENANCE.md`, then `node scripts/test-builder-mcp.js`.
    Alfred: skip it unless the team leader asks.
 5. Batteries for what you touched (server): `test-builder-mcp`, `test-simulation-jobs`,
-   `test-error-center`, `test-load-tests` (all in `aspect-agent-server/scripts/`).
+   `test-error-center`, `test-error-registry` (a new error `code` must be registered in
+   `builder/services/errorRegistry.js` — #1046), `test-load-tests` (all in `aspect-agent-server/scripts/`).
    Client: `npx tsc --noEmit -p tsconfig.app.json` must be clean.
 6. Document the behaviour in `BUILDER_V2.md` (numbered entries at the end).
 

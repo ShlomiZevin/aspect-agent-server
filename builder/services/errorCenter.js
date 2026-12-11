@@ -39,21 +39,17 @@ const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
 const redact = require('../../access/redact');
+const registry = require('./errorRegistry');
 
 const KEEP_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
 const MAX_MESSAGE = 2000;
 const STACK_LINES = 8;
 
-const AREAS = ['turn', 'addon', 'model', 'offline', 'trigger', 'profiler', 'live-brain', 'simulation', 'server'];
-// server_unavailable: our own server / its front door could not take the request
-// (Cloud Run 429/5xx under load) — set by the caller that knows, never guessed.
-// connection_lost: the customer's browser lost the reply stream mid-turn (#978) —
-// reported by the customer chat itself (POST /api/errors/client-drop), never guessed.
-// model_refusal_handled: the provider refused a Talker's call for policy / safety
-// reasons and the customer got the fixed reply instead — set by the runtime
-// (builder/runtime/refusalTurn.js), never guessed.
-const KINDS = ['model_no_credit', 'model_rate_limit', 'model_timeout', 'model_refusal', 'model_refusal_handled', 'model_bad_answer', 'model_other', 'database', 'external', 'server_unavailable', 'connection_lost', 'user_input', 'code'];
+// Areas and kinds are written down once, in the error registry (#1046) —
+// what each means, its severity, its names. Add or change them there.
+const AREAS = registry.AREA_IDS;
+const KINDS = registry.KIND_IDS;
 const SOURCES = ['builder', 'customer', 'simulation'];
 
 // ─── Context and "already recorded" ────────────────────────────────
@@ -173,11 +169,24 @@ function pruneSoon() {
     .catch(e => console.warn('[error-center] prune failed:', e.message));
 }
 
+/**
+ * Every report point's code is registered (errorRegistry.CODES). One that
+ * isn't is still recorded as it came — recording never breaks — and says so
+ * once per process; scripts/test-error-registry.js fails on it before a deploy.
+ */
+const warnedCodes = new Set();
+function warnIfUnregistered(code, area) {
+  if (registry.isRegisteredCode(code, area) || warnedCodes.has(code)) return;
+  warnedCodes.add(code);
+  console.warn(`[error-center] code "${code}" is not in builder/services/errorRegistry.js — register it there`);
+}
+
 async function write(err, ctxIn) {
   const ctx = ctxIn;
   const area = AREAS.includes(ctx.area) ? ctx.area : 'server';
   const kind = KINDS.includes(ctx.kind) ? ctx.kind : classify(err);
   const code = ctx.code ? String(ctx.code).slice(0, 60) : null;
+  warnIfUnregistered(code, area);
   const message = scrub((err && err.message) || err || 'Unknown error').slice(0, MAX_MESSAGE) || 'Unknown error';
   const source = SOURCES.includes(ctx.source) ? ctx.source : await sourceOfConversation(ctx.conversationId).catch(() => null);
 

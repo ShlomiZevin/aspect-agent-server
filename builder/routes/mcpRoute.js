@@ -78,6 +78,8 @@ const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
 const fieldSetup = require('../services/fieldSetup');
 const dataRetention = require('../services/dataRetention');
+const errorAlertSettings = require('../services/errorAlertSettings');
+const errorCenterOverview = require('../services/errorCenterOverview');
 const { safeError } = require('../../services/safeError');
 const protectionEvents = require('../services/protectionEvents');
 const access = require('../../access');
@@ -406,6 +408,7 @@ saved for the others unless the person passes it on.
 | **Another environment's agents** — read from that environment's own server, each marked whether it is already here (a copy, or a different agent with the same slug) | \`${base}/environments/<env>/agents\` |
 | What copying one of them here would carry and do — changes nothing | \`${base}/environments/<env>/agents/<slug>\` |
 | **How long this environment keeps data** — the period of conversations, fields, context and run records, and what each automatic deletion removed | \`${base}/retention\` |
+| **The error center** — every kind of error the platform catches, its severity, where it shows, who gets the email and from which severity, this month's count | \`${base}/error-center\` |
 
 Costs are estimates at list price (the model list with prices: \`${origin}/api/models\`);
 cache discounts are not counted, so the real bill can only be lower. They
@@ -996,6 +999,28 @@ Read only. A person marks a problem looking-at-it / handled / ignored in
 the Builder, Admin → Errors; a handled one that comes back shows as BACK.
 When a person says "something is broken" or a simulation or load test
 failed, look here first.
+
+**The error center — every kind of error, and who gets the email**
+
+Every kind of error the platform catches is written down once (the error
+registry): what it means, its severity (critical / high / medium / low),
+where it shows (Admin → Errors, the management center's customer problems,
+what the customer sees) and how often it happened this month. Per kind, a
+setting says who gets an email and from which severity. An error's severity
+is its kind's in a customer conversation or the server itself, and low in
+the Builder's test chat and simulations (out of credit stays critical
+everywhere). One email per appearance of a problem — new, or back after it
+was marked handled.
+
+| To | Call |
+|---|---|
+| See every kind: severity, where it shows, the email setting, this month's count | \`GET ${base}/error-center\` |
+| Change one kind's setting (only what you send changes) | \`POST ${base}/error-center/kinds/<kind> { "recipients": ["noa@lybi.ai"], "minSeverity": "medium" }\` — \`minSeverity\` is one of critical, high, medium, low, off (never) |
+| Put one kind back to the default (high and up, to the default recipient) | \`POST ${base}/error-center/kinds/<kind> { "reset": true }\` |
+
+Changing needs the person's own personal Lybi link, owned by a Lybi-team
+(every-agent) manager — the same as the management center's "מרכז התקלות"
+page, where a person changes it by hand.
 
 **What went wrong with my customers — in plain words**
 
@@ -3770,6 +3795,74 @@ router.post('/retention/run', async (req, res) => {
     const head = out.pending ? 'Still running — read the state again in a minute:' : 'Done:';
     sendText(res, [head, '', retentionText(urls(req).base, await dataRetention.status())].join('\n'));
   } catch (err) { retentionFail(res, err, 'run the deletion'); }
+});
+
+// ─── The error center (#1046) — every kind, and who gets the email ──
+// builder/services/errorCenterOverview.js (registry + settings + counts) —
+// the same read as the management center's "מרכז התקלות" page.
+
+function errorCenterText(base, o) {
+  const sev = id => (o.severities.find(s => s.id === id) || { label: id }).label.toLowerCase();
+  const setting = a => (a.minSeverity === 'off' || !a.recipients.length
+    ? 'no email'
+    : `email ${a.recipients.join(', ')} from ${sev(a.minSeverity)} up`) + (a.custom ? ` (set by ${a.by || 'someone'}${a.at ? ` ${String(a.at).replace('T', ' ').slice(0, 16)} UTC` : ''})` : ' (default)');
+  const counts = c => (!c ? 'count unavailable'
+    : !c.total ? 'none this month'
+      : `${c.total} this month (customer ${c.customer}, Builder ${c.builder}, simulation ${c.simulation}, no conversation ${c.other}) · last ${String(c.lastSeen).replace('T', ' ').slice(0, 16)} UTC`);
+  return [
+    '# The error center of this environment',
+    '',
+    'Every kind of error the platform catches. Severity applies in a customer conversation or the server itself; in the Builder\'s test chat and simulations an error is low (unless said otherwise). One email per appearance of a problem: new, or back after it was marked handled.',
+    '',
+    ...o.kinds.flatMap(k => [
+      `## ${k.label} — \`${k.id}\` · severity ${sev(k.severity)}${k.severityInTests !== 'low' ? ` (${sev(k.severityInTests)} in tests too)` : ''}`,
+      `${k.title}`,
+      `- Alert: ${setting(k.alert)}`,
+      `- Happened: ${counts(k.counts)}`,
+      `- Shows in: Admin → Errors (every source) · simulation and load-test results · the management center's customer problems (customer conversations) — no answer: "${k.where.customerProblems.noAnswer.says}", answered anyway: "${k.where.customerProblems.answered.says}"`,
+      `- A customer whose turn fails sees: "${k.where.customerSees}"${k.where.retried ? ` · model calls retried ${k.where.retried}× first` : ''}`,
+      '',
+    ]),
+    `Default setting: email ${o.defaultSetting.recipients.join(', ')} from ${sev(o.defaultSetting.minSeverity)} up.`,
+    `Change one kind: POST ${base}/error-center/kinds/<kind> { "recipients"?: ["a@lybi.ai"], "minSeverity"?: ${o.minSeverities.map(s => `"${s}"`).join(' | ')} } — only what you send changes. Back to the default: { "reset": true }.`,
+    'Changing needs the person\'s own personal Lybi link, owned by a Lybi-team (every-agent) manager.',
+  ].join('\n');
+}
+
+/** The every-agent manager behind this personal link, or null (refused, answered). */
+async function alertSettingsWriter(req, res) {
+  const owner = linkOwner(req);
+  if (!owner || !owner.email) {
+    res.status(403).type('text/plain').send('Nothing changed. Who gets error emails changes only through the personal Lybi link of someone on the Lybi team (an every-agent manager of the management center), or on the management center\'s "מרכז התקלות" page.');
+    return null;
+  }
+  const grants = await manageAccess.grantsFor(owner.email);
+  if (!grants || !grants.all) {
+    res.status(403).type('text/plain').send(`Nothing changed. ${owner.email} is not an every-agent manager of the management center, so they can read the error center but not change it.`);
+    return null;
+  }
+  return owner.email;
+}
+
+function errorCenterFail(res, err, what) {
+  if (err instanceof errorAlertSettings.AlertSettingsError) return res.status(err.status).type('text/plain').send(`Nothing changed — ${err.message}`);
+  console.error(`[builder-mcp] ${what} failed:`, safeError(err));
+  return res.status(500).type('text/plain').send(`Could not ${what}.`);
+}
+
+router.get('/error-center', async (req, res) => {
+  try { sendText(res, errorCenterText(urls(req).base, await errorCenterOverview.overview())); } catch (err) { errorCenterFail(res, err, 'read the error center'); }
+});
+
+router.post('/error-center/kinds/:kind', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const who = await alertSettingsWriter(req, res);
+    if (!who) return;
+    if (b.reset === true) await errorAlertSettings.reset(req.params.kind);
+    else await errorAlertSettings.set(req.params.kind, { recipients: b.recipients, minSeverity: b.minSeverity }, who);
+    sendText(res, [`Saved by ${who}.`, '', errorCenterText(urls(req).base, await errorCenterOverview.overview())].join('\n'));
+  } catch (err) { errorCenterFail(res, err, 'change the alert setting'); }
 });
 
 module.exports = router;

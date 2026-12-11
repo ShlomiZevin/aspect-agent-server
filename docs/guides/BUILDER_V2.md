@@ -1778,6 +1778,7 @@ and the `load tests` / `errors` sections of `scripts/test-builder-mcp.js`.
   pruned after 30 days by the service itself) and `error_groups` (064 —
   status + note + last alert). Status: new → looking → handled / ignored; a
   handled group whose errors come back reads **new, reopened** ("Back").
+- **Every kind is written once in `builder/services/errorRegistry.js` (§78)** — names, severity, retry, the customer's sentence; who gets the email is a setting per kind (§78).
 - **Handling rules — `builder/services/errorRules.js`, one place.** Retry a
   rate limit twice (2 s, 6 s) in `services/llm.js` — a stream only while
   nothing reached the user; a customer whose turn fails sees a polite
@@ -3293,3 +3294,67 @@ Now, for every agent, built in (not a setting):
   timeout, rate limit — same events, same records).
 - **Tests:** `node scripts/test-provider-refusal.js` (PGlite, the real router and provider
   request code with fake SDK clients throwing the SDK's own error classes).
+
+### 78. The error center — one registry of every kind of error, and who gets the email (board #1046)
+
+Every kind of error the platform catches is written down ONCE, and everything
+that shows or alerts on errors is built from it.
+
+- **The registry — `builder/services/errorRegistry.js`.** `KINDS` (per kind: English
+  name + line for Admin, Hebrew name + line for the management center, `severity`,
+  `severityInTests`, `retry`, `userMessage`, and the customer-problems words
+  `customer: { problem, handled, ask, transient, icon, reason }`), `AREAS` (names,
+  the management center's part, `background`, `codeIsCallName` for `model`) and
+  `CODES` — every report point (`code` passed to `errorCenter.record` / `swallowed` /
+  `recordNow`) with what it means, its fixed kind if any, and its plain reason;
+  `CODE_PATTERNS` for `http_<status>`. Built from it, same shapes as before:
+  `errorCenter.KINDS / AREAS`, `errorRules.RULES` (retry, userMessage, `alert` = the
+  default alerting), `customerProblems`' `KINDS / REASONS_BY_CODE / REASONS_BY_KIND /
+  AREA_PARTS / BACKGROUND_AREAS`. The Builder's Admin → Errors, Load tests and
+  Simulations read the names from `GET /api/errors/registry`
+  (client `builder/state/useErrorRegistry.ts`) — no kind list is copied on the client.
+  `user_input` was dropped (never reported anywhere, no rows).
+- **Reporting is unchanged:** `record()` keeps its signature and never-throw rule; no call
+  site was rewritten. A code that is not registered is still recorded, with one console
+  warning per process; `scripts/test-error-registry.js` fails on it (it scans `builder/`,
+  `services/`, `alfred/` and `server.js`), on a stale registered code, and on a NEW computed
+  code (the three known ones: an add-on's payload code, the model call's name, `http_<status>`).
+  `classify()` and `services/llm.js` are untouched — V1 / Aspect behave exactly as before.
+- **Severity:** critical > high > medium > low. One error's severity = its kind's
+  `severity` where customers are (a customer conversation, or no conversation: the server,
+  a background job); `severityInTests` (default low) in the Builder test chat and
+  simulations. Out of credit is critical everywhere. Today: out of credit critical;
+  our code, database, external service, other model error, server unavailable high;
+  rate limit, timeout, bad answer medium; refusals and connection lost low.
+- **Alert settings — `builder/services/errorAlertSettings.js`.** Per kind: `recipients`
+  (up to 10 addresses) and `minSeverity` (critical / high / medium / low / `off`), for the
+  whole environment. Stored as ONE JSON blob in `provider_config`, key
+  `error_alert_settings` (`{ kinds: { <kind>: { recipients, minSeverity, by, at } } }`); each
+  save merges only its own kind inside one SQL statement. No migration. A kind nobody
+  saved = the default: high and up, to `ERROR_ALERT_EMAIL` (unset → shlomi@boostart.io) —
+  exactly the alerting before #1046 (the battery checks all 936 kind × source ×
+  conversation × area cases against the old `isAlertable`). `errorAlerts.js` reads the
+  kind's setting (30 s cache per instance; an unreadable setting = the default; recording
+  never reads it), then claims and emails the kind's recipients — still one email per
+  appearance (new, or back after handled). The email now names the severity.
+- **The page "מרכז התקלות" — `/lybi/manage/all/error-center`** (`allOnly`, every-agent
+  managers; `src/manage/pages/ErrorCenterPage/`). One row per kind: Hebrew name + line,
+  severity chip (the tests severity in the tooltip), where it shows (Admin · the customer
+  problems page — its two sentences in the tooltip · what the customer sees · retried),
+  the 30-day count (by source in the tooltip), and the email setting ("ברירת מחדל" or who
+  changed it). "עריכה" opens a window: addresses + "לשלוח מייל" (from which severity), a live
+  line "יישלח מייל: בשיחה עם לקוח כן/לא · בבילדר ובסימולציות כן/לא", and back to the default.
+  The management center's existing look; no design round.
+- **API:** `GET /api/manage/error-center`, `PUT /api/manage/error-center/kinds/:kind`
+  `{ recipients?, minSeverity? }`, `DELETE …/kinds/:kind` (back to the default) — every-agent
+  grant only (403 `not_all`); refusals 400 `unknown_kind | bad_severity | bad_recipients |
+  empty_setting`. Read: `builder/services/errorCenterOverview.js` (registry + settings +
+  30-day counts from `error_events`; a failed count leaves `counts: null`).
+- **MCP:** `GET /builder/mcp/error-center` (every kind in words: severity, setting, count,
+  where it shows) and `POST /builder/mcp/error-center/kinds/<kind>` `{ recipients?, minSeverity? }`
+  or `{ reset: true }` — writes only through a personal link of an every-agent manager
+  (403 otherwise), as data retention.
+- **Tests:** `node scripts/test-error-registry.js` (offline: the registry, the source scan,
+  the built tables vs the old ones, the alert truth table + `onWritten`, the settings SQL on
+  PGlite, both doors mounted alone). `test-builder-mcp.js` has a read-only "error center"
+  section (live DB — run it against staging only).

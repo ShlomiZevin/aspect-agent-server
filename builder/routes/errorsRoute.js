@@ -1,6 +1,8 @@
 /**
  * Error center — the API behind Admin → Errors (task #903).
  *
+ *   GET /api/errors/registry
+ *       every kind (names, severity, where it shows), area and report point (#1046)
  *   GET /api/errors?agentSlug=<slug>[&kind=&area=&source=&sort=recent|frequent]
  *       the agent's error groups (last month)
  *   GET /api/errors/occurrences?agentSlug=<slug>&fingerprint=<fp>
@@ -23,9 +25,15 @@
 
 const express = require('express');
 const errorCenter = require('../services/errorCenter');
+const registry = require('../services/errorRegistry');
 const db = require('../../services/db.pg');
 
 const router = express.Router();
+
+/** Every kind, area, severity and report point (errorRegistry.js) — the Builder's labels. */
+router.get('/registry', (_req, res) => {
+  res.json(registry.describe());
+});
 
 router.get('/', async (req, res) => {
   try {
