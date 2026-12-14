@@ -69,6 +69,10 @@ Key columns (sales):
 - item_promotions: the promotion(s) active on each item now
 - calendar: date dimension with Hebrew month names and holidays
 
+### Targets — confirmed by the client
+- Sales targets are INCL. VAT; compare them with sales incl. VAT.
+- April 2026 has no targets: none were set that month. The club sign-up target (and the standard-hours target) has not been entered in recent months, so it shows as 0. In both cases say plainly that no target was set for that period — never call it a data or loading problem, and never suggest checking how targets were loaded.
+
 ## HOW TO USE DATA
 
 When a user asks a business question:

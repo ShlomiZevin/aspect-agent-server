@@ -21,7 +21,8 @@
  * VAT basis, measured on the first live load (2026-12-08): the client's Qlik
  * basket measure is incl. VAT (ביגוד-Medad2_CSV "סל ממוצע כולל מעמ"), and
  * store targets only make sense incl. VAT (86-99% attainment in normal months
- * vs 54-84% ex VAT). Confirm the targets' basis with Reut.
+ * vs 54-84% ex VAT). Reut confirmed both on 2026-12-10: targets are incl. VAT, no targets
+ * were set for April 2026, and the club sign-up target was simply not entered.
  */
 
 function bigudRules(schemaName) {
@@ -150,7 +151,8 @@ WITH prod AS (
 - In recent months \`club_signup_target\` and \`target_standard_hours\` are 0 on every store: the client
   stopped setting them. 0 there means "no target set", never "a target of zero" — say so instead of
   reporting 100% attainment or an infinite overshoot. A month can also have no target rows at all
-  (one month is missing entirely); report it as missing, not as zero.
+  (April 2026 has none — the client confirmed no targets were set that month); report it as "no
+  target was set", not as zero and not as a loading problem.
 
 ### RULE 8 — Same store
 \`same_store = 'Same Store'\` marks lines of stores that count for like-for-like comparison. Use it when
