@@ -9,7 +9,7 @@ const s = require('../db/schema');
 const { audit, newId } = require('../audit');
 const { assert, can, scopeFor } = require('../auth/rbac');
 const { snapshot } = require('./snapshot');
-const { HttpError, notFound } = require('../http');
+const { HttpError, notFound, parsePatch } = require('../http');
 const { today } = require('./metrics');
 const TASK_STATUSES = ['פתוחה', 'בביצוע', 'ממתינה ללקוח', 'ממתינה להחלטת הנהלה', 'בבדיקה', 'הושלמה'];
 const PRIORITIES = ['נמוכה', 'רגילה', 'גבוהה', 'קריטית'];
@@ -52,7 +52,7 @@ async function createTask(u, raw, o = {}) {
 }
 const TaskPatch = TaskInput.partial().extend({ comment: z.string().max(2000).optional() });
 async function updateTask(u, id, raw, o = {}) {
-    const i = TaskPatch.parse(raw);
+    const i = parsePatch(TaskPatch, raw);
     const snap = await snapshot();
     const sc = scopeFor(u, snap);
     const t = snap.byId.task.get(id);
@@ -85,13 +85,22 @@ async function updateTask(u, id, raw, o = {}) {
 /* ---------- time ---------- */
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const toMin = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
-const TimeInput = z.object({
+const TimeFields = z.object({
     employeeId: z.string().optional(), date: dateStr, hours: z.number().gt(0).max(16).optional(),
     startTime: hhmm.optional(), endTime: hhmm.optional(),
     customerId: z.string().nullish(), projectId: z.string().nullish(), taskId: z.string().nullish(),
     activityType: z.enum(ACTIVITY_TYPES).default('פיתוח'), description: z.string().min(2).max(1000),
     billable: z.boolean().optional(), source: z.enum(['manual', 'timer', 'task', 'ai', 'report']).default('manual'),
-}).refine(i => i.hours != null || (i.startTime && i.endTime), { message: 'יש לציין שעות או משעה–עד שעה' });
+});
+/** Editing a report: Zod refuses .partial() on a refined schema, so the rule sits on TimeInput only. */
+const TimePatch = TimeFields.partial();
+const TimeInput = TimeFields.refine(i => i.hours != null || (i.startTime && i.endTime), { message: 'יש לציין שעות או משעה–עד שעה' });
+function hoursBetween(start, end) {
+    const a = toMin(start), b = toMin(end);
+    if (b <= a)
+        throw new HttpError(400, 'שעת הסיום חייבת להיות אחרי שעת ההתחלה');
+    return Math.round((b - a) / 60 * 100) / 100;
+}
 async function logTime(u, raw, o = {}) {
     const i = TimeInput.parse(raw);
     const snap = await snapshot();
@@ -100,13 +109,11 @@ async function logTime(u, raw, o = {}) {
     if (employeeId === u.employeeId)
         assert(can(u, 'report'), 'דיווח שעות');
     if (i.startTime && i.endTime) {
+        i.hours = hoursBetween(i.startTime, i.endTime);
         const a = toMin(i.startTime), b = toMin(i.endTime);
-        if (b <= a)
-            throw new HttpError(400, 'שעת הסיום חייבת להיות אחרי שעת ההתחלה');
         const clash = snap.time.find(x => x.employeeId === employeeId && x.date === i.date && x.startTime && x.endTime && toMin(x.startTime) < b && a < toMin(x.endTime));
         if (clash)
             throw new HttpError(409, `חפיפה עם דיווח קיים ${clash.startTime}–${clash.endTime}`);
-        i.hours = Math.round((b - a) / 60 * 100) / 100;
     }
     const hoursN = i.hours;
     assert(sc.canLogFor(employeeId), 'דיווח שעות עבור עובד אחר');
@@ -154,7 +161,7 @@ async function decideTime(u, ids, decision, note) {
     return { updated: n };
 }
 /* ---------- leads ---------- */
-const LeadInput = z.object({ company: z.string().min(2), industry: z.string().nullish(), contact: z.string().nullish(), source: z.string().nullish(), ownerId: z.string().nullish(), products: z.array(z.string()).default([]), need: z.string().nullish(), potential: z.number().nullish(), interest: z.string().nullish(), status: z.string().default('ליד חדש'), nextAction: z.string().nullish(), nextActionDue: dateStr.nullish(), notes: z.string().nullish() });
+const LeadInput = z.object({ company: z.string().min(2), industry: z.string().nullish(), contact: z.string().nullish(), source: z.string().nullish(), ownerId: z.string().nullish(), products: z.array(z.string()).default([]), need: z.string().nullish(), potential: z.number().nullish(), interest: z.string().nullish(), status: z.string().default('ליד חדש'), nextActionType: z.string().nullish(), nextAction: z.string().nullish(), nextActionDue: dateStr.nullish(), nextActionTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullish().or(z.literal('')), nextStage: z.string().nullish(), notes: z.string().nullish() });
 async function createLead(u, raw, o = {}) {
     assert(can(u, 'sales'), 'יצירת לידים');
     const i = LeadInput.parse(raw);
@@ -169,4 +176,4 @@ async function notify(employeeId, kind, title, link) {
 }
 const markRead = (employeeId, id) => db.update(s.notifications).set({ read: true }).where(and(eq(s.notifications.id, id), eq(s.notifications.employeeId, employeeId)));
 
-module.exports = { TASK_STATUSES, PRIORITIES, ACTIVITY_TYPES, TaskInput, createTask, TaskPatch, updateTask, TimeInput, logTime, decideTime, LeadInput, createLead, notify, markRead };
+module.exports = { TASK_STATUSES, PRIORITIES, ACTIVITY_TYPES, TaskInput, createTask, TaskPatch, updateTask, TimeInput, TimePatch, hoursBetween, logTime, decideTime, LeadInput, createLead, notify, markRead };

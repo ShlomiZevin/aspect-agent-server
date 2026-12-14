@@ -80,12 +80,20 @@ const absences = pgTable('absences', {
     kind: text('kind').notNull(),
 });
 /* ---------- customers ---------- */
+/** Sales channel: Aspect direct, or a software partner the customer came through (Verifone, Priority…). */
+const partners = pgTable('partners', {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    isDirect: boolean('is_direct').default(false).notNull(), // the "Aspect – direct" channel; default for new customers
+}, t => [uniqueIndex('partners_name_uq').on(t.name)]);
 const customers = pgTable('customers', {
     id: text('id').primaryKey(),
     name: text('name').notNull(),
     industry: text('industry'),
     status: text('status').default('פעיל').notNull(),
     accountManagerId: text('account_manager_id').references(() => employees.id),
+    partnerId: text('partner_id').references(() => partners.id),
     engagementModel: text('engagement_model').notNull(), // פרויקט | בנק שעות | ריטיינר | SaaS | פנימי
     sla: text('sla'),
     products: jsonb('products').$type().default([]).notNull(),
@@ -313,8 +321,11 @@ const leads = pgTable('leads', {
     interest: text('interest'),
     status: text('status').default('ליד חדש').notNull(),
     lastActivityAt: date('last_activity_at'),
+    nextActionType: text('next_action_type'), // שיחת טלפון | פגישה | הדגמה | ...
     nextAction: text('next_action'),
     nextActionDue: date('next_action_due'),
+    nextActionTime: text('next_action_time'), // HH:MM
+    nextStage: text('next_stage'), // the stage the lead moves to if the next step succeeds
     notes: text('notes'),
     ...stamps,
 });
@@ -355,9 +366,10 @@ const salesActivities = pgTable('sales_activities', {
     leadId: text('lead_id').references(() => leads.id),
     opportunityId: text('opportunity_id').references(() => opportunities.id),
     kind: text('kind').notNull(), // call | meeting | email | demo
+    stage: text('stage'), // stage the lead moved to after this activity
     at: timestamp('at', { withTimezone: true }).notNull(),
     byId: text('by_id').references(() => employees.id),
     summary: text('summary'),
 });
 
-module.exports = { departments, SYSTEM_ROLES, employees, users, rolePermissions, employeeCosts, absences, customers, contacts, contracts, customerRates, projects, projectMembers, projectBudgets, milestones, tasks, taskParticipants, taskDependencies, taskComments, timeEntries, timesheetApprovals, periodLocks, resourceAllocations, revenueRecords, documents, notifications, auditLogs, aiInsights, aiPendingActions, leads, opportunities, quotations, salesActivities };
+module.exports = { departments, SYSTEM_ROLES, employees, users, rolePermissions, employeeCosts, absences, partners, customers, contacts, contracts, customerRates, projects, projectMembers, projectBudgets, milestones, tasks, taskParticipants, taskDependencies, taskComments, timeEntries, timesheetApprovals, periodLocks, resourceAllocations, revenueRecords, documents, notifications, auditLogs, aiInsights, aiPendingActions, leads, opportunities, quotations, salesActivities };

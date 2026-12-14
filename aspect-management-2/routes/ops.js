@@ -4,7 +4,7 @@ const { z } = require('zod');
 const { eq, desc, and } = require('drizzle-orm');
 const { db } = require('../db/client');
 const s = require('../db/schema');
-const { h, body, notFound } = require('../http');
+const { h, body, parsePatch, notFound } = require('../http');
 const { assert, can, scopeFor, redactCustomer, redactProject } = require('../auth/rbac');
 const { snapshot } = require('../services/snapshot');
 const m = require('../services/metrics');
@@ -85,18 +85,21 @@ ops.get('/customers/:id', h(async (req) => {
         history: hist,
     };
 }));
-const CustomerInput = z.object({ name: z.string().min(2), industry: z.string().nullish(), status: z.string().default('פעיל'), accountManagerId: z.string().nullish(), engagementModel: z.string(), sla: z.string().nullish(), products: z.array(z.string()).default([]), notes: z.string().nullish() });
+const CustomerInput = z.object({ name: z.string().min(2), partnerId: z.string().nullish(), industry: z.string().nullish(), status: z.string().default('פעיל'), accountManagerId: z.string().nullish(), engagementModel: z.string(), sla: z.string().nullish(), products: z.array(z.string()).default([]), notes: z.string().nullish() });
+/** Sales channels / partners (for pick-lists; managed in /admin). */
+ops.get('/partners', h(async () => db.select().from(s.partners).orderBy(s.partners.sortOrder)));
 ops.post('/customers', h(async (req) => {
     assert(can(req.user, 'ops.write.all') || can(req.user, 'sales'), 'יצירת לקוח');
     const i = body(CustomerInput, req);
-    const row = { id: newId('c'), ...i };
+    const def = i.partnerId ? null : (await db.select().from(s.partners).where(eq(s.partners.isDirect, true)))[0];
+    const row = { id: newId('c'), ...i, partnerId: i.partnerId ?? def?.id ?? null };
     await db.insert(s.customers).values(row);
     await audit(req.user, 'create', 'customer', row.id, row.name, { after: row });
     return row;
 }));
 ops.patch('/customers/:id', h(async (req) => {
     assert(can(req.user, 'ops.write.all') || can(req.user, 'sales'), 'עריכת לקוח');
-    const i = body(CustomerInput.partial(), req);
+    const i = parsePatch(CustomerInput.partial(), req.body);
     const id = String(req.params.id);
     await db.update(s.customers).set({ ...i, updatedAt: new Date() }).where(eq(s.customers.id, id));
     await audit(req.user, 'update', 'customer', id, Object.keys(i).join(', '), { after: i });
@@ -135,7 +138,7 @@ ops.patch('/projects/:id', h(async (req) => {
     if (!p)
         throw notFound('פרויקט');
     assert(sc.canEditProject(p), 'עריכת פרויקט');
-    const { team, price, costBudget, hoursBudget, ...i } = body(ProjectInput.partial(), req);
+    const { team, price, costBudget, hoursBudget, ...i } = parsePatch(ProjectInput.partial(), req.body);
     if (Object.keys(i).length)
         await db.update(s.projects).set({ ...i, updatedAt: new Date() }).where(eq(s.projects.id, p.id));
     if (price !== undefined || costBudget !== undefined || hoursBudget !== undefined) {

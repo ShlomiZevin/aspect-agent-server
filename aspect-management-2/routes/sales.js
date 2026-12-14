@@ -4,7 +4,7 @@ const { z } = require('zod');
 const { eq } = require('drizzle-orm');
 const { db } = require('../db/client');
 const s = require('../db/schema');
-const { h, body, notFound, HttpError } = require('../http');
+const { h, body, parsePatch, notFound, HttpError } = require('../http');
 const { assert, can } = require('../auth/rbac');
 const { createLead, LeadInput } = require('../services/actions');
 const { audit, newId } = require('../audit');
@@ -13,9 +13,27 @@ const sales = Router();
 sales.use((req, _res, next) => { if (!req.user || !(can(req.user, 'sales') || can(req.user, 'finance.read')))
     return next(new HttpError(403, 'אין הרשאה למודול המכירות')); next(); });
 const writer = (u) => assert(can(u, 'sales'), 'עריכת נתוני מכירות');
-sales.get('/leads', h(async () => db.select().from(s.leads)));
+sales.get('/leads', h(async () => {
+    const [ls, acts] = await Promise.all([db.select().from(s.leads), db.select().from(s.salesActivities)]);
+    return ls.map(l => ({ ...l, activities: acts.filter(a => a.leadId === l.id).sort((a, b) => +a.at - +b.at) }));
+}));
+/** Log a completed activity, move the lead to a new stage, and schedule the next step – in one call. */
+sales.post('/leads/:id/activities', h(async (req) => {
+    writer(req.user);
+    const id = String(req.params.id);
+    const i = body(z.object({ type: z.string(), note: z.string().optional(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), stage: z.string().optional(),
+        next: z.object({ type: z.string(), action: z.string().optional(), due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().optional(), stage: z.string().optional() }).nullable() }), req);
+    const [l] = await db.select().from(s.leads).where(eq(s.leads.id, id));
+    if (!l)
+        throw notFound('ליד');
+    const date = i.date ?? m.today();
+    await db.insert(s.salesActivities).values({ id: newId('sa'), leadId: id, kind: i.type, stage: i.stage && i.stage !== l.status ? i.stage : null, at: new Date(date), byId: req.user.employeeId, summary: i.note });
+    await db.update(s.leads).set({ status: i.stage ?? l.status, lastActivityAt: date, nextActionType: i.next?.type ?? null, nextAction: i.next?.action ?? null, nextActionDue: i.next?.due ?? null, nextActionTime: i.next?.time || null, nextStage: i.next?.stage || null, updatedAt: new Date() }).where(eq(s.leads.id, id));
+    await audit(req.user, 'activity', 'lead', id, `${i.type}${i.stage && i.stage !== l.status ? ` → ${i.stage}` : ''}`);
+    return { ok: true };
+}));
 sales.post('/leads', h(async (req) => createLead(req.user, req.body)));
-sales.patch('/leads/:id', h(async (req) => { writer(req.user); const i = body(LeadInput.partial(), req); const id = String(req.params.id); await db.update(s.leads).set({ ...i, lastActivityAt: m.today(), updatedAt: new Date() }).where(eq(s.leads.id, id)); await audit(req.user, 'update', 'lead', id, Object.keys(i).join(', '), { after: i }); return { ok: true }; }));
+sales.patch('/leads/:id', h(async (req) => { writer(req.user); const i = parsePatch(LeadInput.partial(), req.body); const id = String(req.params.id); await db.update(s.leads).set({ ...i, lastActivityAt: m.today(), updatedAt: new Date() }).where(eq(s.leads.id, id)); await audit(req.user, 'update', 'lead', id, Object.keys(i).join(', '), { after: i }); return { ok: true }; }));
 const OppInput = z.object({ leadId: z.string().nullish(), customerId: z.string().nullish(), name: z.string(), product: z.string().nullish(), setupAmount: z.number().default(0), mrr: z.number().default(0), probability: z.number().int().min(0).max(100).default(20), expectedClose: z.string().nullish(), stage: z.string(), ownerId: z.string().nullish(), competitors: z.string().nullish(), blockers: z.string().nullish(), nextAction: z.string().nullish(), lostReason: z.string().nullish() });
 sales.get('/opportunities', h(async () => {
     const rows = await db.select().from(s.opportunities);
@@ -25,7 +43,7 @@ sales.get('/opportunities', h(async () => {
         metrics: { pipeline: m.sum(open, value), weighted: m.sum(open, o => value(o) * o.probability / 100), mrrPotential: m.sum(open, o => o.mrr), forecastSetup: m.sum(open, o => o.setupAmount * o.probability / 100), won: rows.filter(o => o.stage === 'זכייה').length, lost: rows.filter(o => o.stage === 'הפסד').length } };
 }));
 sales.post('/opportunities', h(async (req) => { writer(req.user); const i = body(OppInput, req); const row = { id: newId('o'), ...i, ownerId: i.ownerId ?? req.user.employeeId, lastActivityAt: m.today() }; await db.insert(s.opportunities).values(row); await audit(req.user, 'create', 'opportunity', row.id, row.name); return row; }));
-sales.patch('/opportunities/:id', h(async (req) => { writer(req.user); const i = body(OppInput.partial(), req); const id = String(req.params.id); const patch = { ...i, lastActivityAt: m.today(), updatedAt: new Date() }; if (i.stage === 'זכייה')
+sales.patch('/opportunities/:id', h(async (req) => { writer(req.user); const i = parsePatch(OppInput.partial(), req.body); const id = String(req.params.id); const patch = { ...i, lastActivityAt: m.today(), updatedAt: new Date() }; if (i.stage === 'זכייה')
     patch.probability = 100; if (i.stage === 'הפסד')
     patch.probability = 0; await db.update(s.opportunities).set(patch).where(eq(s.opportunities.id, id)); await audit(req.user, 'update', 'opportunity', id, Object.keys(i).join(', '), { after: i }); return { ok: true }; }));
 const Item = z.object({ desc: z.string(), qty: z.number(), price: z.number(), recurring: z.boolean() });
@@ -59,7 +77,8 @@ sales.post('/quotations/:id/convert', h(async (req) => {
     let customerId = o?.customerId ?? null;
     if (!customerId) {
         customerId = newId('c');
-        await db.insert(s.customers).values({ id: customerId, name: lead?.company ?? o?.name ?? 'לקוח חדש', industry: lead?.industry, status: 'פעיל', accountManagerId: o?.ownerId, engagementModel: monthly ? 'SaaS' : 'פרויקט', products: o?.product ? [o.product] : [], notes: `נוצר מהצעה ${q.number}` });
+        const [direct] = await db.select().from(s.partners).where(eq(s.partners.isDirect, true));
+        await db.insert(s.customers).values({ id: customerId, name: lead?.company ?? o?.name ?? 'לקוח חדש', industry: lead?.industry, status: 'פעיל', accountManagerId: o?.ownerId, partnerId: direct?.id ?? null, engagementModel: monthly ? 'SaaS' : 'פרויקט', products: o?.product ? [o.product] : [], notes: `נוצר מהצעה ${q.number}` });
         if (monthly)
             await db.insert(s.contracts).values({ id: newId('k'), customerId, kind: 'SaaS', startDate: m.today(), monthlyFee: monthly });
         if (lead?.contact)
