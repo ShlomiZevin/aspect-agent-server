@@ -4,10 +4,10 @@ const { z } = require('zod');
 const { eq, desc } = require('drizzle-orm');
 const { db } = require('../db/client');
 const s = require('../db/schema');
-const { h, body, notFound, toCsv, HttpError } = require('../http');
+const { h, parsePatch, body, notFound, toCsv, HttpError } = require('../http');
 const { assert, can, redactEmployee } = require('../auth/rbac');
 const m = require('../services/metrics');
-const { logTime, decideTime, TimeInput } = require('../services/actions');
+const { logTime, decideTime, TimePatch, hoursBetween } = require('../services/actions');
 const { audit } = require('../audit');
 const { ctx, taskView } = require('./ops');
 const work = Router();
@@ -37,7 +37,9 @@ work.patch('/time/:id', h(async (req) => {
     assert(e.employeeId === req.user.employeeId || sc.canApproveTime(e), 'עריכת דיווח');
     if (snap.locked.has(e.date.slice(0, 7)) && !can(req.user, 'time.lock'))
         throw new HttpError(409, 'התקופה נעולה');
-    const i = TimeInput.partial().parse(req.body);
+    const i = parsePatch(TimePatch, req.body);
+    if (i.startTime && i.endTime)
+        i.hours = hoursBetween(i.startTime, i.endTime);
     await db.update(s.timeEntries).set({ ...i, status: 'pending', updatedAt: new Date() }).where(eq(s.timeEntries.id, e.id));
     await audit(req.user, 'update', 'time_entry', e.id, e.description, { before: e, after: i });
     return { ok: true };
@@ -74,7 +76,7 @@ work.get('/time/report', h(async (req) => {
     const month = q.month || m.today().slice(0, 7);
     const group = q.groupBy || 'customer';
     const ents = sc.timeEntries().filter(e => e.date.startsWith(month));
-    const key = { customer: e => snap.byId.cust.get(e.customerId)?.name ?? '—', project: e => snap.byId.proj.get(e.projectId)?.name ?? '(ללא פרויקט)', employee: e => snap.byId.emp.get(e.employeeId)?.name ?? '—', task: e => snap.byId.task.get(e.taskId)?.title ?? '(ללא משימה)', type: e => e.activityType };
+    const key = { customer: e => snap.byId.cust.get(e.customerId)?.name ?? '—', partner: e => snap.byId.cust.get(e.customerId)?.partner ?? 'פנימי', project: e => snap.byId.proj.get(e.projectId)?.name ?? '(ללא פרויקט)', employee: e => snap.byId.emp.get(e.employeeId)?.name ?? '—', task: e => snap.byId.task.get(e.taskId)?.title ?? '(ללא משימה)', type: e => e.activityType };
     const g = new Map();
     ents.forEach(e => { const k = (key[group] ?? key.customer)(e); const v = g.get(k) ?? { billable: 0, nonBillable: 0 }; if (e.billable)
         v.billable += e.hours;
@@ -144,7 +146,8 @@ work.get('/finance/profitability', h(async (req) => {
         method: 'עלות עבודה = שעות × עלות שעה; רווח גולמי = הכנסות − עלות עבודה − עלויות ישירות; שיעור = רווח ÷ הכנסות',
         totals: { revenue, labourCost: cost, grossProfit: revenue - cost, margin: revenue ? (revenue - cost) / revenue : null, mrr: m.mrr(snap), arr: m.mrr(snap) * 12, avgRevenuePerBillableHour: revenue / Math.max(1, m.sum(ext.filter(e => e.billable), e => e.hours)), unbilledCustomerHours: m.sum(ext.filter(e => !e.billable), e => e.hours) },
         projects: snap.projects.filter(p => !snap.byId.cust.get(p.customerId)?.isInternal).map(p => ({ id: p.id, name: p.name, customer: snap.byId.cust.get(p.customerId)?.name, hoursBudget: p.hoursBudget, ...m.projectProfit(snap, p) })),
-        customers: snap.customers.filter(c => !c.isInternal).map(c => ({ id: c.id, name: c.name, model: c.engagementModel, ...m.customerProfit(snap, c) })),
+        customers: snap.customers.filter(c => !c.isInternal).map(c => ({ id: c.id, name: c.name, partner: c.partner, model: c.engagementModel, ...m.customerProfit(snap, c) })),
+        byPartner: [...new Set(snap.customers.filter(c => !c.isInternal).map(c => c.partner ?? '—'))].map(name => { const cs = snap.customers.filter(c => !c.isInternal && (c.partner ?? '—') === name).map(c => m.customerProfit(snap, c)); const revenue = m.sum(cs, x => x.revenue), cost = m.sum(cs, x => x.cost); return { name, customers: cs.length, revenue, cost, grossProfit: revenue - cost, margin: revenue ? (revenue - cost) / revenue : null, hours: m.sum(cs, x => x.hours) }; }),
     };
 }));
 work.post('/finance/revenue', h(async (req) => {

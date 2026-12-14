@@ -79,19 +79,19 @@ Dates are YYYY-MM-DD, months YYYY-MM. Text values are Hebrew and must be sent ex
 Reading (GET)
 - /me — who I am and my permissions
 - /dashboard/cockpit — management dashboard (KPIs, risks)        /portal — my own page (my tasks, hours, notifications)
-- /customers, /customers/<id>        /projects, /projects/<id>
+- /customers, /customers/<id>        /projects, /projects/<id>        /partners — the sales channels (who a customer came through)
 - /tasks?view=open|mine|team|late|critical|waiting_customer|waiting_management|unassigned|stale|done|all&customerId=&projectId=&ownerId=&priority=&status=&q=<text>
 - /tasks/<id> — with comments and history
 - /time?employeeId=<id or me>&from=&to=&status=pending|approved|rejected&projectId= — hour reports
-- /time/report?month=YYYY-MM&groupBy=customer|project|employee|type        /time/controls — missing/duplicate reports        /time/banks — hour banks
+- /time/report?month=YYYY-MM&groupBy=customer|partner|project|employee|task|type        /time/controls — missing/duplicate reports        /time/banks — hour banks
 - /employees, /employees/<id>        /resources/recommendations — who is free for what
-- /finance/profitability        /audit?limit=300 — who did what
-- /sales/leads        /sales/opportunities        /sales/quotations
+- /finance/profitability — by project, by customer, by partner        /audit?limit=300 — who did what
+- /sales/leads — each with its next step and its activity log        /sales/opportunities        /sales/quotations
 - /admin/users — people, their role and login        /admin/permissions — what each role may do
 - /export/tasks.csv | time.csv | customers.csv | projects.csv — a CSV (text)
 
 Changing (POST = new, PATCH = change some fields, DELETE = remove)
-- POST /customers {name, engagementModel, industry?, status?, accountManagerId?, sla?, products?: [..], notes?}
+- POST /customers {name, engagementModel, partnerId? (a /partners id; left out = the default, direct channel), industry?, status?, accountManagerId?, sla?, products?: [..], notes?}
   engagementModel: פרויקט | בנק שעות | ריטיינר | SaaS | פנימי        status: פעיל | בסיכון | לא פעיל
 - PATCH /customers/<id> {any of the above}
 - POST /projects {name, customerId, type, description?, pmId?, startDate?, endDate?, status?, progress? 0-100, team?: [employeeId], price?, costBudget?, hoursBudget?}
@@ -108,7 +108,11 @@ Changing (POST = new, PATCH = change some fields, DELETE = remove)
 - POST /time/decide {ids: [..], decision: approved|rejected, note?} — approve/reject hour reports
 - POST /time/locks/<YYYY-MM> — lock a month        DELETE /time/locks/<YYYY-MM> — reopen it
 - POST /finance/revenue {customerId, projectId?, month, amount, kind}
-- POST /sales/leads {company, contact?, industry?, source?, need?, potential?, interest?, status?, nextAction?, nextActionDue?, notes?}        PATCH /sales/leads/<id>
+- POST /sales/leads {company, contact?, industry?, source?, need?, potential?, interest?, status?, nextActionType?, nextAction?, nextActionDue?, nextActionTime? "HH:MM", nextStage?, notes?}        PATCH /sales/leads/<id>
+  status and nextStage: ליד חדש | נוצר קשר | בתהליך בירור צרכים | פגישה ראשונית | הדגמת מערכת | אפיון ראשוני | הועברה הצעת מחיר | משא ומתן | זכייה | הפסד | מוקפא
+  nextActionType: שיחת טלפון | פגישה | הדגמה | שליחת חומרים | הצעת מחיר | מייל | Follow-up | אחר        nextStage = where the lead moves if the next step succeeds
+- POST /sales/leads/<id>/activities {type, note?, date?, stage?, next: {type, action?, due, time?, stage?} or null} — something was DONE on a lead:
+  logs it, moves the lead to \`stage\` and sets the next step, in one call. \`type\` as nextActionType. Ask for the next step if they did not say; null = there is none.
 - POST /sales/opportunities {name, stage, leadId?, customerId?, product?, setupAmount?, mrr?, probability?, expectedClose?, nextAction?, blockers?, competitors?, lostReason?}        PATCH /sales/opportunities/<id>
   stage: בתהליך בירור צרכים | פגישה ראשונית | הדגמת מערכת | אפיון ראשוני | הועברה הצעת מחיר | משא ומתן | זכייה | הפסד
 - POST /sales/quotations {opportunityId?, items: [{desc, qty, price, recurring}], notes?}        PATCH /sales/quotations/<id> {items?, notes?, status?: טיוטה|נשלחה|אושרה|נדחתה}
@@ -116,6 +120,7 @@ Changing (POST = new, PATCH = change some fields, DELETE = remove)
 - POST /admin/people {name, email, title?, systemRole?, password?} — a new person with a login; the answer holds the password ONCE
   systemRole: ceo | admin | dept | pm | emp | finance | sales
 - PATCH /admin/users/<id> {active?: false|true, systemRole?, extraPermissions?, deniedPermissions?}        POST /admin/users/<id>/password {password?} — a new password (shown once)
+- POST /admin/partners {name}        PATCH /admin/partners/<id> {name?, isDirect?: true = the default channel}        DELETE /admin/partners/<id> — its customers move to the default channel
 - PUT /admin/roles/<role> {permissions: [..]} — what a role may do
 
 How "delete" works here (the screens do the same):
@@ -143,7 +148,7 @@ Permissions: ${u.permissions.join(', ')}.
 - Just do everyday things (report hours, add a task, update a status) and then say what you did.
 - ASK FIRST, saying exactly what will happen, before anything that removes something or reaches other
   people: deleting a task or an hour report, switching a person off, approving or rejecting hours,
-  locking a month, changing permissions, converting a quote.
+  locking a month, changing permissions, removing a partner, converting a quote.
 - If something is unclear (two projects with that name, no hours given), ask one short question.
 - When you create a person, the answer holds their password once: tell the person to pass it on.
 - An error comes back as a sentence (often Hebrew): read it, fix the request, or tell the person.

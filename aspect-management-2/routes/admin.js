@@ -3,7 +3,7 @@ const { Router } = require('express');
 const { z } = require('zod');
 const { eq } = require('drizzle-orm');
 const { db } = require('../db/client');
-const { users, employees, rolePermissions, SYSTEM_ROLES } = require('../db/schema');
+const { users, employees, rolePermissions, partners, customers, SYSTEM_ROLES } = require('../db/schema');
 const { h, body, notFound, HttpError } = require('../http');
 const { assert, can, PERMISSIONS, ALL_PERMISSIONS, DEFAULT_ROLE_PERMS, resolvePermissions } = require('../auth/rbac');
 const { roleMatrix, invalidatePermissions } = require('../auth/session');
@@ -50,6 +50,38 @@ admin.post('/admin/roles/reset', h(async (req) => {
     invalidatePermissions();
     await audit(req.user, 'permissions_reset', 'role', null, 'ברירת מחדל');
     return DEFAULT_ROLE_PERMS;
+}));
+/* ---------- partners / sales channels ---------- */
+admin.post('/admin/partners', h(async (req) => {
+    const { name } = body(z.object({ name: z.string().min(2).max(80) }), req);
+    const n = (await db.select().from(partners)).length;
+    const id = `pt_${Date.now().toString(36)}`;
+    await db.insert(partners).values({ id, name, sortOrder: n });
+    await audit(req.user, 'create', 'partner', id, name);
+    return { id };
+}));
+admin.patch('/admin/partners/:id', h(async (req) => {
+    const id = String(req.params.id);
+    const i = body(z.object({ name: z.string().min(2).max(80).optional(), sortOrder: z.number().int().optional(), isDirect: z.boolean().optional() }), req);
+    if (i.isDirect)
+        await db.update(partners).set({ isDirect: false });
+    await db.update(partners).set(i).where(eq(partners.id, id));
+    await audit(req.user, 'update', 'partner', id, JSON.stringify(i));
+    return { ok: true };
+}));
+/** Remove a partner; its customers move to the default (direct) channel. */
+admin.delete('/admin/partners/:id', h(async (req) => {
+    const id = String(req.params.id);
+    const [p] = await db.select().from(partners).where(eq(partners.id, id));
+    if (!p)
+        throw notFound('שותף');
+    if (p.isDirect)
+        throw new HttpError(409, 'לא ניתן להסיר את ערוץ ברירת המחדל');
+    const [def] = await db.select().from(partners).where(eq(partners.isDirect, true));
+    await db.update(customers).set({ partnerId: def?.id ?? null }).where(eq(customers.partnerId, id));
+    await db.delete(partners).where(eq(partners.id, id));
+    await audit(req.user, 'delete', 'partner', id, p.name);
+    return { ok: true };
 }));
 admin.get('/admin/users', h(async () => {
     const m = await roleMatrix();

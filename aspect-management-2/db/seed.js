@@ -13,7 +13,7 @@ function normalize(d) {
     const arr = (x) => Array.isArray(x) ? x : [];
     for (const k of ['employees', 'customers', 'projects', 'tasks', 'time', 'revenue', 'leads', 'opps', 'quotes', 'absences'])
         d[k] = arr(d[k]);
-    d.meta = { locked: arr(d.meta?.locked) };
+    d.meta = { locked: arr(d.meta?.locked), partners: arr(d.meta?.partners) };
     const E = new Set(d.employees.map((e) => e.id)), ref = (id, set) => (id && set.has(id) ? id : null);
     d.employees = d.employees.map((e) => ({ ...e, role: e.role || '', dept: e.dept || 'כללי', manager: ref(e.manager, E), start: e.start || null, fte: e.fte || 100, hoursWeek: e.hoursWeek || 43, skills: arr(e.skills), cost: e.cost || 0, rate: e.rate || 0, sysRole: e.sysRole || 'emp' }));
     d.customers = d.customers.map((c) => ({ ...c, am: ref(c.am, E), model: c.model || 'פרויקט', status: c.status || 'פעיל', contacts: arr(c.contacts), products: arr(c.products), rate: c.rate || 0, monthly: c.monthly || 0, bank: c.bank || null }));
@@ -37,7 +37,7 @@ const ins = async (t, rows) => { if (rows.length)
     await db.insert(t).values(rows); };
 async function seed(source = file) {
     const d = normalize(JSON.parse(readFileSync(source, 'utf8')));
-    await db.execute(sql `TRUNCATE ${sql.raw(['sales_activities', 'quotations', 'opportunities', 'leads', 'ai_pending_actions', 'ai_insights', 'audit_logs', 'notifications', 'documents', 'revenue_records', 'resource_allocations', 'period_locks', 'timesheet_approvals', 'time_entries', 'task_comments', 'task_dependencies', 'task_participants', 'tasks', 'milestones', 'project_budgets', 'project_members', 'projects', 'customer_rates', 'contracts', 'contacts', 'customers', 'absences', 'employee_costs', 'users', 'employees', 'departments'].map(t => `am2."${t}"`).join(','))} CASCADE`);
+    await db.execute(sql `TRUNCATE ${sql.raw(['sales_activities', 'quotations', 'opportunities', 'leads', 'ai_pending_actions', 'ai_insights', 'audit_logs', 'notifications', 'documents', 'revenue_records', 'resource_allocations', 'period_locks', 'timesheet_approvals', 'time_entries', 'task_comments', 'task_dependencies', 'task_participants', 'tasks', 'milestones', 'project_budgets', 'project_members', 'projects', 'customer_rates', 'contracts', 'contacts', 'customers', 'partners', 'absences', 'employee_costs', 'users', 'employees', 'departments'].map(t => `am2."${t}"`).join(','))} CASCADE`);
     const depts = [...new Set(d.employees.map((e) => e.dept))];
     await ins(s.departments, depts.map((n, i) => ({ id: `d${i + 1}`, name: n })));
     const deptId = (n) => `d${depts.indexOf(n) + 1}`;
@@ -45,7 +45,10 @@ async function seed(source = file) {
     await ins(s.users, d.employees.map((e) => ({ id: `u_${e.id}`, employeeId: e.id, email: emailOf(e), systemRole: roleMap[e.sysRole] || 'emp', active: e.active !== false })));
     await ins(s.employeeCosts, d.employees.map((e) => ({ id: `ec_${e.id}`, employeeId: e.id, validFrom: '2026-01-01', costPerHour: e.cost, billRate: e.rate || null })));
     await ins(s.absences, d.absences.map((a, i) => ({ id: `ab${i}`, employeeId: a.emp, startDate: a.start, endDate: a.end, kind: a.kind })));
-    await ins(s.customers, d.customers.map((c) => ({ id: c.id, name: c.name, industry: c.industry, status: c.status, accountManagerId: c.am, engagementModel: c.model, sla: c.sla, products: c.products, notes: c.notes, isInternal: c.model === 'פנימי' })));
+    const partnerNames = [...new Set([...(d.meta.partners?.length ? d.meta.partners : ['אספקט – ישיר', 'וריפון', 'פריוריטי']), ...d.customers.map((c) => c.partner).filter(Boolean)])];
+    await ins(s.partners, partnerNames.map((n, i) => ({ id: `pt${i + 1}`, name: n, sortOrder: i, isDirect: i === 0 })));
+    const partnerId = (c) => c.model === 'פנימי' ? null : `pt${partnerNames.indexOf(c.partner || partnerNames[0]) + 1}`;
+    await ins(s.customers, d.customers.map((c) => ({ partnerId: partnerId(c), id: c.id, name: c.name, industry: c.industry, status: c.status, accountManagerId: c.am, engagementModel: c.model, sla: c.sla, products: c.products, notes: c.notes, isInternal: c.model === 'פנימי' })));
     const contacts = d.customers.flatMap((c) => c.contacts.map((x, i) => ({ id: `ct_${c.id}_${i}`, customerId: c.id, name: x.name, role: x.role, email: x.email })));
     await ins(s.contacts, contacts);
     const contracts = d.customers.filter((c) => c.model !== 'פנימי').map((c) => ({ id: `k_${c.id}`, customerId: c.id, kind: c.model, startDate: '2026-01-01', endDate: '2026-12-31', monthlyFee: c.monthly || null, hoursBank: c.bank || null }));
@@ -65,7 +68,8 @@ async function seed(source = file) {
         await ins(s.timeEntries, time.slice(i, i + 500));
     await ins(s.periodLocks, d.meta.locked.map((m) => ({ month: m, lockedBy: (d.employees.find((e) => ['finance', 'ceo'].includes(e.sysRole)) ?? d.employees[0]).id })));
     await ins(s.revenueRecords, d.revenue.map((r) => ({ id: r.id, customerId: r.cust, projectId: r.proj, month: r.month, amount: r.amount, kind: r.kind })));
-    await ins(s.leads, d.leads.map((l) => ({ id: l.id, company: l.company, industry: l.industry, contact: l.contact, source: l.source, openedAt: l.opened, ownerId: l.owner, products: l.products, need: l.need, potential: l.potential, interest: l.interest, status: l.status, lastActivityAt: l.lastAct || null, nextAction: l.next || null, nextActionDue: l.nextDue || null, notes: l.notes })));
+    await ins(s.leads, d.leads.map((l) => ({ id: l.id, company: l.company, industry: l.industry, contact: l.contact, source: l.source, openedAt: l.opened, ownerId: l.owner, products: l.products, need: l.need, potential: l.potential, interest: l.interest, status: l.status, lastActivityAt: l.lastAct || null, nextActionType: l.nextType || null, nextAction: l.next || null, nextActionDue: l.nextDue || null, nextActionTime: l.nextTime || null, nextStage: l.nextStage || null, notes: l.notes })));
+    await ins(s.salesActivities, d.leads.flatMap((l) => (l.activities || []).map((a, i) => ({ id: `sa_${l.id}_${i}`, leadId: l.id, kind: a.type || 'אחר', stage: a.stage || null, at: new Date(a.at || l.lastAct || Date.now()), byId: d.employees.some((e) => e.id === a.by) ? a.by : null, summary: a.note || null }))));
     await ins(s.opportunities, d.opps.map((o) => ({ id: o.id, leadId: o.lead, customerId: o.cust || null, name: o.name, product: o.product, setupAmount: o.setup, mrr: o.mrr, probability: o.prob, expectedClose: o.close, stage: o.stage, ownerId: o.owner, competitors: o.competitors, blockers: o.blockers, nextAction: o.next, lastActivityAt: o.lastAct })));
     await ins(s.quotations, d.quotes.map((q) => ({ id: q.id, opportunityId: q.opp, number: q.num, version: q.version, date: q.date, status: q.status, items: q.items, notes: q.notes, approvedBy: q.approvedBy })));
     console.log(`seeded: ${d.employees.length} employees, ${d.customers.length} customers, ${d.projects.length} projects, ${d.tasks.length} tasks, ${time.length} time entries`);
