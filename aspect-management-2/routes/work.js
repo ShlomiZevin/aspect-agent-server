@@ -113,6 +113,12 @@ work.get('/report/options', h(async (req) => {
     };
 }));
 /* ---------- employees & resources ---------- */
+/* Names only, for every "who" picker (account manager, task owner, project manager). Anyone signed in
+   may pick any active colleague; nothing else about them is shown. /employees stays scoped. */
+work.get('/employees/names', h(async (req) => {
+    const { snap } = await ctx(req.user);
+    return snap.employees.filter(e => e.active !== false).map(e => ({ id: e.id, name: e.name })).sort((a, b) => a.name.localeCompare(b.name, 'he'));
+}));
 work.get('/employees', h(async (req) => {
     const { snap, sc } = await ctx(req.user);
     const prev = m.lastMonths(2)[0];
