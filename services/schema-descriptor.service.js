@@ -117,7 +117,9 @@ Format the description in a clear, structured way.`;
       // ₪131.8M) with no error and entirely plausible-looking numbers. Any
       // schema can have this; measuring it beats hand-writing a rule per
       // dataset.
-      return description + await this._buildJoinKeyReport(client, schemaName, tableSchemas);
+      return description
+        + this._buildExactColumnsSection(schemaName, tableSchemas, description)
+        + await this._buildJoinKeyReport(client, schemaName, tableSchemas);
 
     } catch (error) {
       console.error('❌ Error generating schema description:', error.message);
@@ -125,6 +127,46 @@ Format the description in a clear, structured way.`;
     } finally {
       client.release();
     }
+  }
+
+  /**
+   * The model's prose lists only "key columns" and has been seen to invent
+   * some: bigud's description gave `products.category`, which does not exist
+   * (the column is item_type), and every one of the 10 "column category does
+   * not exist" first-attempt failures in Dec 2026 traced back to it. Each such
+   * failure costs a second SQL generation (~7s). So, appended deterministically
+   * after the prose: every table/MV's real columns straight from the catalog,
+   * plus an explicit correction for each column the prose names on a table
+   * that does not have it. Task #126.
+   * @private
+   */
+  _buildExactColumnsSection(schemaName, tableSchemas, description) {
+    const ident = name => (/^[a-z_][a-z0-9_]*$/.test(name) ? name : `"${name}"`);
+    const lines = tableSchemas.map(t =>
+      `- \`${schemaName}.${t.tableName}\`${t.isMatview ? ' (MV)' : ''}: ${t.columns.map(c => ident(c.name)).join(', ')}`);
+
+    // A heading names a table; the backticked first cells of the markdown
+    // table rows under it are the columns the prose claims that table has.
+    const byName = new Map(tableSchemas.map(t => [t.tableName, new Set(t.columns.map(c => c.name))]));
+    const invented = [];
+    let current = null;
+    for (const line of String(description).split('\n')) {
+      const heading = line.match(/^#{2,4}\s.*?`(?:[a-z0-9_]+\.)?([a-z0-9_]+)`/i);
+      if (heading) { current = byName.has(heading[1]) ? heading[1] : null; continue; }
+      const row = current && line.match(/^\|\s*`([^`]+)`/);
+      if (!row) continue;
+      for (const name of row[1].split('/').map(s => s.replace(/`/g, '').trim())) {
+        // A first cell naming a table is a table-of-tables listing, not a column.
+        if (name && !byName.has(name) && !byName.get(current).has(name)) invented.push(`- \`${schemaName}.${current}\` has NO column \`${name}\`.`);
+      }
+    }
+
+    return `\n\n## Exact columns (read from the database — authoritative)
+
+This list is complete. A column not listed for a table or view does NOT exist on it, even if the description above suggests it does. Before using a column, check it here for the exact table you are selecting from — columns of the same name are not shared between tables.
+
+${lines.join('\n')}
+${invented.length ? `\n**Corrections to the description above:**\n${[...new Set(invented)].join('\n')}\n` : ''}`;
   }
 
   /**
