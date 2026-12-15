@@ -227,6 +227,22 @@
       "render": "The text a KB Retriever addon wrote to its named slot (`config.domain`) earlier this turn — retrieved KB chunks (or the retriever's configured empty-sentinel). Never blank: a missing/empty slot renders a generic 'no relevant information' sentinel so prompts like 'answer only from {{kb:docs}}' stay coherent. Ephemeral — recomputed every turn, never persisted.",
       "example": "Answer using only this knowledge:\n{{kb:docs}}",
       "picker_group": "KB retrieval"
+    },
+    {
+      "token": "{{live:KEY}}",
+      "category": "value",
+      "trigger": "/",
+      "render": "The latest text of the agent's live source KEY (Builder → Live data; liveData/) — e.g. a news briefing a model rewrote from feeds on a schedule. Read once per turn. Document content: a `{{` inside it never runs. A source with no text yet renders 'No live data yet (…)'; an unknown KEY stays as written, so a typo or a deleted source is visible.",
+      "example": "What is happening in the market today:\n{{live:israeli-business}}",
+      "picker_group": "Live data"
+    },
+    {
+      "token": "{{live:KEY:updated}}",
+      "category": "value",
+      "trigger": "/",
+      "render": "When the live source KEY last wrote its text — '15 December 2026, 09:30 (Israel time)', or 'not yet'.",
+      "example": "(updated {{live:israeli-business:updated}})",
+      "picker_group": "Live data"
     }
   ],
   "extractor_only": [

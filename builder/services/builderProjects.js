@@ -862,6 +862,15 @@ async function deleteProject({ projectId }) {
       await tx.delete(builderCrews).where(eq(builderCrews.agentId, a.id));
       await tx.delete(builderAgentVersions).where(eq(builderAgentVersions.agentId, a.id));
     }
+    // Live sources (#1058) and their runs go with the agent — they are its
+    // setup, and an orphan source would keep running on the tick. Checked
+    // for first: an environment without migration 081 has none.
+    if (agentRows.length && (await tx.execute(sql`SELECT to_regclass('live_sources') AS t`)).rows[0].t) {
+      for (const a of agentRows) {
+        await tx.execute(sql`DELETE FROM live_source_runs WHERE agent_id = ${a.id}`);
+        await tx.execute(sql`DELETE FROM live_sources WHERE agent_id = ${a.id}`);
+      }
+    }
     await tx.delete(builderAgents).where(eq(builderAgents.projectId, projectId));
     await tx.delete(builderProjects).where(eq(builderProjects.id, projectId));
   });
@@ -1251,6 +1260,18 @@ async function duplicateProject({ projectId, newSlug, newName, workspaceId }) {
       await tx.insert(kbLinks)
         .values(srcLinks.map(l => ({ indexName: l.indexName, namespace: l.namespace, agentId: newAgentId })))
         .onConflictDoNothing();
+    }
+
+    // ── Live sources (#1058) ────────────────────────────────────────
+    // Their SETTINGS only, switched OFF on the copy (it should not start
+    // spending on model calls by itself) — no text, no runs. Checked for
+    // first, so an environment without migration 081 never fails here.
+    const hasLive = (await tx.execute(sql`SELECT to_regclass('live_sources') AS t`)).rows[0].t;
+    if (hasLive) {
+      await tx.execute(sql`
+        INSERT INTO live_sources (id, agent_id, key, name, type_id, settings, schedule, max_chars, enabled, created_by)
+        SELECT 'lsrc_' || substr(md5(random()::text || id), 1, 14), ${newAgentId}, key, name, type_id, settings, schedule, max_chars, false, 'duplicate'
+          FROM live_sources WHERE agent_id = ${srcAgent.id}`);
     }
   });
 

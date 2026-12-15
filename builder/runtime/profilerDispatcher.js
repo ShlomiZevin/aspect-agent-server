@@ -27,6 +27,7 @@ const { assemblePrompt } = require('./promptAssembler');
 const { parseOutput } = require('./outputParser');
 const { validatePanelValues } = require('./panelShapes');
 const builderMemory = require('./builderMemory');
+const { loadLiveReader } = require('../../liveData/promptReader');
 const fieldHandling = require('./fieldHandling');
 const offlineTriggerState = require('./offlineTriggerState');
 const { runAddon } = require('./addonRunner');
@@ -87,6 +88,7 @@ function resolveText(ctx, panel) {
     retrievalValueOf:       ctx.retrievalValueOf,
     fieldValueOf:           ctx.fieldValueOf,
     fieldReaders:           ctx.fieldReaders,
+    liveValueOf:            ctx.liveValueOf,
     extractorFields:        [],
     parameters:             ctx.agentParameters,
     enums:                  ctx.agentEnums,
@@ -384,6 +386,7 @@ async function refreshProfilerPanelsInner({ agentSlug, ownerUserId, userId, conv
     thinkingValuesByDomain: (d) => builderMemory.valuesForDomain(memory, d, 'thinking'),
     thinkingDomainList:     ()  => builderMemory.listDomainsWithValues(memory, 'thinking'),
     retrievalValueOf:       (n) => builderMemory.getRetrieval(memory, n),
+    liveValueOf:            await loadLiveReader(runnable),
     fieldValueOf:           fieldReaders.fieldValueOf,
     drizzle,
     convRow:          null,

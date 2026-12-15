@@ -33,6 +33,10 @@
  *   Snippets (agent-level reusable content, optionally gated):
  *     {{snippet:NAME}}
  *
+ *   Live data (#1058 — the agent's live sources, liveData/):
+ *     {{live:KEY}}             — the source's latest text (document content)
+ *     {{live:KEY:updated}}     — when that text was written
+ *
  *   Extractor-only:
  *     {{fields_schema}}, {{fields_current}},
  *     {{this_field}}    — literal NAME of the (first) extracted field
@@ -619,6 +623,14 @@ function stripPromptComments(text) {
  */
 const MAX_NEST_DEPTH = 4;
 
+/** `{{live:KEY:updated}}` — "15 December 2026, 09:30 (Israel time)". */
+function formatLiveTime(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  const f = opts => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', ...opts }).format(d);
+  return `${f({ day: 'numeric', month: 'long', year: 'numeric' })}, ${f({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} (Israel time)`;
+}
+
 /**
  * `{{targetedkb:NAME=VALUE}}` / `{{targetedkb:NAME=VALUE:SECTION}}` (and the
  * `enum:` spelling) — ONE specific value, statically (task #867). The
@@ -690,6 +702,7 @@ function assemblePrompt({
   brain,
   reply,
   fieldReaders,
+  liveValueOf,
 }) {
   let template = instance.promptTemplate || '';
   const cfg = instance.config || {};
@@ -721,6 +734,8 @@ function assemblePrompt({
     snippets,
     brain,
     kbSlots:        [],   // retrieved KB text, restored after every pass
+    // {{live:KEY}} (#1058): the latest text of the agent's live source KEY.
+    liveValueOf:    typeof liveValueOf === 'function' ? liveValueOf : () => null,
     // One value per prompt, so every {{today}} in it (snippets included) agrees.
     today:          formatToday(),
     // {{reply}} (#963): this turn's reply so far — '' before a Talker spoke.
@@ -953,6 +968,29 @@ function resolveTokens(template, c, depth, stack) {
         ? String(v)
         : 'No relevant information was found in the knowledge base.';
       c.kbSlots.push(text);
+      return `\u0000KB${c.kbSlots.length - 1}\u0000`;
+    },
+    /* inline */ true,
+  );
+
+  // Live data (#1058) — `{{live:KEY}}` is the latest text of the agent's
+  // live source KEY; `{{live:KEY:updated}}` is when it was written. Like
+  // retrieved KB text, the live text is DOCUMENT content (scraped news):
+  // held aside the same way, so a `{{` inside it never runs. A source with
+  // no text yet says so — never a silent blank; an unknown KEY stays as
+  // written, so a typo (or a deleted source) is visible.
+  template = template.replace(/\{\{live:([^:}\s]+):updated\}\}/g, (match, key) => {
+    const v = c.liveValueOf(key);
+    if (!v) return match;
+    return v.at ? formatLiveTime(v.at) : 'not yet';
+  });
+  template = substituteParameterised(
+    template,
+    'live',
+    key => {
+      const v = c.liveValueOf(key);
+      if (!v) return null;
+      c.kbSlots.push(v.content && v.content.trim() ? v.content : `No live data yet (the source "${key}" has not written anything).`);
       return `\u0000KB${c.kbSlots.length - 1}\u0000`;
     },
     /* inline */ true,

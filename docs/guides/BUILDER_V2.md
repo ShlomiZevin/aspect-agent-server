@@ -3358,3 +3358,69 @@ that shows or alerts on errors is built from it.
   the built tables vs the old ones, the alert truth table + `onWritten`, the settings SQL on
   PGlite, both doors mounted alone). `test-builder-mcp.js` has a read-only "error center"
   section (live DB — run it against staging only).
+
+### 79. Live data — outside information brought into the agent on a schedule (board #1058)
+
+An agent can have **live sources**: something that brings outside information
+in on a schedule, and the agent reads its latest text with the prompt token
+**`{{live:KEY}}`** (`{{live:KEY:updated}}` = when it was written). The first
+type, **News feeds + summary** (`news-digest`), reads RSS feeds and the Bank of
+Israel's rates, and when something changed a model (default GPT-6.1 Terra)
+rewrites a short briefing from the items alone. Code: `aspect-agent-server/liveData/`
+(its README is the map).
+
+- **Data — not in the agent document.** `live_sources` (one row per source:
+  agent, KEY, name, type, settings, schedule, on/off, `max_chars`, the latest
+  text + when, per-input status in `content_meta.inputs`, the fingerprint it
+  was built from, the run lease) and `live_source_runs` (trigger, who, status
+  running / updated / unchanged / failed, times, items read, model, tokens,
+  cost, cut, error, a step log, the text it wrote). Migration
+  `081_live_data.sql` (`run-081-live-data.js --env <env>`). A run every hour
+  must not make an agent version, so none of this is versioned; putting the
+  token in a prompt is the only agent change.
+- **Types are a registry.** `liveData/types/<typeId>/type.json` (name, purpose,
+  guide, default schedule + cap, defaults, the `settings` fields the Builder
+  form and the MCP show) + `prompt.md` (the default prompt — a visible,
+  editable setting) + `run.js`. Inputs are read by **readers**
+  (`liveData/readers/`: `rss`, `bank-of-israel`). A new type or reader is a
+  folder / a file; nothing else changes.
+- **A run** (`liveData/executor.js`) — the same path for the schedule, "Run
+  now" (Builder, Admin, management center) and the MCP. It claims the source
+  (a 15-minute lease on the row), reads every input side by side (a failed one
+  is marked and logged, the rest go on; all failed = the run fails), and when
+  what it read (+ the prompt and model) is the same as last time it ends
+  **unchanged with no model call**. Otherwise the model writes, the text is
+  capped at the source's `maxChars` (default 6,000 — a cut is logged and shown
+  on the source) and replaces the old one. "Run now" on a running source
+  returns that run. A failure keeps the old text, and records
+  `live_data_failed` (area `live-data`) in the error center.
+- **The schedule** — every 15 / 30 / 60 / 120 / 180 / 360 / 720 / 1440 minutes,
+  optional active hours (`07:00–23:00`) in a time zone. The news type's
+  default: every 60 minutes, 07:00–23:00 Israel time. **Its own clock:** a
+  Cloud Scheduler job every 5 minutes → `POST /api/live-data/tick` (a full
+  service key; the trigger clock stays independent and paused on staging).
+  Pausing the job stops all live data; each source also has its own switch.
+  Runs older than 90 days are deleted by the tick (no conversation is involved,
+  so this is not part of data retention, #76). No local clock.
+- **In the prompt** (`promptAssembler`, read once per turn in `BuilderRunner`
+  → `ctx.liveValueOf`, also in Live Brain / Profiler text panels). The live
+  text is **document content**: held aside like `{{kb:}}` text, so a `{{`
+  inside scraped news never runs. No text yet → "No live data yet (…)"; an
+  unknown key stays as written (a visible typo or a deleted source).
+  `promptPlaceholders.json` and the picker's "Live data" group list it.
+- **Copies.** `agentCopy` (script and MCP) and Duplicate carry the sources'
+  settings, switched OFF, without text or runs; a refresh updates the settings
+  of sources already there and keeps their on/off, text and runs. Deleting an
+  agent deletes its sources and runs.
+- **Where it shows.** Builder → the agent's Setup row → **Live data** (sources,
+  settings modal, Run now, the text, runs and their logs); Admin → **Live
+  data** (the agent's runs and logs); the management center (later step);
+  the Builder MCP: `/agents/<slug>/live-data[/<key>]`, `/live-data/runs/<id>`,
+  `/live-data/types`, and POSTs to add / change / run / delete. REST for the
+  screens: `/api/live-data` (`liveData/route.js`).
+- **Batteries:** `scripts/test-live-data.js` (offline: schedule, settings,
+  readers on canned answers, the run's skip / failure paths, the cap and cost,
+  the token) and the "live data" section of `scripts/test-builder-mcp.js`
+  (staging DB; harness-served feeds and a fake model: claim, one-run-at-a-time,
+  record, cut, unchanged, tick, duplicate, delete). `test-error-registry.js`
+  now scans `liveData/` too.

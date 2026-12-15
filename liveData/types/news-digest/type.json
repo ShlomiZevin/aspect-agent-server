@@ -1,0 +1,49 @@
+{
+  "typeId": "news-digest",
+  "displayName": "News feeds + summary",
+  "description": "Reads news feeds (and the Bank of Israel's rates) on a schedule; a model writes a short briefing from them alone.",
+  "purpose": "Give an agent today's picture of a field — business and economy, a market, a sector — built only from feeds you choose. Every run reads the feeds; when nothing new came in, no model is called and the briefing stays as it is. When something did, the model rewrites the briefing from the items alone (never from its own memory) and the agent gets it through {{live:KEY}}. Reach for this when the agent must know what is happening now; NOT for fixed knowledge (that is a knowledge base) or for looking things up mid-conversation (that is web search on an add-on).",
+  "icon": "📰",
+  "color": "#0f766e",
+  "defaultSchedule": { "everyMinutes": 60, "activeFrom": "07:00", "activeTo": "23:00", "timezone": "Asia/Jerusalem" },
+  "defaultMaxChars": 6000,
+  "defaults": {
+    "inputs": [
+      { "id": "globes-home", "kind": "rss", "name": "גלובס", "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=2" },
+      { "id": "globes-markets", "kind": "rss", "name": "גלובס – שוק ההון", "url": "https://www.globes.co.il/webservice/rss/rssfeeder.asmx/FeederNode?iID=585" },
+      { "id": "calcalist", "kind": "rss", "name": "כלכליסט", "url": "https://www.calcalist.co.il/GeneralRSS/0,16335,L-8,00.xml" },
+      { "id": "themarker", "kind": "rss", "name": "TheMarker", "url": "https://www.themarker.com/srv/tm-all-articles" },
+      { "id": "ynet-economy", "kind": "rss", "name": "ynet כלכלה", "url": "https://www.ynet.co.il/Integration/StoryRss6.xml" },
+      { "id": "bank-of-israel", "kind": "bank-of-israel", "name": "בנק ישראל" }
+    ],
+    "lookbackHours": 24,
+    "maxItemsPerFeed": 20,
+    "model": "gpt-6.1-terra"
+  },
+  "settings": [
+    { "key": "inputs", "kind": "inputs", "label": "Feeds", "help": "The feeds it reads. Each shows its last status after a run." },
+    { "key": "lookbackHours", "kind": "number", "label": "Look back (hours)", "min": 1, "max": 72, "help": "Only items published in this window are read." },
+    { "key": "maxItemsPerFeed", "kind": "number", "label": "Items per feed", "min": 1, "max": 50, "help": "The newest N items of each feed." },
+    { "key": "model", "kind": "model", "label": "Model", "help": "Writes the briefing. Called only when something changed." },
+    { "key": "prompt", "kind": "prompt", "label": "Prompt", "help": "What the model is told. {{items}} {{facts}} {{today}} {{now}} {{previous}}." }
+  ],
+  "promptTokens": [
+    { "token": "{{items}}", "what": "The news items read this run: source, publish time, headline, summary, link — grouped by source." },
+    { "token": "{{facts}}", "what": "Fact lines from non-news readers (the Bank of Israel's interest rate and exchange rates)." },
+    { "token": "{{today}}", "what": "Today's date (Asia/Jerusalem)." },
+    { "token": "{{now}}", "what": "Today's date and the time now (Asia/Jerusalem)." },
+    { "token": "{{previous}}", "what": "The briefing the last run wrote (empty on the first). Optional — continuity only." }
+  ],
+  "guide": {
+    "inOneLine": "The agent should know what happened today in a field, from sources you trust.",
+    "goodFor": [
+      "Israeli business and economy news for an investor's assistant.",
+      "A sector's news (real estate, tech) for an advisor agent.",
+      "Rates and the shekel, always current."
+    ],
+    "notFor": [
+      "Fixed knowledge — use a knowledge base.",
+      "Searching on demand inside a conversation — use web search on the add-on."
+    ]
+  }
+}

@@ -30,8 +30,12 @@
  * (agent_log), the agent's folder (mirrored, or
  * a folder the caller picks) and the legacy `agents` row conversations hang
  * off (DB reader only — the runtime makes it on the first chat otherwise).
+ * The agent's live sources (#1058, liveData/) — their SETTINGS only (name,
+ * type, settings, schedule, cap), switched OFF in the target; a refresh
+ * updates the settings of the sources already there and leaves their on/off,
+ * text and runs. A source or target without live data tables gives none.
  * NOT copied (data): conversations, messages, add-on runs, memory, customer
- * users, feedback, trigger runtime state, Spec files.
+ * users, feedback, trigger runtime state, Spec files, live data texts + runs.
  *
  * Builder rows keep their text ids, so versions, crews and links line up —
  * and the same agent id on both sides is how a COPY is recognised later.
@@ -137,6 +141,8 @@ async function readFromDb(q, slug, { from } = {}) {
     : [];
   const agentLog = await q('SELECT * FROM agent_log WHERE agent_id = $1 ORDER BY applied_at', [agent.id]);
   const legacy = await q('SELECT * FROM agents WHERE url_slug = $1', [slug]);
+  const liveSources = await q(`SELECT ${LIVE_COLS.join(', ')} FROM live_sources WHERE agent_id = $1 ORDER BY created_at`, [agent.id])
+    .catch(err => { if (err.code === '42P01') return []; throw err; });
   // The chunks, through the store's own export (q adapted to a client).
   const asClient = { query: (sql, params) => q(sql, params).then(rows => ({ rows })) };
   const kbVectors = await readVectors([...new Set(kbLinks.map(k => k.namespace))], async (ns, after) => {
@@ -149,7 +155,7 @@ async function readFromDb(q, slug, { from } = {}) {
   });
   return oneLibrary({
     from, via: 'db', slug, agent, folders, project, agentVersions, crews, crewVersions,
-    kbLinks, libraryFiles, kbVectors, agentLog, legacy, sourceDoc: null,
+    kbLinks, libraryFiles, kbVectors, agentLog, legacy, liveSources, sourceDoc: null,
     notes: kbVectors ? [] : [NO_VECTORS_NOTE(from)],
   });
 }
@@ -256,6 +262,17 @@ async function readFromApi(apiUrl, slug, { from } = {}) {
       throw err;
     }
   });
+  // Live sources (#1058): settings only. A source server without live data
+  // (older, or tables missing) has none to give.
+  let liveSources = [];
+  try {
+    const live = await getJson(apiUrl, `/api/live-data/agents/${enc(slug)}/sources`);
+    liveSources = ((live && live.sources) || []).map(x => ({
+      key: x.key, name: x.name, type_id: x.typeId, settings: x.settings, schedule: x.schedule, max_chars: x.maxChars,
+    }));
+  } catch (err) {
+    if (!/answered 503$/.test(err.message)) throw err;
+  }
   const entries = log.entries || [];
   const agentLog = [...entries].reverse()
     .map(e => ({ ...snakeRow(e), applied_at: asDate(e.appliedAt) }));
@@ -267,7 +284,7 @@ async function readFromApi(apiUrl, slug, { from } = {}) {
   return oneLibrary({
     from, via: 'api', slug, agent, folders,
     project: [{ id: doc.id, owner_user_id: `copy:${from || 'api'}`.slice(0, 64), name: doc.name || '', spec: doc.spec || '' }],
-    agentVersions, crews, crewVersions, kbLinks, libraryFiles, kbVectors, agentLog,
+    agentVersions, crews, crewVersions, kbLinks, libraryFiles, kbVectors, agentLog, liveSources,
     legacy: [], // made by the runtime on the agent's first chat here
     sourceDoc: doc,
     notes,
@@ -280,7 +297,7 @@ function planOf(b) {
     folders: b.folders.length, project: b.project.length, agent: 1, agentVersions: b.agentVersions.length,
     crews: b.crews.length, crewVersions: b.crewVersions.length, kbLinks: b.kbLinks.length,
     libraryFiles: b.libraryFiles.length, kbVectors: b.kbVectors ? b.kbVectors.length : 0,
-    agentLog: b.agentLog.length, legacyAgentRow: b.legacy.length,
+    agentLog: b.agentLog.length, legacyAgentRow: b.legacy.length, liveSources: (b.liveSources || []).length,
   };
 }
 
@@ -356,6 +373,42 @@ const asParam = v => (v !== null && typeof v === 'object' && !(v instanceof Date
  *       'fresh'  — drop the id, let the target number it
  * An undefined value is left out, so the column's default applies.
  */
+/** The columns of live_sources that are SETTINGS (what a copy carries). */
+const LIVE_COLS = ['key', 'name', 'type_id', 'settings', 'schedule', 'max_chars'];
+
+/**
+ * Live sources (#1058) into the target, inside the copy's transaction:
+ * a key the target agent lacks is added OFF; a key it has gets the source's
+ * settings, keeping its own on/off, text and runs. A target without the
+ * tables (migration 081 not run) takes none — checked first, so the
+ * transaction never sees a failing statement.
+ */
+async function copyLiveSources(client, agentId, sources) {
+  if (!sources.length) return 0;
+  const [{ t }] = (await client.query("SELECT to_regclass('live_sources') AS t")).rows;
+  if (!t) return 0;
+  let n = 0;
+  for (const src of sources) {
+    const settings = JSON.stringify(src.settings || {});
+    const sched = JSON.stringify(src.schedule || {});
+    const upd = await client.query(
+      `UPDATE live_sources SET name = $3, type_id = $4, settings = $5::jsonb, schedule = $6::jsonb, max_chars = $7, updated_at = now()
+        WHERE agent_id = $1 AND key = $2`,
+      [agentId, src.key, src.name, src.type_id, settings, sched, src.max_chars],
+    );
+    if (!upd.rowCount) {
+      const id = `lsrc_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+      await client.query(
+        `INSERT INTO live_sources (id, agent_id, key, name, type_id, settings, schedule, max_chars, enabled, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,false,'copy')`,
+        [id, agentId, src.key, src.name, src.type_id, settings, sched, src.max_chars],
+      );
+    }
+    n += 1;
+  }
+  return n;
+}
+
 async function insertRows(client, table, rows, mode = 'keep') {
   let n = 0;
   for (const row of rows) {
@@ -414,6 +467,7 @@ async function copyBundle({ connect, bundle: b, existing = null, placement = { m
       libraryFiles: 0,
       kbVectors: 0,
       legacyAgentRow: 0,
+      liveSources: await copyLiveSources(client, agent.id, b.liveSources || []),
     };
     // File records: only those the target doesn't have yet (several agents can share a namespace).
     for (const f of b.libraryFiles) {

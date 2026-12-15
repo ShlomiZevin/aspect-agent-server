@@ -33,6 +33,7 @@ const llmService = require('../../services/llm');
 const { eq } = require('drizzle-orm');
 const db = require('../../services/db.pg');
 const stopRegistry = require('./stopRegistry');
+const { loadLiveReader } = require('../../liveData/promptReader');
 const { conversations, messages } = require('../../db/schema');
 const { mergeMetadata } = require('./conversationMeta');
 const { buildReplyTiming, saveReplyTiming } = require('./replyTiming');
@@ -520,6 +521,8 @@ async function runTurn({
     retrievalValueOf,
     fieldValueOf,
     fieldReaders,
+    // {{live:KEY}} (#1058): the agent's live texts, read once for the turn.
+    liveValueOf: await loadLiveReader(runnable),
     // Fields that became new or changed this turn and whose message must be
     // acted on when the turn is over (#1022) — see messageHandling.js.
     fieldChanges: [],
@@ -935,6 +938,7 @@ async function runProactiveTurn({
     thinkingValuesByDomain: (domain) => builderMemory.valuesForDomain(memory, domain, 'thinking'),
     thinkingDomainList:     ()       => builderMemory.listDomainsWithValues(memory, 'thinking'),
     retrievalValueOf:       (name)   => builderMemory.getRetrieval(memory, name),
+    liveValueOf:            await loadLiveReader(runnable),
     fieldValueOf:           fieldReaders.fieldValueOf,
     drizzle,
     convRow,

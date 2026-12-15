@@ -198,6 +198,7 @@ const AREAS = {
   profiler: { label: 'Profiler', phrase: 'A Profiler panel', part: 'הפרופיילר', background: true },
   'live-brain': { label: 'Live Brain', phrase: 'A Live Brain panel', part: 'ה־Live Brain', background: true },
   simulation: { label: 'Simulation', phrase: 'A simulation', part: 'סימולציה' },
+  'live-data': { label: 'Live data', phrase: 'A live data source', part: 'מידע חי', background: true },
   server: { label: 'Server', phrase: 'The server', part: 'השרת' },
 };
 
@@ -248,6 +249,9 @@ const CODES = {
   trigger_fire_failed: { about: 'Firing a proactive trigger failed' },
   trigger_find_due: { about: 'Finding the conversations a trigger is due in failed' },
   proactive_failed: { about: 'A proactive test fire from the Builder failed' },
+
+  // Live data — liveData/executor.js (#1058): a source's run failed; the agent keeps its last text.
+  live_data_failed: { about: 'A live data source\'s run failed (feeds unreachable, or the model call failed) — the agent keeps the text it had', reason: 'עדכון המידע החי נכשל' },
 
   // Simulations — builder/services/simulationJobs.js (also http_<status>, below)
   job_failed: { about: 'A simulated conversation failed around its turn' },

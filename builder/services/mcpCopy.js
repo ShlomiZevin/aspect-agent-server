@@ -126,10 +126,11 @@ function carriedLine(plan, b) {
     n(plan.libraryFiles, 'KB file record'),
     `${n(plan.kbVectors, 'KB chunk')}${plan.kbVectors ? ' (with their embeddings — nothing re-uploaded or re-embedded)' : ''}`,
     n(plan.agentLog, 'change-history entry'),
+    `${n(plan.liveSources || 0, 'live source')}${plan.liveSources ? ' (settings only, switched off here)' : ''}`,
   ].join(', ');
 }
 
-const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files.';
+const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files, live data texts and runs.';
 
 // ─── GET /environments/:env/agents ─────────────────────────────────
 

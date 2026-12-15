@@ -444,4 +444,62 @@ router.get('/customer-problems', requireAll, async (req, res) => {
   }
 });
 
+// ─── Live data (#1058) — "מידע חי" ─────────────────────────────────
+// What the agent knows right now, whether each source is healthy, and the
+// runs. Read + "run now"; setting sources up is the Builder's (and the MCP's).
+// Same service as the Builder: liveData/service.js + executor.js.
+
+const liveData = require('../../liveData/service');
+const liveDataExecutor = require('../../liveData/executor');
+
+function liveFail(res, err, what) {
+  if (err instanceof liveData.LiveDataError) return res.status(err.status).json({ error: err.message, code: err.code });
+  return fail(res, err, what);
+}
+
+router.get('/agents/:slug/live-data', requireAgentAccess, async (req, res) => {
+  try {
+    const [{ agent, sources }, { runs }] = await Promise.all([
+      liveData.listSources(req.params.slug),
+      liveData.listRuns(req.params.slug, { limit: Number(req.query.limit) || 50 }),
+    ]);
+    res.json({ scope: 'agent', agent, sources, runs });
+  } catch (err) {
+    liveFail(res, err, 'live data');
+  }
+});
+
+router.post('/agents/:slug/live-data/:key/run', requireAgentAccess, async (req, res) => {
+  try {
+    const { agent, row } = await liveData.getSource(req.params.slug, req.params.key);
+    res.json(await liveDataExecutor.startRun(row, { trigger: 'manual', actor: req.manageUser.email, agentSlug: agent.slug }));
+  } catch (err) {
+    liveFail(res, err, 'live data run');
+  }
+});
+
+/** One run with its log — only of an agent this person may open. */
+router.get('/live-data/runs/:runId', async (req, res) => {
+  try {
+    const run = await liveData.getRun(req.params.runId);
+    const { allowed } = await manageAccess.canOpen(req.manageUser, run.agentSlug);
+    if (!allowed) return res.status(404).json({ error: `No live data run "${req.params.runId}".`, code: 'run_not_found' });
+    res.json({ run });
+  } catch (err) {
+    liveFail(res, err, 'live data run');
+  }
+});
+
+router.get('/live-data', requireAll, async (req, res) => {
+  try {
+    const [sources, runs] = await Promise.all([
+      liveData.listAllSources(),
+      liveData.listAllRuns({ limit: Number(req.query.limit) || 100 }),
+    ]);
+    res.json({ scope: 'all', sources, runs });
+  } catch (err) {
+    liveFail(res, err, 'all live data');
+  }
+});
+
 module.exports = router;

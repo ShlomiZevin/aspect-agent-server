@@ -104,6 +104,8 @@ const RULES = [
   // ── The clock and the scheduler (Cloud Scheduler) ─────────────────
   ['POST', '/api/admin/triggers/tick', 'service'],
   ['POST', '/api/admin/scheduler/tick', 'service'],
+  // Live data (#1058): its own Cloud Scheduler job, every 5 minutes.
+  ['POST', '/api/live-data/tick', 'service'],
 
   // ── Lybi HQ ───────────────────────────────────────────────────────
   ['GET', '/api/hq/media/:id/file', 'builder', { ticket: true }],
@@ -121,6 +123,7 @@ const RULES = [
   ['GET', '/api/builder/workspaces', 'staff', { read: true }],
   ['GET', '/api/builder/alfred/agents/:id/log', 'staff', { read: true }],
   ['GET', '/api/library/**', 'staff', { read: true }],
+  ['GET', '/api/live-data/agents/:slug/sources', 'staff', { read: true }],
   ['GET', '/api/agents/:slug/conversations/:id/memory', 'staff', { internal: true }],
 
   ['*', '/api/simulations/**', 'staff', { internal: true }],

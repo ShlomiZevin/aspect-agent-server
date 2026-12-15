@@ -957,6 +957,123 @@ async function removeIfPresent(slug) {
     check('users: unknown user → 404', (await get(`/agents/${TEST_SLUG}/users/999999999`)).status === 404);
     check('users are read only (no POST)', (await post(`/agents/${TEST_SLUG}/users/1/suspend`, {})).status === 404);
 
+    // ── live data (#1058) ──
+    // On zz-mcp-test only. The feeds are served by this harness and the
+    // model call is a fake (no network, no tokens); the run, the claim,
+    // the record, the tick and the copy are the real ones, on this DB.
+    section('live data');
+    const liveSvc = require('../liveData/service');
+    const llm = require('../services/llm');
+    const realOneShot = llm.sendOneShot;
+    let fakeModelCalls = 0;
+    const LIVE_KEY = 'zz-battery';
+    const liveBriefing = `zz battery briefing — ${'שורה של סיכום. '.repeat(10)}\n`.repeat(8); // > 500 chars: the cap cuts it
+    try {
+      llm.sendOneShot = async (_sys, _msg, opts) => {
+        fakeModelCalls += 1;
+        await new Promise(r => setTimeout(r, 1500)); // long enough for a second "run now" to meet this one running
+        return { text: liveBriefing, stopReason: 'end_turn', usage: { inputTokens: 1200, outputTokens: 300 }, _model: opts.model };
+      };
+      const fresh = new Date(Date.now() - 3600e3).toUTCString();
+      app.get('/zz-live/feed.xml', (req, res) => res.type('application/xml').send(`<?xml version="1.0"?><rss version="2.0"><channel><title>zz</title><item><title>zz story one</title><link>https://zz.test/1</link><description>one</description><pubDate>${fresh}</pubDate></item><item><title>zz story two</title><link>https://zz.test/2</link><pubDate>${fresh}</pubDate></item></channel></rss>`));
+      app.get('/zz-live/blocked.xml', (req, res) => res.status(403).send('Access Denied'));
+      const origin = base.replace(/\/builder\/mcp$/, '');
+      const tAgentId = (await hydrate(TEST_SLUG)).agents[0].id;
+      await db.query('DELETE FROM live_source_runs WHERE agent_id = $1', [tAgentId]);
+      await db.query('DELETE FROM live_sources WHERE agent_id = $1', [tAgentId]);
+      const versionsBefore = (await db.query('SELECT count(*)::int AS n FROM builder_agent_versions WHERE agent_id = $1', [tAgentId])).rows[0].n;
+
+      const entry = await get('');
+      check('live data: the entry page names the pages', entry.text.includes(`${base}/agents/<slug>/live-data`) && entry.text.includes(`${base}/live-data/runs/<runId>`));
+      const types = await get('/live-data/types');
+      check('live data: the types page lists news-digest with its defaults', types.status === 200 && types.text.includes('`news-digest`') && types.text.includes('gpt-6.1-terra'));
+      check('live data: an agent with none says so', (await get(`/agents/${TEST_SLUG}/live-data`)).text.includes('No live sources yet'));
+      check('live data: unknown agent → 404', (await get('/agents/zz-no-such-agent/live-data')).status === 404);
+
+      const inputs = [
+        { kind: 'rss', name: 'zz feed', url: `${origin}/zz-live/feed.xml` },
+        { kind: 'rss', name: 'zz blocked', url: `${origin}/zz-live/blocked.xml` },
+      ];
+      const created = await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', name: 'ZZ battery', key: LIVE_KEY, enabled: false, maxChars: 500, settings: { inputs } });
+      check('live data: create → 200 with the token', created.status === 200 && created.text.includes(`{{live:${LIVE_KEY}}}`), created.text.slice(0, 160));
+      check('live data: the same key again → 409', (await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', key: LIVE_KEY })).status === 409);
+      const bad = await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', key: 'zz-bad', settings: { lookbackHours: 500 } });
+      check('live data: a bad setting → 400 with the rule', bad.status === 400 && /from 1 to 72/.test(bad.text), bad.text);
+      check('live data: an unknown type → 400 naming the types', /news-digest/.test((await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'nope' })).text));
+      const versionsAfter = (await db.query('SELECT count(*)::int AS n FROM builder_agent_versions WHERE agent_id = $1', [tAgentId])).rows[0].n;
+      check('live data: adding a source makes NO agent version', versionsAfter === versionsBefore, `${versionsBefore} → ${versionsAfter}`);
+      const srcRow = (await db.query('SELECT * FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: stored off, with the default schedule (60 min, 07:00–23:00)', srcRow && !srcRow.enabled && srcRow.next_run_at === null && srcRow.schedule.everyMinutes === 60 && srcRow.schedule.activeFrom === '07:00');
+
+      const run1 = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      const runId = (run1.text.match(/run `(lrun_[a-z0-9]+)`/) || [])[1];
+      const run1b = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      check('live data: run now → a run id', run1.status === 200 && !!runId, run1.text);
+      check('live data: run now while it runs → the SAME run, no second one', run1b.text.includes('Already running') && run1b.text.includes(runId), run1b.text);
+      let runPage = '';
+      for (let i = 0; i < 60; i++) {
+        runPage = (await get(`/live-data/runs/${runId}`)).text;
+        if (!/^- running/m.test(runPage)) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      check('live data: the run ends "updated", the text cut by the cap', /^- updated \(the text was cut by the cap\)/m.test(runPage), runPage.slice(0, 300));
+      check('live data: its log shows the failed feed and the cut', runPage.includes('zz blocked: failed — it answered 403') && /cut to \d+/.test(runPage));
+      check('live data: cost and tokens are recorded', /tokens 1200 in \/ 300 out · cost \$0\.0027/.test(runPage), (runPage.match(/tokens.*$/m) || [''])[0]);
+      check('live data: exactly one model call', fakeModelCalls === 1, String(fakeModelCalls));
+      const srcPage = (await get(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`)).text;
+      check('live data: the source shows its text, the cut, and each input\'s status', srcPage.includes('zz battery briefing') && /CUT from \d+ to \d+/.test(srcPage) && /zz blocked .* FAILED/.test(srcPage) && /zz feed .* ok — 2 item/.test(srcPage), srcPage.slice(0, 600));
+      const after = (await db.query('SELECT content, running_since, last_run_id FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: the stored text respects the cap; the lease is released', after.content.length <= 500 && after.running_since === null && after.last_run_id === runId);
+
+      const { loadLiveReader } = require('../liveData/promptReader');
+      const { assemblePrompt } = require('../builder/runtime/promptAssembler');
+      const reader = await loadLiveReader({ agent: { id: tAgentId } });
+      const rendered = assemblePrompt({ instance: { pluginId: 'talker', promptTemplate: `News: {{live:${LIVE_KEY}}}` }, liveValueOf: reader });
+      check('live data: {{live:KEY}} renders the stored text in a prompt', rendered.startsWith('News: zz battery briefing'), rendered.slice(0, 80));
+
+      const run2 = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      const run2Id = (run2.text.match(/run `(lrun_[a-z0-9]+)`/) || [])[1];
+      let run2Page = '';
+      for (let i = 0; i < 60; i++) {
+        run2Page = (await get(`/live-data/runs/${run2Id}`)).text;
+        if (!/^- running/m.test(run2Page)) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      check('live data: nothing new → "unchanged" and no model call', /^- unchanged/m.test(run2Page) && fakeModelCalls === 1, run2Page.slice(0, 200));
+
+      const upd = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { enabled: true, schedule: { everyMinutes: 15, activeFrom: null, activeTo: null }, settings: { lookbackHours: 6 } });
+      check('live data: change → saved, partial settings kept', upd.status === 200 && /on, every 15 min, around the clock/.test(upd.text), upd.text);
+      const onRow = (await db.query('SELECT settings, next_run_at FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: turning it on makes it due now; inputs untouched', onRow.next_run_at !== null && onRow.settings.lookbackHours === 6 && onRow.settings.inputs.length === 2);
+      check('live data: the key cannot change', (await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { key: 'other' })).status === 400);
+      const tick = await require('../liveData/tick').runTick({ onlyAgentIds: [tAgentId], prune: false });
+      check('live data: the tick runs the due source (this agent only)', tick.due === 1 && tick.ran === 1 && tick.unchanged === 1, JSON.stringify({ due: tick.due, ran: tick.ran, unchanged: tick.unchanged, failed: tick.failed }));
+      const nextRow = (await db.query('SELECT next_run_at > now() + interval \'14 minutes\' AS later FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: …and schedules the next run 15 minutes on', nextRow.later === true);
+      await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { enabled: false });
+
+      // Duplicate carries the settings, off, without the text.
+      const dup = await bp.duplicateProject({ projectId: (await hydrate(TEST_SLUG)).id, newSlug: 'zz-mcp-live-dup', newName: 'ZZ live dup' });
+      const dupRow = (await db.query('SELECT enabled, content, settings FROM live_sources WHERE agent_id = $1 AND key = $2', [dup.agentId, LIVE_KEY])).rows[0];
+      check('live data: duplicate carries the source — off, no text', dupRow && dupRow.enabled === false && dupRow.content === null && dupRow.settings.inputs.length === 2);
+      await bp.deleteProject({ projectId: dup.projectId });
+      const dupLeft = (await db.query('SELECT count(*)::int AS n FROM live_sources WHERE agent_id = $1', [dup.agentId])).rows[0].n;
+      check('live data: deleting an agent deletes its sources', dupLeft === 0);
+
+      const del = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/delete`, {});
+      check('live data: delete → gone with its runs', del.status === 200
+        && (await db.query('SELECT count(*)::int AS n FROM live_source_runs WHERE agent_id = $1', [tAgentId])).rows[0].n === 0);
+      check('live data: unknown source → 404 naming what exists', (await get(`/agents/${TEST_SLUG}/live-data/zz-nope`)).status === 404);
+    } finally {
+      llm.sendOneShot = realOneShot;
+      const tId = (await hydrate(TEST_SLUG).catch(() => null))?.agents?.[0]?.id;
+      if (tId) {
+        await db.query('DELETE FROM live_source_runs WHERE agent_id = $1', [tId]).catch(() => {});
+        await db.query('DELETE FROM live_sources WHERE agent_id = $1', [tId]).catch(() => {});
+      }
+      await removeIfPresent('zz-mcp-live-dup').catch(() => {});
+    }
+
     // ── refusals ──
     section('refusals');
     check('string body → 400', (await post(`/agents/${TEST_SLUG}`, { body: 'nope' })).status === 400);

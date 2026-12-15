@@ -202,6 +202,10 @@ app.use('/api/simulations', require('./builder/routes/simulationsRoute'));
 // Load tests — several simulations released together, shown as one run
 // (task #902). See builder/services/loadTests.js.
 app.use('/api/load-tests', require('./builder/routes/loadTestsRoute'));
+// Live data (#1058) — per-agent live sources (news feeds…) that bring
+// information in on a schedule; the agent reads them as {{live:KEY}}.
+// Its tick is its own Cloud Scheduler job. See liveData/README.md.
+app.use('/api/live-data', require('./liveData/route'));
 // Error center — errors on the conversation path, grouped; read by
 // Admin → Errors (task #903). See builder/services/errorCenter.js.
 app.use('/api/errors', require('./builder/routes/errorsRoute'));

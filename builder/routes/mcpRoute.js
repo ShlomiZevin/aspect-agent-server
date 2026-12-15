@@ -405,6 +405,10 @@ saved for the others unless the person passes it on.
 | **An agent's triggers** — each one's settings in words, next fire (Schedule), last check, recent events | \`${base}/agents/<slug>/triggers\` |
 | Who a trigger would act on right now, and what blocks the rest — sends nothing | \`${base}/agents/<slug>/triggers/<triggerId>/due\` |
 | Why a trigger did or didn't fire for one conversation at one moment, clause by clause | \`${base}/agents/<slug>/triggers/<triggerId>/explain?conversationId=<id>&at=<ISO time>\` |
+| **An agent's live data** — its live sources (news feeds, rates…): schedule, each input's status, the latest text, the last run; how to add, change, run and delete them | \`${base}/agents/<slug>/live-data\` |
+| One live source: its settings, the text the agent gets now, its last 20 runs | \`${base}/agents/<slug>/live-data/<key>\` |
+| One live data run: every step of its log, cost, and the text it wrote | \`${base}/live-data/runs/<runId>\` |
+| The live source types, their settings and defaults | \`${base}/live-data/types\` |
 | **Another environment's agents** — read from that environment's own server, each marked whether it is already here (a copy, or a different agent with the same slug) | \`${base}/environments/<env>/agents\` |
 | What copying one of them here would carry and do — changes nothing | \`${base}/environments/<env>/agents/<slug>\` |
 | **How long this environment keeps data** — the period of conversations, fields, context and run records, and what each automatic deletion removed | \`${base}/retention\` |
@@ -1078,6 +1082,30 @@ Builder and every-agent switches on the management center's "צוות" page
 someone says "I can't get in to the management center", read this first: it
 is usually a different Google address from the one that was granted.
 
+**Live data — what is happening now, brought into the agent**
+
+An agent can have live sources: a news reader over RSS feeds (and the Bank
+of Israel's rates) that runs on a schedule and has a model write a short
+briefing from the items alone. The agent gets the latest briefing where a
+prompt says \`{{live:KEY}}\` (\`{{live:KEY:updated}}\` = when it was
+written). Sources are NOT in the agent body: adding, changing or running
+one makes no version — only putting the token in a prompt is an agent
+change.
+
+| To | Call |
+|---|---|
+| See the types, their settings and defaults | \`GET ${base}/live-data/types\` |
+| See an agent's sources | \`GET ${base}/agents/<slug>/live-data\` |
+| Add one (on by default — it runs within 5 minutes) | \`POST ${base}/agents/<slug>/live-data { "typeId": "news-digest", "name": "...", "key"?, "settings"?, "schedule"?, "maxChars"?, "enabled"? }\` |
+| Change one (partial; \`inputs\` is replaced whole) | \`POST ${base}/agents/<slug>/live-data/<key> { "name"?, "settings"?, "schedule"?, "maxChars"?, "enabled"? }\` |
+| Run one now (a running source gives its own run's id) | \`POST ${base}/agents/<slug>/live-data/<key>/run {}\` |
+| Read a run's log and the text it wrote | \`GET ${base}/live-data/runs/<runId>\` |
+| Delete one with its runs — ask first | \`POST ${base}/agents/<slug>/live-data/<key>/delete {}\` |
+
+Each run costs a model call only when the feeds brought something new;
+an unchanged run costs nothing. The text is capped per source
+(\`maxChars\`): a cut is logged on the run and shown on the source.
+
 **How long this environment keeps data — the automatic deletion**
 
 One setting for the whole environment, a period per kind of data:
@@ -1573,6 +1601,68 @@ router.get('/agents/:slug/triggers/:triggerId/explain', async (req, res) => {
   try {
     sendText(res, await mcpTriggers.explainText(req.params.slug, req.params.triggerId, Number(conversationId), at));
   } catch (err) { triggerFail(res, err, 'explain the trigger'); }
+});
+
+// ─── Live data (#1058) ─────────────────────────────────────────────
+//
+// An agent's live sources: settings, schedule, latest text, runs + logs.
+// Not part of the agent body — none of these writes makes a version. Text
+// in liveData/mcpText.js, logic in liveData/service.js + executor.js (the
+// same calls the Builder and Admin make).
+
+const liveDataText = require('../../liveData/mcpText');
+const liveData = require('../../liveData/service');
+const liveDataExecutor = require('../../liveData/executor');
+
+function liveFail(res, err, what) {
+  if (!(err.status >= 400 && err.status < 500) && err.status !== 503) console.error(`[builder-mcp] ${what} failed:`, err);
+  res.status(err.status || 500).type('text/plain').send(err.status ? err.message : `Could not ${what}: ${err.message}`);
+}
+const liveActor = req => { const o = linkOwner(req); return o ? (o.email || o.name) : 'builder-mcp'; };
+
+router.get('/live-data/types', (req, res) => {
+  try { sendText(res, liveDataText.typesPage(urls(req).base)); } catch (err) { liveFail(res, err, 'read the live data types'); }
+});
+
+router.get('/live-data/runs/:runId', async (req, res) => {
+  try { sendText(res, await liveDataText.runText(urls(req).base, req.params.runId)); } catch (err) { liveFail(res, err, 'read the run'); }
+});
+
+router.get('/agents/:slug/live-data', async (req, res) => {
+  try { sendText(res, await liveDataText.agentText(urls(req).base, req.params.slug)); } catch (err) { liveFail(res, err, 'read the live data'); }
+});
+
+router.get('/agents/:slug/live-data/:key', async (req, res) => {
+  try { sendText(res, await liveDataText.sourceText(urls(req).base, req.params.slug, req.params.key)); } catch (err) { liveFail(res, err, 'read the live source'); }
+});
+
+router.post('/agents/:slug/live-data', async (req, res) => {
+  try {
+    const s = await liveData.createSource(req.params.slug, req.body || {}, liveActor(req));
+    sendText(res, `Created live source \`${s.key}\` (${s.enabled ? `on — its first run is on the next tick, within 5 minutes, or run it now: POST ${urls(req).base}/agents/${req.params.slug}/live-data/${s.key}/run {}` : 'off'}).\nThe agent reads it where a prompt says \`${s.token}\` — that is an agent change (POST the body).\nSee it: ${urls(req).base}/agents/${req.params.slug}/live-data/${s.key}`);
+  } catch (err) { liveFail(res, err, 'create the live source'); }
+});
+
+router.post('/agents/:slug/live-data/:key', async (req, res) => {
+  try {
+    const s = await liveData.updateSource(req.params.slug, req.params.key, req.body || {});
+    sendText(res, `Saved live source \`${s.key}\` — ${s.enabled ? 'on' : 'OFF'}, ${s.scheduleText}, cap ${s.maxChars} characters. Settings take effect on its next run.\nSee it: ${urls(req).base}/agents/${req.params.slug}/live-data/${s.key}`);
+  } catch (err) { liveFail(res, err, 'change the live source'); }
+});
+
+router.post('/agents/:slug/live-data/:key/run', async (req, res) => {
+  try {
+    const { agent, row } = await liveData.getSource(req.params.slug, req.params.key);
+    const r = await liveDataExecutor.startRun(row, { trigger: 'mcp', actor: liveActor(req), agentSlug: agent.slug });
+    sendText(res, `${r.alreadyRunning ? 'Already running — this is that run' : 'Started'}: run \`${r.runId}\`. A run takes from a few seconds to about a minute; read its log and result at ${urls(req).base}/live-data/runs/${r.runId} (status "running" until it ends).`);
+  } catch (err) { liveFail(res, err, 'run the live source'); }
+});
+
+router.post('/agents/:slug/live-data/:key/delete', async (req, res) => {
+  try {
+    const r = await liveData.deleteSource(req.params.slug, req.params.key);
+    sendText(res, `Deleted live source \`${r.deleted}\` of ${r.agent} with its runs. A prompt that still says \`{{live:${r.deleted}}}\` now shows the token as written — remove it from the prompt.`);
+  } catch (err) { liveFail(res, err, 'delete the live source'); }
 });
 
 // ─── Writing ───────────────────────────────────────────────────────

@@ -2066,3 +2066,145 @@ export interface BuilderSelection {
   agentId?: ID;
   crewId?: ID;
 }
+
+// ─── Live data (#1058) ─────────────────────────────────────────────
+//
+// An agent's live sources — outside information (news feeds, rates…)
+// brought in on a schedule. NOT part of the agent body: they live in their
+// own tables (live_sources / live_source_runs, migration 081) and are read
+// and written through /api/live-data (liveData/route.js), the management
+// center and the Builder MCP. The agent reads a source's latest text with
+// the prompt token {{live:KEY}} ({{live:KEY:updated}} = when it was written).
+
+/** One input of a source: a feed or another reader (liveData/readers). */
+export interface LiveSourceInput {
+  id: string;
+  /** Reader kind: 'rss' | 'bank-of-israel'. */
+  kind: string;
+  name: string;
+  url?: string;
+}
+
+/** The last status of one input, kept on the source after every run. */
+export interface LiveInputStatus {
+  name: string;
+  kind: string;
+  status: 'ok' | 'failed';
+  items: number;
+  error?: string;
+  at: string;
+}
+
+export interface LiveSourceSchedule {
+  /** 15 | 30 | 60 | 120 | 180 | 360 | 720 | 1440 */
+  everyMinutes: number;
+  /** "HH:MM" local; both or neither (null = around the clock). */
+  activeFrom: string | null;
+  activeTo: string | null;
+  timezone: string;
+}
+
+/** A field of a type's settings form (liveData/types/<typeId>/type.json). */
+export interface LiveSettingField {
+  key: string;
+  kind: 'inputs' | 'number' | 'model' | 'prompt' | 'text';
+  label: string;
+  help: string;
+  min?: number;
+  max?: number;
+}
+
+/** A source type from the registry (GET /api/live-data/types). */
+export interface LiveSourceType {
+  typeId: string;
+  displayName: string;
+  description: string;
+  purpose: string;
+  icon: string;
+  color: string;
+  defaultSchedule: LiveSourceSchedule;
+  defaultMaxChars: number;
+  defaults: Record<string, unknown>;
+  settings: LiveSettingField[];
+  promptTokens?: Array<{ token: string; what: string }>;
+  guide?: { inOneLine: string; goodFor: string[]; notFor: string[] };
+}
+
+export interface LiveReaderKind {
+  id: string;
+  label: string;
+  needsUrl: boolean;
+}
+
+export type LiveRunStatus = 'running' | 'updated' | 'unchanged' | 'failed';
+
+export interface LiveSource {
+  id: string;
+  agentId: string;
+  /** Unique per agent; the token is {{live:KEY}}. Never changes. */
+  key: string;
+  token: string;
+  name: string;
+  typeId: string;
+  typeName: string;
+  icon: string;
+  enabled: boolean;
+  settings: Record<string, unknown> & { inputs?: LiveSourceInput[] };
+  schedule: LiveSourceSchedule;
+  scheduleText: string;
+  /** Cap on the text the agent gets, in characters. */
+  maxChars: number;
+  /** The latest text (absent in list-without-content answers). */
+  content?: string | null;
+  contentChars: number;
+  contentAt: string | null;
+  /** Per input id: its last status. */
+  inputs: Record<string, LiveInputStatus>;
+  /** Set when the latest text was cut by the cap. */
+  truncated: { from: number; to: number } | null;
+  lastRun: { id: string; status: LiveRunStatus; startedAt: string; error: string | null } | null;
+  running: { runId: string; since: string } | null;
+  nextRunAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** "all" listings only. */
+  agentSlug?: string;
+  agentName?: string;
+}
+
+export interface LiveRunLogLine {
+  at: string;
+  step: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface LiveRun {
+  id: string;
+  sourceId: string;
+  agentId: string;
+  sourceKey?: string;
+  sourceName?: string;
+  agentSlug?: string;
+  agentName?: string;
+  trigger: 'schedule' | 'manual' | 'mcp';
+  startedBy: string | null;
+  status: LiveRunStatus;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  itemsRead: number | null;
+  model: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  truncated: boolean;
+  errorCode: string | null;
+  error: string | null;
+  /** Full run only (GET /runs/:id). */
+  log?: LiveRunLogLine[];
+  output?: string | null;
+  logLines?: number;
+}

@@ -346,6 +346,8 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       retrievalValueOf,
       fieldValueOf,
       fieldReaders:     ctx.fieldReaders,
+      // {{live:KEY}} (#1058) — the agent's live texts, read once per turn.
+      liveValueOf:      ctx.liveValueOf,
       extractorFields,
       parameters:       agentParameters,
       enums:            agentEnums,

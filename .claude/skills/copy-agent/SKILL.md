@@ -65,6 +65,7 @@ env file holds the credentials — script only, never served).
 | Knowledge-base links + their file records (`library_files`) | Feedback, trigger runtime state, error-center rows |
 | The change history (`agent_log`) | |
 | The legacy `agents` row conversations hang off (only if the target has none) | |
+| Live sources (#1058) — **settings only, switched OFF** in the target (turn them on there deliberately: each run may call a model); a refresh updates the settings of sources already there and keeps their on/off, text and runs | Live data texts and runs |
 
 Builder rows keep their text ids, so versions, crews and links line up exactly.
 Auto-numbered tables get fresh ids on the target.
