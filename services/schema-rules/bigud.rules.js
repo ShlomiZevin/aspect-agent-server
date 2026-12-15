@@ -12,8 +12,8 @@
  *      them is a sale, and the kinds are told apart by WHICH columns are set.
  *   2. Two dimension files multiply a join: warehouses is a 15 x 74 cross
  *      product, and six item codes repeat in products.
- *   3. facts.main_warehouse_stock repeats each item's rows on every one of ~68
- *      store codes — summing it multiplies stock ~68x. The catalogue's
+ *   3. facts.main_warehouse_stock repeats each item's rows on every one of 64
+ *      store codes — summing it multiplies stock 64x. The catalogue's
  *      products.main_warehouse_balance is the per-item number to use.
  *   4. The club join / renewal fees are sold as items (505, 989). They are not
  *      merchandise, but they ARE the actual club sign-up count.
@@ -36,7 +36,7 @@ sales are loaded (a rolling window that moves forward every month); there is
 nothing earlier to compare with. If the start of the data matters, read
 MIN(transaction_date) from mv_sales_daily rather than assuming it.
 
-**Tables**: facts (wide, mixed record kinds), products (~48.5K items),
+**Tables**: facts (wide, mixed record kinds), products (~49K items),
 stores (~70 rows), warehouses (15 warehouses x 74 stores), item_promotions,
 calendar; MVs mv_sales_daily, mv_sales_daily_store, mv_sales_daily_category,
 mv_sales_daily_item.
@@ -44,7 +44,7 @@ mv_sales_daily_item.
 ### RULE 1 — facts mixes EIGHT kinds of row. Always say which one you want.
 | kind | how to select it | dated? | measures |
 |---|---|---|---|
-| sales lines (97% of rows) | \`record_type = 'מכירות'\` | yes | qty_sold, sales_ex_vat, sales_inc_vat, cogs, profit, qty_returned |
+| sales lines (96% of rows) | \`record_type = 'מכירות'\` | yes | qty_sold, sales_ex_vat, sales_inc_vat, cogs, profit, qty_returned |
 | inventory snapshot (current) | \`record_type = 'מלאי'\` | NO | inventory_balance, inventory_value, inventory_balance_all_channels, warehouse_location |
 | store targets (monthly) | \`line_type = 'יעדים'\` | yes, 1st of month | sales_target, qty_target, target_standard_hours, club_signup_target |
 | purchase orders | \`purchase_order IS NOT NULL\` | yes (order date) | po_qty, po_balance, po_unit_price, po_total_price, po_balance_value, order_status |
@@ -64,12 +64,18 @@ returned_qty, returned_value_ex_vat (returns by category or item come from their
 - \`${s}.mv_sales_daily_store\` (transaction_date, warehouse_code, store_name) — store rankings,
   basket size; also invoice_count, member_invoice_count, member_revenue_ex_vat.
 - \`${s}.mv_sales_daily_category\` (transaction_date, warehouse_code, category) — category questions.
+  It has NO store_name: for store names \`LEFT JOIN ${s}.stores st ON st.warehouse_code = m.warehouse_code\`
+  and use \`st.store_name\`.
 - \`${s}.mv_sales_daily_item\` (transaction_date, item_code) — item rankings; join products AFTER
-  aggregating (RULE 4).
+  aggregating (RULE 4). It has no store and no category.
+Only mv_sales_daily_store and facts carry store_name.
 invoice_count is a distinct count per day (per day and store). Summing it over days and stores is
 correct — a receipt belongs to one day and one store — but it cannot be split by item or category.
 Go to raw facts only for what the views do not carry (seller, hour, promotion, voucher, model,
 customer_code, member-only item breakdowns).
+
+**Category (קטגוריה)** = the \`category\` column of facts and mv_sales_daily_category. products has NO
+category column — the same value there is \`products.department\`.
 
 ### RULE 3 — Measures and their meaning
 - Revenue = \`sales_ex_vat\` (ex VAT) unless the user asks for incl. VAT (\`sales_inc_vat\`).
@@ -77,12 +83,12 @@ customer_code, member-only item breakdowns).
 - **Returns are already netted.** A return line (\`is_return_line = 'כן'\`) carries NEGATIVE qty_sold,
   sales and profit, so SUM() is NET sales. Do not subtract returns again. Gross sales before
   returns = SUM(...) FILTER (WHERE is_return_line = 'לא'); returned units = SUM(qty_returned).
-- ~607K sales lines have qty > 0 and sales = 0 (gifts / free items). They count as units, not revenue.
+- ~360K sales lines have qty > 0 and sales = 0 (gifts / free items). They count as units, not revenue.
 - Basket (average receipt, סל ממוצע) is INCL. VAT — the client's own Qlik measure "סל ממוצע כולל מעמ":
   SUM(revenue_inc_vat) / SUM(invoice_count) from the MVs (or SUM(sales_inc_vat) /
   COUNT(DISTINCT invoice_number) on facts within a NARROW date range only). Give the ex-VAT basket
   only when asked for it. Average items per receipt = SUM(total_qty) / SUM(invoice_count).
-- Club: \`member_status = 'חבר מועדון'\` (club member, ~64% of lines) vs 'לא מזוהה' (unidentified).
+- Club: \`member_status = 'חבר מועדון'\` (club member, ~63% of lines) vs 'לא מזוהה' (unidentified).
   Club share of sales = member_revenue_ex_vat / revenue_ex_vat.
 - Customers: \`customer_code\` only. There are NO customer names in this schema (deliberately not
   loaded). Never promise a name; count customers with COUNT(DISTINCT customer_code) on a narrow range.
@@ -134,9 +140,11 @@ WITH prod AS (
 - Current stock by store / warehouse: \`SUM(inventory_balance)\`, value \`SUM(inventory_value)\`
   from \`record_type = 'מלאי'\`, grouped by warehouse_code; \`location_kind\` says 'חנות' (store) or
   'מחסן' (warehouse).
+- Stock by category: inventory rows carry \`category\` themselves — \`GROUP BY category\` on facts, no
+  products join.
 - **Main-warehouse stock = \`products.main_warehouse_balance\`** (per item, through the DISTINCT ON
   CTE; \`in_main_warehouse_stock\` = 'כן' when there is any). NEVER use facts.main_warehouse_stock: the
-  same rows of each item are repeated on every one of ~68 store codes, so any SUM over it is ~68x too big.
+  same rows of each item are repeated on every one of 64 store codes, so any SUM over it is 64x too big.
 
 ### RULE 7 — Targets
 - One row per store per month: \`line_type = 'יעדים'\`, dated the 1st of the month.
@@ -197,6 +205,17 @@ WHERE m.transaction_date >= DATE_TRUNC('year', CURRENT_DATE)
 GROUP BY m.warehouse_code, st.region
 ORDER BY revenue DESC
 LIMIT 10
+\`\`\`
+
+**Sales by store and category, last full month:**
+\`\`\`sql
+SELECT m.warehouse_code, st.store_name, m.category, SUM(m.revenue_ex_vat) AS revenue
+FROM ${s}.mv_sales_daily_category m
+LEFT JOIN ${s}.stores st ON st.warehouse_code = m.warehouse_code
+WHERE m.transaction_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month'
+  AND m.transaction_date <  DATE_TRUNC('month', CURRENT_DATE)
+GROUP BY m.warehouse_code, st.store_name, m.category
+ORDER BY m.warehouse_code, revenue DESC
 \`\`\`
 
 **Store targets vs actual this month (prorated):**
