@@ -55,6 +55,10 @@ stub('services/db.pg.js', {
   },
 });
 stub('builder/services/errorCenter.js', { record: (err, ctx) => recorded.push({ err, ctx }) });
+// The answering is its own battery (test-whatsapp-numbers.js); here: what it is handed, and when.
+const handed = [];
+stub('whatsappWebhook/replier.js', { handleNew: async rows => { handed.push(rows); return []; } });
+const settle = () => new Promise(r => setTimeout(r, 20));
 
 const SECRET = 'test-app-secret';
 const TOKEN = 'test-verify-token';
@@ -156,9 +160,13 @@ const delivery = {
     const st = table.find(e => e.kind === 'status');
     check('status: wamid, status, recipient', st && st.wamid === 'wamid.OUT1' && st.status === 'delivered' && st.to_phone === '972541112222' && st.from_phone === null);
     check('nobody answered yet: answering columns empty', table.every(e => e.agent_id === null && e.handled_at === null));
+    await settle();
+    check('after the 200: the 4 new rows are handed to the replier, with their ids', handed.length === 1 && handed[0].length === 4 && handed[0].every(r => r.id && table.some(t => t.id === r.id)));
 
     r = await post(server, raw);
     check('Meta re-sends the same delivery → 200, nothing doubled', r.status === 200 && table.length === 4);
+    await settle();
+    check('a re-send hands nothing to the replier (never answered twice)', handed.length === 1);
 
     const read = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: '111222333', changes: [{ field: 'messages', value: { statuses: [{ id: 'wamid.OUT1', status: 'read', timestamp: String(ts + 60), recipient_id: '972541112222' }] } }] }] });
     r = await post(server, read);
@@ -174,6 +182,8 @@ const delivery = {
     const fresh = JSON.stringify({ ...delivery, entry: [{ ...delivery.entry[0], changes: [{ field: 'messages', value: { messages: [{ from: '1', id: 'wamid.NEW', timestamp: String(ts), type: 'text', text: { body: 'x' } }] } }] }] });
     r = await post(server, fresh);
     check('storing fails → 500 (Meta re-sends)', r.status === 500);
+    await settle();
+    check('storing fails → nothing handed to the replier', handed.length === 2);
     check('storing fails → recorded in the error center (whatsapp / whatsapp_webhook_failed)',
       recorded.length === 1 && recorded[0].ctx.area === 'whatsapp' && recorded[0].ctx.code === 'whatsapp_webhook_failed');
     r = await call(server, 'GET', '/api/whatsapp/events');

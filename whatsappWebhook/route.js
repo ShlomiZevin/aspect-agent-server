@@ -4,7 +4,8 @@
  *   GET  /webhook   Meta's verify call: hub.verify_token = WHATSAPP_VERIFY_TOKEN → hub.challenge
  *   POST /webhook   incoming messages + status updates. Locked by Meta's
  *                   X-Hub-Signature-256 (WHATSAPP_APP_SECRET): a wrong or missing
- *                   signature is refused and nothing is stored. Stored, then 200.
+ *                   signature is refused and nothing is stored. Stored, then 200,
+ *                   then a new text message is answered (replier.js).
  *   GET  /events    the stored events, newest first (?kind=&from=&limit=&before=) — staff
  *
  * Mounted in server.js BEFORE the JSON body parser: the signature is over the
@@ -14,6 +15,7 @@
 const express = require('express');
 const { verifyChallenge, checkSignature } = require('./signature');
 const events = require('./events');
+const replier = require('./replier');
 const errorCenter = require('../builder/services/errorCenter');
 
 const router = express.Router();
@@ -46,9 +48,11 @@ router.post('/webhook', express.raw({ type: '*/*', limit: '3mb' }), async (req, 
     const added = await events.store(rows);
     if (rows.length) {
       const kinds = rows.map(r => r.kind).join(', ');
-      console.log(`[whatsapp] webhook: ${rows.length} event(s) (${kinds}), ${added} new`);
+      console.log(`[whatsapp] webhook: ${rows.length} event(s) (${kinds}), ${added.length} new`);
     }
     res.sendStatus(200);
+    // Answer after Meta has its 200 (Cloud Run keeps CPU after the response).
+    if (added.length) setImmediate(() => { replier.handleNew(added).catch(() => {}); });
   } catch (err) {
     // Not 200: Meta re-sends it later, and the unique index keeps that once.
     console.error('[whatsapp] could not store webhook events:', err.message);

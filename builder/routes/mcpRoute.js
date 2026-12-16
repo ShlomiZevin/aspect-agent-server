@@ -409,6 +409,7 @@ saved for the others unless the person passes it on.
 | One live source: its settings, the text the agent gets now, its last 20 runs | \`${base}/agents/<slug>/live-data/<key>\` |
 | One live data run: every step of its log, cost, and the text it wrote | \`${base}/live-data/runs/<runId>\` |
 | The live source types, their settings and defaults | \`${base}/live-data/types\` |
+| **WhatsApp** — this environment's WhatsApp numbers (live from Meta), which agent answers each one or "default reply", and who changed it when | \`${base}/whatsapp\` |
 | **Another environment's agents** — read from that environment's own server, each marked whether it is already here (a copy, or a different agent with the same slug) | \`${base}/environments/<env>/agents\` |
 | What copying one of them here would carry and do — changes nothing | \`${base}/environments/<env>/agents/<slug>\` |
 | **How long this environment keeps data** — the period of conversations, fields, context and run records, and what each automatic deletion removed | \`${base}/retention\` |
@@ -1106,6 +1107,23 @@ Each run costs a model call only when the feeds brought something new;
 an unchanged run costs nothing. The text is capped per source
 (\`maxChars\`): a cut is logged on the run and shown on the source.
 
+**WhatsApp — which agent answers each number**
+
+The environment's WhatsApp numbers come from its Meta account. Each number
+is answered by at most one agent (an agent may hold several numbers); a
+number with no agent sends a fixed default reply. Taking a number away from
+an agent that answers on it (switch or disconnect) needs \`"confirm": true\`
+— without it the answer is a warning saying exactly what would happen:
+show it to the person and ask before sending again with confirm. The
+connection is not in the agent body: it makes no version, and copying or
+duplicating an agent never carries it.
+
+| To | Call |
+|---|---|
+| See the numbers and who answers each | \`GET ${base}/whatsapp\` |
+| Connect a number to an agent (or switch it) | \`POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>", "confirm"? }\` |
+| Disconnect it (back to the default reply) | \`POST ${base}/whatsapp/<phoneNumberId>/disconnect { "confirm"? }\` |
+
 **How long this environment keeps data — the automatic deletion**
 
 One setting for the whole environment, a period per kind of data:
@@ -1663,6 +1681,66 @@ router.post('/agents/:slug/live-data/:key/delete', async (req, res) => {
     const r = await liveData.deleteSource(req.params.slug, req.params.key);
     sendText(res, `Deleted live source \`${r.deleted}\` of ${r.agent} with its runs. A prompt that still says \`{{live:${r.deleted}}}\` now shows the token as written — remove it from the prompt.`);
   } catch (err) { liveFail(res, err, 'delete the live source'); }
+});
+
+// ─── WhatsApp (#1037) — which agent answers each number ────────────
+// Same service and the same warning as the management center
+// (whatsappWebhook/numbers.js).
+
+const waNumbers = require('../../whatsappWebhook/numbers');
+
+function waText(base, view) {
+  const lines = ['# WhatsApp numbers', ''];
+  if (view.metaError) lines.push(`⚠ Meta could not be read just now (${view.metaError}) — showing the numbers we know.`, '');
+  if (!view.numbers.length) lines.push('No WhatsApp numbers in this environment\'s Meta account.');
+  else {
+    lines.push('| Number | Name | phoneNumberId | Answered by | Quality | Limit | Status |', '|---|---|---|---|---|---|---|');
+    for (const n of view.numbers) {
+      const who = n.agent ? `${n.agent.name} (\`${n.agent.slug}\`) — since ${n.connectedAt || '?'}, by ${n.connectedBy || '?'}` : 'default reply';
+      lines.push(`| ${n.displayPhone || '—'} | ${n.name || '—'} | \`${n.phoneNumberId}\` | ${who} | ${n.quality || '—'} | ${n.limit || '—'} | ${n.status || '—'} |`);
+    }
+  }
+  lines.push('', '## Latest changes', '');
+  if (!view.changes.length) lines.push('None yet.');
+  for (const c of view.changes) {
+    const name = a => (a ? a.name : 'default reply');
+    lines.push(`- ${c.changedAt} · ${c.displayPhone || c.phoneNumberId}: ${name(c.from)} → ${name(c.to)} · by ${c.changedBy || '—'} (${c.via})`);
+  }
+  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {}`);
+  return lines.join('\n');
+}
+
+function waFail(res, err, what) {
+  if (err instanceof waNumbers.NumbersError && err.code === 'confirm_needed') {
+    return res.status(409).type('text/plain').send(`Not changed — confirm first.\n\n${err.warning.en}\n\nAsk the person; if they agree, send the same call again with "confirm": true.`);
+  }
+  return liveFail(res, err, what);
+}
+
+function waDone(r) {
+  const name = a => (a ? `${a.name} (\`${a.slug}\`)` : 'the default reply');
+  const phone = r.number.displayPhone || r.number.phoneNumberId;
+  if (!r.changed) return `No change: ${phone} is already answered by ${name(r.to)}.`;
+  return `Done: ${phone} is now answered by ${name(r.to)}${r.from ? ` (was ${name(r.from)})` : ''}. New messages on this number go there from now on.`;
+}
+
+router.get('/whatsapp', async (req, res) => {
+  try { sendText(res, waText(urls(req).base, await waNumbers.listNumbers())); } catch (err) { waFail(res, err, 'read the WhatsApp numbers'); }
+});
+
+router.post('/whatsapp/:phoneNumberId/connect', async (req, res) => {
+  try {
+    const b = req.body || {};
+    sendText(res, waDone(await waNumbers.connect(req.params.phoneNumberId, { agentId: b.agentId, agentSlug: b.agent },
+      { actor: liveActor(req), via: 'mcp', confirm: b.confirm === true })));
+  } catch (err) { waFail(res, err, 'connect the WhatsApp number'); }
+});
+
+router.post('/whatsapp/:phoneNumberId/disconnect', async (req, res) => {
+  try {
+    sendText(res, waDone(await waNumbers.disconnect(req.params.phoneNumberId,
+      { actor: liveActor(req), via: 'mcp', confirm: (req.body || {}).confirm === true })));
+  } catch (err) { waFail(res, err, 'disconnect the WhatsApp number'); }
 });
 
 // ─── Writing ───────────────────────────────────────────────────────

@@ -256,6 +256,8 @@ const CODES = {
 
   // WhatsApp — whatsappWebhook/route.js (#1037): a signed delivery from Meta could not be stored; Meta re-sends it.
   whatsapp_webhook_failed: { about: 'A WhatsApp delivery from Meta could not be stored (Meta sends it again later)', reason: 'הודעת וואטסאפ נכנסת לא נשמרה' },
+  // whatsappWebhook/replier.js: the answer to an incoming message could not be sent through Meta.
+  whatsapp_reply_failed: { about: 'An incoming WhatsApp message could not be answered (Meta refused or did not answer)', reason: 'התשובה בוואטסאפ לא נשלחה' },
 
   // Simulations — builder/services/simulationJobs.js (also http_<status>, below)
   job_failed: { about: 'A simulated conversation failed around its turn' },

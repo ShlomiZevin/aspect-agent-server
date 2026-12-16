@@ -871,6 +871,20 @@ async function deleteProject({ projectId }) {
         await tx.execute(sql`DELETE FROM live_sources WHERE agent_id = ${a.id}`);
       }
     }
+    // A WhatsApp number this agent answered (#1037) goes back to the default
+    // reply, with a change row so the number's history says why.
+    if (agentRows.length && (await tx.execute(sql`SELECT to_regclass('whatsapp_numbers') AS t`)).rows[0].t) {
+      const { newChangeId } = require('../../whatsappWebhook/numbers');
+      for (const a of agentRows) {
+        const held = (await tx.execute(sql`SELECT phone_number_id, display_phone FROM whatsapp_numbers WHERE agent_id = ${a.id} FOR UPDATE`)).rows;
+        for (const n of held) {
+          await tx.execute(sql`UPDATE whatsapp_numbers SET agent_id = NULL, connected_by = NULL, connected_at = NULL, updated_at = now()
+            WHERE phone_number_id = ${n.phone_number_id}`);
+          await tx.execute(sql`INSERT INTO whatsapp_number_changes (id, phone_number_id, display_phone, from_agent_id, to_agent_id, changed_by, via)
+            VALUES (${newChangeId()}, ${n.phone_number_id}, ${n.display_phone}, ${a.id}, NULL, NULL, 'agent-deleted')`);
+        }
+      }
+    }
     await tx.delete(builderAgents).where(eq(builderAgents.projectId, projectId));
     await tx.delete(builderProjects).where(eq(builderProjects.id, projectId));
   });

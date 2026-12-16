@@ -1,14 +1,17 @@
 # WhatsApp webhook (#1037)
 
-Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming messages and the status updates of messages we sent. **Receiving only.** Nothing answers yet. Which Builder agent answers is still open (agenda #1056).
+Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming messages and the status updates of messages we sent. Each of the environment's numbers is answered by the Builder agent connected to it. A number with no agent sends a fixed **default reply**.
 
 | File | What |
 |---|---|
 | `route.js` | `/api/whatsapp`, mounted in `server.js` **before** the JSON body parser, because Meta signs the raw bytes. |
 | `signature.js` | Meta's two checks: the verify token (GET) and `X-Hub-Signature-256` (POST). Both fail closed. |
-| `events.js` | Meta's body → one row per event in `whatsapp_events`, the store, and the list. |
-| `db/migrations/082_whatsapp_events.sql` | The table (`run-082-whatsapp-events.js --env <id>`). |
-| `scripts/test-whatsapp-webhook.js` | An offline battery. |
+| `events.js` | Meta's body → one row per event in `whatsapp_events`, the store, and the list. Also records what we sent (`kind 'sent'`) and who handled a message. |
+| `meta.js` | Calls to Meta (`WHATSAPP_ACCESS_TOKEN`, Graph v22.0): the WABA's numbers (`WHATSAPP_WABA_ID`), and sending a text. |
+| `numbers.js` | Which agent answers each number: the list, connect, switch and disconnect, the confirm rule, the warning, the history. Used by `/api/manage/whatsapp` and the Builder MCP's `/whatsapp`. |
+| `replier.js` | Answers new messages after the 200: the connected agent, or `DEFAULT_REPLY`. |
+| `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql` | The tables (`run-08x-… --env <id>`). |
+| `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js` | Offline batteries. |
 
 ## Addresses
 
@@ -16,18 +19,35 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 |---|---|---|
 | `GET /api/whatsapp/webhook` | public | Meta's verify call. It answers `hub.challenge` when `hub.verify_token` = `WHATSAPP_VERIFY_TOKEN`. |
 | `POST /api/whatsapp/webhook` | public, locked by the signature | It checks the signature with `WHATSAPP_APP_SECRET`, stores the events, then answers 200. A wrong or missing signature gets 401, and nothing is stored. With no secret set the answer is 503. If the events can't be stored the answer is 500, Meta re-sends, and the error center gets `whatsapp / whatsapp_webhook_failed`. |
-| `GET /api/whatsapp/events` | staff | Newest first. Filters: `?kind=message\|status\|error\|other&from=<phone>&limit=&before=`. |
+| `GET /api/whatsapp/events` | staff | Newest first. Filters: `?kind=message\|sent\|status\|error\|other&from=<phone>&limit=&before=`. |
+
+## Numbers and agents (083)
+
+- **The rule.** A number has at most one agent (`whatsapp_numbers`, keyed by Meta's `phone_number_id`). An agent may hold several numbers.
+- **The warning.** Taking a number from an agent (switching or disconnecting) needs `confirm: true`. Without it the answer is a 409 `confirm_needed` carrying `warning: { he, en }`. Every door shows that same warning: the management center page and the Builder MCP. The UI never decides this on its own.
+- **History.** Every change is a row in `whatsapp_number_changes`: from, to, who, and via (`manage`, `mcp` or `agent-deleted`).
+- **Deleting an agent** returns its numbers to the default reply (`builderProjects.deleteProject`).
+- **Copying and duplicating.** The link isn't part of the agent body, so a copy or duplicate never carries it.
+
+## Answering
+
+The answer goes out after the webhook has stored the delivery and sent Meta its 200, and only for rows that were new (a re-send is never answered twice).
+
+- **What gets answered.** Every customer message type: text, image, voice, document, location and so on. These are never answered: reactions, system and unsupported events, statuses, messages from our own number, and anything older than Meta's 24-hour window.
+- **A number with no agent** gets `DEFAULT_REPLY` through Meta. That reply is stored as a `sent` row with `reply_to` set to the message, so its sent → delivered → read statuses link to it by `wamid`. The message itself gets `handled_by = 'default-reply'`.
+- **A number with an agent.** The agent's turn is step 2 of #1037.
+- **If Meta refuses**, the message gets `handle_error`, and the error center records `whatsapp / whatsapp_reply_failed`.
 
 ## Environment
 
-`WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET` are both set in the environment's env file, and both are pasted into the Meta app's WhatsApp → Configuration page. Sending (not this folder) uses `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID` through `whatsapp/whatsapp.service.js`.
+`WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_APP_SECRET` are both set in the environment's env file; the verify token is also pasted into the Meta app's WhatsApp → Configuration page. `WHATSAPP_ACCESS_TOKEN` is the system user's token, used for sending and for reading the numbers. `WHATSAPP_WABA_ID` is the WhatsApp Business Account whose numbers are listed.
 
 ## The record
 
 `whatsapp_events` holds one row per event: `kind`, `wamid`, `status`, our number (`phone_number_id`), `from_phone` / `to_phone`, `contact_name`, `msg_type`, `text` (the words of a text, a caption, or a button or list reply), `occurred_at` (Meta's time) and `payload` (the object as Meta sent it).
 
 - **Re-sends.** Meta re-sends until it gets a 200. The unique index on `(kind, wamid, status)` keeps a re-sent event as one row.
-- **Hooking an agent in later.** The answering columns `agent_id`, `conversation_id`, `handled_at` and `handle_error` are empty today. An answerer would pick unhandled messages (index `whatsapp_events_unhandled`), open or continue a Builder conversation for `from_phone`, reply through `whatsapp/whatsapp.service.js`, and fill those columns.
+- **Who handled a message**: `handled_by`, `agent_id`, `conversation_id`, `handled_at` and `handle_error` on the message row; what we sent is a `sent` row with `reply_to`.
 
 ## The old `/webhook`
 

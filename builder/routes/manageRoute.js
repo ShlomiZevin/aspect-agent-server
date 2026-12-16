@@ -502,4 +502,49 @@ router.get('/live-data', requireAll, async (req, res) => {
   }
 });
 
+// ─── WhatsApp (#1037) — which agent answers each number ────────────
+// Every-agent only. The numbers are read live from Meta; the rule (one agent
+// per number, confirm before taking a number from an agent) and its warning
+// live in whatsappWebhook/numbers.js — the same for the Builder MCP.
+
+const waNumbers = require('../../whatsappWebhook/numbers');
+
+function waFail(res, err, what) {
+  if (err instanceof waNumbers.NumbersError) {
+    return res.status(err.status).json({
+      error: err.message, code: err.code,
+      ...(err.warning ? { warning: err.warning, current: err.current, next: err.next } : {}),
+    });
+  }
+  return fail(res, err, what);
+}
+
+router.get('/whatsapp', requireAll, async (req, res) => {
+  try {
+    const [view, agents] = await Promise.all([waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser)]);
+    res.json({ ...view, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+  } catch (err) {
+    waFail(res, err, 'WhatsApp numbers');
+  }
+});
+
+router.post('/whatsapp/numbers/:phoneNumberId/connect', requireAll, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json(await waNumbers.connect(req.params.phoneNumberId, { agentId: body.agentId, agentSlug: body.agent },
+      { actor: req.manageUser.email, via: 'manage', confirm: body.confirm === true }));
+  } catch (err) {
+    waFail(res, err, 'connecting a WhatsApp number');
+  }
+});
+
+router.post('/whatsapp/numbers/:phoneNumberId/disconnect', requireAll, async (req, res) => {
+  try {
+    res.json(await waNumbers.disconnect(req.params.phoneNumberId,
+      { actor: req.manageUser.email, via: 'manage', confirm: (req.body || {}).confirm === true }));
+  } catch (err) {
+    waFail(res, err, 'disconnecting a WhatsApp number');
+  }
+});
+
 module.exports = router;

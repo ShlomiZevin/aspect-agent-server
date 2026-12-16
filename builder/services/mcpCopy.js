@@ -130,7 +130,7 @@ function carriedLine(plan, b) {
   ].join(', ');
 }
 
-const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files, live data texts and runs.';
+const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files, live data texts and runs, WhatsApp numbers (each environment connects its own).';
 
 // ─── GET /environments/:env/agents ─────────────────────────────────
 

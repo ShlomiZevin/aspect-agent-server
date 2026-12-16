@@ -11,7 +11,7 @@
 const crypto = require('crypto');
 const db = require('../services/db.pg');
 
-const KINDS = ['message', 'status', 'error', 'other'];
+const KINDS = ['message', 'sent', 'status', 'error', 'other'];
 
 const newId = () => `wae_${Date.now().toString(36)}${crypto.randomBytes(5).toString('hex')}`;
 const str = (v, max) => (v === undefined || v === null || v === '' ? null : String(v).slice(0, max));
@@ -79,23 +79,45 @@ function eventsOf(body) {
   return rows;
 }
 
-/** Store the rows; Meta's re-sends (same message / status) are skipped. → how many were new. */
+/** Store the rows; Meta's re-sends (same message / status) are skipped. → the rows that were new (with their id). */
 async function store(rows) {
-  let added = 0;
+  const added = [];
   for (const r of rows) {
+    const id = newId();
     const res = await db.query(
       `INSERT INTO whatsapp_events (id, kind, wamid, status, phone_number_id, display_phone, waba_id,
          from_phone, to_phone, contact_name, msg_type, text, occurred_at, payload)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
          CASE WHEN $13::bigint IS NULL THEN NULL ELSE to_timestamp($13::bigint) AT TIME ZONE 'UTC' END, $14)
-       ON CONFLICT DO NOTHING`,
-      [newId(), r.kind, r.wamid || null, r.status || null, r.phone_number_id || null, r.display_phone || null,
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+      [id, r.kind, r.wamid || null, r.status || null, r.phone_number_id || null, r.display_phone || null,
         r.waba_id || null, r.from_phone || null, r.to_phone || null, r.contact_name || null, r.msg_type || null,
         r.text || null, r.occurred === undefined ? null : r.occurred, JSON.stringify(r.payload || {})],
     );
-    added += res.rowCount || 0;
+    if (res.rowCount) added.push({ ...r, id });
   }
   return added;
+}
+
+/** One message we sent (kind 'sent'), linked to the event it answers. */
+async function recordSent({ phoneNumberId, displayPhone, to, text, wamid, replyTo, handledBy, agentId = null, conversationId = null, payload }) {
+  const id = newId();
+  await db.query(
+    `INSERT INTO whatsapp_events (id, kind, wamid, phone_number_id, display_phone, to_phone, msg_type, text,
+       occurred_at, payload, reply_to, handled_by, agent_id, conversation_id)
+     VALUES ($1,'sent',$2,$3,$4,$5,'text',$6, now(), $7,$8,$9,$10,$11)
+     ON CONFLICT DO NOTHING`,
+    [id, wamid, phoneNumberId, displayPhone || null, to, text, JSON.stringify(payload || {}), replyTo, handledBy, agentId, conversationId]);
+  return id;
+}
+
+/** Say who answered an incoming message (or why nobody could). */
+async function markHandled(eventId, { handledBy, agentId = null, conversationId = null, error = null }) {
+  await db.query(
+    `UPDATE whatsapp_events SET handled_at = now(), handled_by = $2, agent_id = $3, conversation_id = $4, handle_error = $5
+      WHERE id = $1`,
+    [eventId, handledBy, agentId, conversationId, error ? String(error).slice(0, 2000) : null]);
 }
 
 function out(r) {
@@ -105,6 +127,7 @@ function out(r) {
     phoneNumberId: r.phone_number_id, displayPhone: r.display_phone, wabaId: r.waba_id,
     from: r.from_phone, to: r.to_phone, contactName: r.contact_name, type: r.msg_type, text: r.text,
     occurredAt: iso(r.occurred_at), receivedAt: iso(r.received_at),
+    replyTo: r.reply_to || null, handledBy: r.handled_by || null,
     agentId: r.agent_id, conversationId: r.conversation_id, handledAt: iso(r.handled_at), handleError: r.handle_error,
   };
 }
@@ -126,4 +149,4 @@ async function list({ kind = null, from = null, limit = 50, before = null } = {}
   return rows.map(out);
 }
 
-module.exports = { KINDS, eventsOf, textOf, store, list, out };
+module.exports = { KINDS, eventsOf, textOf, store, recordSent, markHandled, list, out };
