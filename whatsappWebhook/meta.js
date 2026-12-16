@@ -8,6 +8,8 @@
  * Token: WHATSAPP_ACCESS_TOKEN (the system user). Graph v22.0.
  * Errors come back as MetaError with Meta's own message.
  */
+const { toWhatsApp } = require('./format');
+
 const GRAPH = 'https://graph.facebook.com/v22.0';
 const TIMEOUT_MS = 15000;
 
@@ -79,9 +81,9 @@ function rtl(text) {
   return String(text).split('\n').map(line => (HEBREW.test(line) && !line.startsWith(RLM) ? RLM + line : line)).join('\n');
 }
 
-/** Send one text (Hebrew lines marked RTL). → { wamid, request, response } */
+/** Send one text: Markdown → WhatsApp formatting, then Hebrew lines marked RTL. → { wamid, request, response } */
 async function sendText(phoneNumberId, to, text, opts) {
-  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'text', text: { body: rtl(text), preview_url: false } };
+  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'text', text: { body: rtl(toWhatsApp(text)), preview_url: false } };
   const response = await graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
   const wamid = response.messages && response.messages[0] && response.messages[0].id;
   if (!wamid) throw new MetaError('Meta accepted the message but returned no id.', 502, 'meta_no_id', response);

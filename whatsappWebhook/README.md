@@ -7,7 +7,8 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 | `route.js` | `/api/whatsapp`, mounted in `server.js` **before** the JSON body parser, because Meta signs the raw bytes. |
 | `signature.js` | Meta's two checks: the verify token (GET) and `X-Hub-Signature-256` (POST). Both fail closed. |
 | `events.js` | Meta's body → one row per event in `whatsapp_events`, the store, and the list. Also records what we sent (`kind 'sent'`) and who handled a message. |
-| `meta.js` | Calls to Meta (`WHATSAPP_ACCESS_TOKEN`, Graph v22.0): the WABA's numbers (`WHATSAPP_WABA_ID`), and sending a text. |
+| `meta.js` | Calls to Meta (`WHATSAPP_ACCESS_TOKEN`, Graph v22.0): the WABA's numbers (`WHATSAPP_WABA_ID`), and sending a text (formatted, RTL-marked), and marking a message read with "typing…". |
+| `format.js` | Markdown → WhatsApp formatting, for every text we send. |
 | `numbers.js` | Which agent answers each number: the list, connect, switch and disconnect, the confirm rule, the warning, the history. Used by `/api/manage/whatsapp` and the Builder MCP's `/whatsapp`. |
 | `replier.js` | Answers new messages after the 200: the connected agent, or `DEFAULT_REPLY`. |
 | `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. |
@@ -46,6 +47,7 @@ The answer goes out after the webhook has stored the delivery and sent Meta its 
   - **No words** (a voice note, a picture without a caption, a sticker): the agent can't read it yet, so the customer gets `DEFAULT_REPLY`, and the message keeps `handle_error` = "No words for the agent to read".
   - **A failed turn** records `whatsapp / whatsapp_agent_failed`. If nothing was sent yet, the customer gets `DEFAULT_REPLY`. If part of the answer was already sent, nothing more is sent. Either way, the message keeps the error.
   - **Audience.** A WhatsApp conversation starts as a test conversation (`conversationAudience`): its `wa_` user is not marked "Real customer". Triggers reach only real customers, so they skip it until someone marks the user or the conversation Real.
+- **Formatting.** Models write Markdown, and WhatsApp would show it raw. `meta.sendText` converts it first (`format.js`): `**bold**` → `*bold*`, `*italic*` → `_italic_`, `~~x~~` → `~x~`, bullets → `•`, `# heading` → a bold line, `[text](url)` → `text: url`, tables → plain lines, rules and HTML tags dropped. Code, numbered lists and `>` quotes stay. Like the RTL mark, it applies to the text sent, not the stored `text`.
 - **Hebrew goes out right-to-left.** WhatsApp sets each line's direction from its first strong character, so a Hebrew line that opens with "Lybi" would show left-to-right. `meta.sendText` puts U+200F (RLM) at the start of every line that holds Hebrew letters; English-only lines are untouched. It runs on every text we send (agents and the default reply) after splitting, so every part gets it. The `sent` row's `text` is stored without the mark (the words as written); `payload.request` holds exactly what Meta got.
 - **If Meta refuses**, the message gets `handle_error`, and the error center records `whatsapp / whatsapp_reply_failed`.
 

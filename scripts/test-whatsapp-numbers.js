@@ -341,6 +341,37 @@ async function expectError(fn, code) {
   check('rtl: every part of a split reply gets it (marked after splitting)',
     longParts.length >= 2 && longParts.every(x => x.payload.request.text.body.startsWith(RLM)));
 
+  // ── B5. Markdown → WhatsApp formatting ────────────────────────────
+  const { toWhatsApp } = require(path.join(ROOT, 'whatsappWebhook/format.js'));
+  const fmt = (label, input, want) => { const got = toWhatsApp(input); check(`format: ${label}`, got === want, JSON.stringify(got)); };
+  fmt('**bold** → *bold*, *italic* → _italic_ (no clash)', '**Lybi** is *great*', '*Lybi* is _great_');
+  fmt('__bold__ → *bold*, _italic_ stays', '__bold__ and _italic_', '*bold* and _italic_');
+  fmt('***both*** → *_both_*', '***both***', '*_both_*');
+  fmt('~~strike~~ → ~strike~', '~~old~~ price', '~old~ price');
+  fmt('a lone * in arithmetic is left alone', '2 * 3 * 4 = 24', '2 * 3 * 4 = 24');
+  fmt('snake_case is left alone', 'file_name_here', 'file_name_here');
+  fmt('bullets - * + • → •', '- a\n* b\n+ c\n• d\n  - nested', '• a\n• b\n• c\n• d\n  • nested');
+  fmt('a bullet with a bold name', '- **Hila Carmel** – co-founder', '• *Hila Carmel* – co-founder');
+  fmt('numbered lists stay', '1. one\n2. two', '1. one\n2. two');
+  fmt('[text](url) → text: url', 'See [our site](https://lybi.ai) now', 'See our site: https://lybi.ai now');
+  fmt('a link whose text is the url → just the url', '[https://lybi.ai](https://lybi.ai)', 'https://lybi.ai');
+  fmt('# headings → a bold line', '## הצוות שלנו\n# **Team**', '*הצוות שלנו*\n*Team*');
+  fmt('`code` and ``` blocks ``` are untouched', 'run `**x**` and\n```\n- a **b**\n```', 'run `**x**` and\n```\n- a **b**\n```');
+  fmt('tables → one plain line per row', '| Name | Role |\n|---|:---:|\n| Hila | Co-founder |', 'Name · Role\nHila · Co-founder');
+  fmt('--- rules dropped, <br> → a new line, <b> → bold', 'one\n---\ntwo<br>three <b>four</b>', 'one\ntwo\nthree *four*');
+  fmt('> quotes stay (WhatsApp shows them)', '> quoted', '> quoted');
+  fmt('Markdown\'s trailing "  " line breaks are trimmed', '- **הילה כרמל** — מייסדת  \n- **נועה אסולין** — מייסדת  ', '• *הילה כרמל* — מייסדת\n• *נועה אסולין* — מייסדת');
+  fmt('plain text is unchanged', replier.DEFAULT_REPLY, replier.DEFAULT_REPLY);
+
+  agentAnswer = replying('**הילה כרמל** - מייסדת\n- **Noa Assouline** – co-founder\n- **שלומי זווין** – CTO');
+  events.push(msg('in14', 'text', { text: 'מי הצוות?' }));
+  await replier.handleNew([events[events.length - 1]]);
+  check('format + rtl: converted first, then the RLM at the very start of each Hebrew line (before • and *)',
+    sentToMeta[sentToMeta.length - 1].body.text.body === `${RLM}*הילה כרמל* - מייסדת\n• *Noa Assouline* – co-founder\n${RLM}• *שלומי זווין* – CTO`,
+    JSON.stringify(sentToMeta[sentToMeta.length - 1].body.text.body));
+  check('format: the stored text keeps the agent\'s own words (Markdown); the payload has what Meta got',
+    events.find(x => x.kind === 'sent' && x.reply_to === 'in14').text.startsWith('**הילה כרמל**'));
+
   await numbers.disconnect(LYBI, { via: 'manage', confirm: true });
 
   sendFails = true;
