@@ -161,7 +161,7 @@ const COMPUTED = {
   'builder/services/simulationJobs.js': "err.upstreamStatus ? `http_${err.upstreamStatus}` : 'job_failed'",
 };
 
-const SCAN = ['builder', 'services', 'alfred', 'liveData', 'server.js'];
+const SCAN = ['builder', 'services', 'alfred', 'liveData', 'whatsappWebhook', 'server.js'];
 const literalCodes = new Map(); // code → [file:line]
 const computedSeen = new Map(); // file → code expression
 const badAreas = [];

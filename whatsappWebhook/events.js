@@ -1,0 +1,129 @@
+/**
+ * WhatsApp inbound events (#1037): Meta's webhook body → one row per event
+ * in whatsapp_events (db/migrations/082_whatsapp_events.sql), and reading
+ * them back.
+ *
+ * Meta's body: { object: 'whatsapp_business_account', entry: [{ id: <WABA>,
+ *   changes: [{ field: 'messages', value: { metadata, contacts, messages,
+ *   statuses, errors } }] }] }. One delivery can carry several entries,
+ * changes, messages and statuses.
+ */
+const crypto = require('crypto');
+const db = require('../services/db.pg');
+
+const KINDS = ['message', 'status', 'error', 'other'];
+
+const newId = () => `wae_${Date.now().toString(36)}${crypto.randomBytes(5).toString('hex')}`;
+const str = (v, max) => (v === undefined || v === null || v === '' ? null : String(v).slice(0, max));
+const seconds = v => (/^\d{1,12}$/.test(String(v || '')) ? Number(v) : null);
+
+/** The words of a message, whatever its type (null when it has none). */
+function textOf(m) {
+  switch (m.type) {
+    case 'text': return m.text && m.text.body;
+    case 'image': case 'video': case 'document': case 'sticker':
+      return (m[m.type] && (m[m.type].caption || m[m.type].filename)) || null;
+    case 'button': return m.button && (m.button.text || m.button.payload);
+    case 'interactive': {
+      const i = m.interactive || {};
+      const r = i.button_reply || i.list_reply;
+      return r ? r.title : null;
+    }
+    case 'reaction': return m.reaction && m.reaction.emoji;
+    case 'location': {
+      const l = m.location || {};
+      return [l.name, l.address].filter(Boolean).join(', ') || (l.latitude !== undefined ? `${l.latitude},${l.longitude}` : null);
+    }
+    default: return null;
+  }
+}
+
+/** Meta's body → the rows to store (nothing for a body that is not WhatsApp's). */
+function eventsOf(body) {
+  if (!body || body.object !== 'whatsapp_business_account' || !Array.isArray(body.entry)) return [];
+  const rows = [];
+  for (const entry of body.entry) {
+    for (const change of (entry && entry.changes) || []) {
+      const value = (change && change.value) || {};
+      const meta = value.metadata || {};
+      const base = {
+        waba_id: str(entry.id, 64),
+        phone_number_id: str(meta.phone_number_id, 64),
+        display_phone: str(meta.display_phone_number, 32),
+      };
+      if (change.field !== 'messages') {
+        rows.push({ ...base, kind: 'other', msg_type: str(change.field, 30), payload: value });
+        continue;
+      }
+      const names = new Map((value.contacts || []).map(c => [c.wa_id, c.profile && c.profile.name]));
+      for (const m of value.messages || []) {
+        rows.push({
+          ...base, kind: 'message', wamid: str(m.id, 255), from_phone: str(m.from, 32),
+          contact_name: str(names.get(m.from), 255), msg_type: str(m.type, 30),
+          text: textOf(m) || null, occurred: seconds(m.timestamp),
+          payload: names.has(m.from) ? { ...m, _contact: (value.contacts || []).find(c => c.wa_id === m.from) } : m,
+        });
+      }
+      for (const s of value.statuses || []) {
+        rows.push({
+          ...base, kind: 'status', wamid: str(s.id, 255), status: str(s.status, 30),
+          to_phone: str(s.recipient_id, 32), occurred: seconds(s.timestamp), payload: s,
+          text: s.errors && s.errors[0] ? str(s.errors[0].title || s.errors[0].message, 2000) : null,
+        });
+      }
+      for (const e of value.errors || []) {
+        rows.push({ ...base, kind: 'error', text: str(e.title || e.message, 2000), payload: e });
+      }
+    }
+  }
+  return rows;
+}
+
+/** Store the rows; Meta's re-sends (same message / status) are skipped. → how many were new. */
+async function store(rows) {
+  let added = 0;
+  for (const r of rows) {
+    const res = await db.query(
+      `INSERT INTO whatsapp_events (id, kind, wamid, status, phone_number_id, display_phone, waba_id,
+         from_phone, to_phone, contact_name, msg_type, text, occurred_at, payload)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+         CASE WHEN $13::bigint IS NULL THEN NULL ELSE to_timestamp($13::bigint) AT TIME ZONE 'UTC' END, $14)
+       ON CONFLICT DO NOTHING`,
+      [newId(), r.kind, r.wamid || null, r.status || null, r.phone_number_id || null, r.display_phone || null,
+        r.waba_id || null, r.from_phone || null, r.to_phone || null, r.contact_name || null, r.msg_type || null,
+        r.text || null, r.occurred === undefined ? null : r.occurred, JSON.stringify(r.payload || {})],
+    );
+    added += res.rowCount || 0;
+  }
+  return added;
+}
+
+function out(r) {
+  const iso = v => (v ? new Date(v).toISOString() : null);
+  return {
+    id: r.id, kind: r.kind, wamid: r.wamid, status: r.status,
+    phoneNumberId: r.phone_number_id, displayPhone: r.display_phone, wabaId: r.waba_id,
+    from: r.from_phone, to: r.to_phone, contactName: r.contact_name, type: r.msg_type, text: r.text,
+    occurredAt: iso(r.occurred_at), receivedAt: iso(r.received_at),
+    agentId: r.agent_id, conversationId: r.conversation_id, handledAt: iso(r.handled_at), handleError: r.handle_error,
+  };
+}
+
+/** Newest first. { kind?, from?, limit? (1–200, default 50), before? (ISO) } */
+async function list({ kind = null, from = null, limit = 50, before = null } = {}) {
+  const n = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+  const where = [];
+  const params = [];
+  if (kind) { params.push(kind); where.push(`kind = $${params.length}`); }
+  if (from) { params.push(String(from).replace(/\D/g, '')); where.push(`from_phone = $${params.length}`); }
+  if (before) { params.push(before); where.push(`received_at < $${params.length}`); }
+  params.push(n);
+  const { rows } = await db.query(
+    `SELECT * FROM whatsapp_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+     ORDER BY received_at DESC LIMIT $${params.length}`,
+    params,
+  );
+  return rows.map(out);
+}
+
+module.exports = { KINDS, eventsOf, textOf, store, list, out };

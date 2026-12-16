@@ -100,6 +100,11 @@ const RULES = [
   ['*', '/api/auth/signin/**', 'hidden'],
   ['POST', '/api/aspect/contact', 'hidden'],
   ['*', '/webhook/**', 'hidden'],
+  // WhatsApp Cloud API (#1037): Meta calls it. Its lock is in the route itself —
+  // the verify token (GET) and Meta's X-Hub-Signature-256 (POST).
+  ['GET', '/api/whatsapp/webhook', 'public'],
+  ['POST', '/api/whatsapp/webhook', 'public'],
+  ['GET', '/api/whatsapp/events', 'staff'],
 
   // ── The clock and the scheduler (Cloud Scheduler) ─────────────────
   ['POST', '/api/admin/triggers/tick', 'service'],
@@ -128,6 +133,8 @@ const RULES = [
 
   ['*', '/api/simulations/**', 'staff', { internal: true }],
   ['*', '/api/load-tests/**', 'staff', { internal: true }],
+  // Live data (#1058): the Builder's and Admin's screens (the tick and the copy read are above).
+  ['*', '/api/live-data/**', 'staff'],
 
   // ── The V1 chats — one switch (access/policy.js) ──────────────────
   // What a visitor's page calls, address by address.

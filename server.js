@@ -131,6 +131,8 @@ app.use('/api/access', access.router);
 // how often and how big. Off unless LYBI_PUBLIC_LIMITS=on (and the lock is
 // on); before the 50 MB parsers below, so its small body limit holds.
 require('./access/publicLimits').mount(app);
+// WhatsApp Cloud API webhook (#1037) — before the body parsers: Meta signs the raw bytes.
+app.use('/api/whatsapp', require('./whatsappWebhook/route'));
 
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
