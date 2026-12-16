@@ -6,9 +6,11 @@
  * real turn (agentTurn.js) and its reply goes back through Meta, split when
  * longer than WhatsApp's limit. A number with no agent: every new incoming
  * customer message — text, image, voice, document, location… — gets
- * DEFAULT_REPLY. The agent reads words only: a message without words (a
- * voice note, a photo with no caption) gets DEFAULT_REPLY too, and so does a
- * message whose agent turn failed (the failure goes to the error center).
+ * DEFAULT_REPLY. The agent reads words: a voice note is transcribed first
+ * (voice.js) — too long or unheard gets a short voice reply instead; any other
+ * message without words (a photo with no caption, a sticker) gets
+ * DEFAULT_REPLY, and so does a message whose agent turn failed (the failure
+ * goes to the error center).
  * Never answered: statuses, our own messages, Meta's re-sends (only rows that
  * were new are passed in), reactions and system / unsupported events
  * (NOT_ANSWERED), and anything older than Meta's 24-hour window. What we sent is stored as a 'sent' event linked to the
@@ -18,6 +20,7 @@ const events = require('./events');
 const numbers = require('./numbers');
 const meta = require('./meta');
 const agentTurn = require('./agentTurn');
+const voice = require('./voice');
 const { splitMessage } = require('../whatsapp/message-utils');
 const errorCenter = require('../builder/services/errorCenter');
 
@@ -62,12 +65,42 @@ async function defaultReply(row, { agentId = null, error = null } = {}) {
   return { handledBy: 'default-reply', sent: true, wamid };
 }
 
+/** A voice note that wasn't transcribed (too long, or it failed): a short reply in the person's language. */
+async function voiceReply(row, agentId, heard) {
+  const failed = heard.status === 'failed';
+  if (failed) {
+    errorCenter.record(heard.error, { area: 'whatsapp', code: 'whatsapp_voice_failed', detail: { eventId: row.id, wamid: row.wamid, agentId, step: heard.error.step || null } });
+  }
+  const lang = voice.languageOf(await events.lastWordsFrom(row.from_phone, row.phone_number_id).catch(() => null));
+  const wamid = await send(row, voice.replyFor(failed ? 'failed' : 'too-long', lang), { handledBy: 'voice-reply', agentId });
+  const length = heard.seconds ? `${Math.round(heard.seconds)} s` : heard.bytes ? `${Math.round(heard.bytes / 1024)} KB` : 'unknown length';
+  const error = failed ? heard.error.message : `Voice note too long (${length}) — not transcribed.`;
+  await events.markHandled(row.id, { handledBy: 'voice-reply', agentId, error });
+  return { handledBy: 'voice-reply', sent: true, wamid, voice: failed ? 'failed' : 'too-long' };
+}
+
 async function agentReply(row, agentId) {
+  const isVoice = row.msg_type === 'audio';
   const text = String(row.text || '').trim();
-  if (!text) {
+  if (!text && !isVoice) {
     seen(row);
     return defaultReply(row, { agentId, error: `No words for the agent to read (a ${row.msg_type} message).` });
   }
+  // A voice note: transcribed inside the phone's turn (agentTurn), so it keeps its order.
+  let heard = null;
+  const words = !isVoice ? text : async () => {
+    try {
+      heard = await voice.hear(row);
+    } catch (err) {
+      heard = { status: 'failed', error: err };
+      return null;
+    }
+    if (heard.status !== 'ok') return null;
+    await events.setTranscript(row.id, heard.text, {
+      transcribed: true, seconds: heard.seconds ? Math.round(heard.seconds) : null, bytes: heard.bytes, mimeType: heard.mimeType, model: 'whisper-1',
+    }).catch(err => console.warn(`[whatsapp] could not store the transcription of ${row.wamid}: ${err.message}`));
+    return heard.text;
+  };
   const wamids = [];
   seen(row, { typing: true });
   const typing = setInterval(() => seen(row, { typing: true }), TYPING.refreshMs);
@@ -81,7 +114,7 @@ async function agentReply(row, agentId) {
   let turn;
   try {
     turn = await agentTurn.answer({
-      agentId, phone: row.from_phone, phoneNumberId: row.phone_number_id, contactName: row.contact_name, text, onReply,
+      agentId, phone: row.from_phone, phoneNumberId: row.phone_number_id, contactName: row.contact_name, text: words, onReply,
     });
   } catch (err) {
     errorCenter.record(err, { area: 'whatsapp', code: 'whatsapp_agent_failed', detail: { eventId: row.id, wamid: row.wamid, agentId } });
@@ -94,6 +127,7 @@ async function agentReply(row, agentId) {
   } finally {
     clearInterval(typing);
   }
+  if (turn.skipped) return voiceReply(row, agentId, heard);
   if (!wamids.length) {
     await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId, error: 'The agent wrote nothing back.' });
     return { handledBy: 'agent', sent: false, conversationId: turn.conversationId };

@@ -4,6 +4,7 @@
  *   listNumbers()                         the WABA's numbers (WHATSAPP_WABA_ID), live
  *   sendText(phoneNumberId, to, text)     one text message from one of our numbers
  *   markRead(phoneNumberId, wamid, {typing})  blue ticks on a customer's message, + "typing…"
+ *   mediaInfo(mediaId) / fetchMedia(url)      a file the customer sent (a voice note)
  *
  * Token: WHATSAPP_ACCESS_TOKEN (the system user). Graph v22.0.
  * Errors come back as MetaError with Meta's own message.
@@ -100,4 +101,27 @@ async function markRead(phoneNumberId, wamid, { typing = false } = {}, opts) {
   return graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
 }
 
-module.exports = { MetaError, listNumbers, sendText, markRead, rtl, GRAPH };
+/** A media object a customer sent (voice note, image…): where to download it. → { url, mimeType, fileSize } */
+async function mediaInfo(mediaId, opts) {
+  const data = await graph('GET', encodeURIComponent(mediaId), null, opts);
+  if (!data.url) throw new MetaError('Meta gave no download address for the media.', 502, 'meta_no_url', data);
+  return { url: data.url, mimeType: data.mime_type || null, fileSize: data.file_size || null };
+}
+
+/** Download a media file from the address mediaInfo gave (same token). → Buffer */
+async function fetchMedia(url, { maxBytes = 16 * 1024 * 1024, fetchImpl = globalThis.fetch } = {}) {
+  let res;
+  try {
+    res = await fetchImpl(url, { headers: { Authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(30000) });
+  } catch (err) {
+    if (err instanceof MetaError) throw err;
+    throw new MetaError(`Meta did not answer the download (${err.name === 'TimeoutError' ? 'timed out' : err.message}).`);
+  }
+  if (!res.ok) throw new MetaError(`Meta refused the download: HTTP ${res.status}.`, 502, 'meta_refused');
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new MetaError('Meta sent an empty file.', 502, 'meta_empty');
+  if (buf.length > maxBytes) throw new MetaError(`The file is larger than ${Math.round(maxBytes / 1048576)} MB.`, 413, 'too_large');
+  return buf;
+}
+
+module.exports = { MetaError, listNumbers, sendText, markRead, mediaInfo, fetchMedia, rtl, GRAPH };

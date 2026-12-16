@@ -164,11 +164,18 @@ function oneAtATime(key, fn) {
 /**
  * The agent answers one incoming message; onReply(text, conversationId) sends
  * each reply as it comes.
- * @returns {{ conversationId, replies, blocked, created }} — a failure throws
- * with err.conversationId and err.repliesSent.
+ * `text` is the words, or an async function that produces them (a voice
+ * note's transcription). It runs INSIDE this phone's turn, so a voice note
+ * keeps its place in the order the person wrote; null from it means no turn.
+ * @returns {{ conversationId, replies, blocked, created }} or { skipped: true }
+ * — a failure throws with err.conversationId and err.repliesSent.
  */
 function answer({ agentId, phone, phoneNumberId, contactName, text, onReply = async () => {} }) {
   return oneAtATime(`wa:${phoneNumberId}:${phone}`, async () => {
+    if (typeof text === 'function') {
+      text = await text();
+      if (text == null) return { skipped: true, conversationId: null, replies: [], blocked: false };
+    }
     const slug = await agentSlugOf(agentId);
     const user = await userFor(phone, contactName);
     const conv = await conversationFor({ user, phone, phoneNumberId, slug });

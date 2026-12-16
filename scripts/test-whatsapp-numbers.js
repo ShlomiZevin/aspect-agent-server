@@ -90,6 +90,16 @@ function query(sql, params = []) {
     if (e) Object.assign(e, { handled_at: new Date(), handled_by: by, agent_id: agentId, conversation_id: convId, handle_error: error });
     return { rows: [], rowCount: e ? 1 : 0 };
   }
+  if (s.startsWith("UPDATE whatsapp_events SET text = $2, payload = payload || jsonb_build_object('_voice'")) {
+    const [id, text, voiceJson] = params;
+    const e = events.find(x => x.id === id);
+    if (e) Object.assign(e, { text, payload: { ...(e.payload || {}), _voice: JSON.parse(voiceJson) } });
+    return { rows: [], rowCount: e ? 1 : 0 };
+  }
+  if (s.startsWith("SELECT text FROM whatsapp_events WHERE kind = 'message' AND from_phone = $1")) {
+    const hit = [...events].reverse().find(x => x.kind === 'message' && x.from_phone === params[0] && x.phone_number_id === params[1] && x.text);
+    return { rows: hit ? [{ text: hit.text }] : [] };
+  }
   throw new Error(`unexpected query: ${s.slice(0, 90)}`);
 }
 const fakeDb = {
@@ -110,6 +120,19 @@ const sentSeq = [];
 let metaSeq = 0;
 let readFails = false;
 const readsOf = id => readByMeta.filter(r => r.body.message_id === `wamid.${id}`);
+// A minimal Ogg/Opus file of a given length (OpusHead pre-skip 312, last page's granule = the end).
+function makeOgg(seconds, pad = 4000) {
+  const first = Buffer.alloc(27 + 19);
+  first.write('OggS', 0, 'latin1');
+  first.write('OpusHead', 27, 'latin1');
+  first.writeUInt8(1, 35); first.writeUInt8(1, 36); first.writeUInt16LE(312, 37);
+  const last = Buffer.alloc(27);
+  last.write('OggS', 0, 'latin1');
+  last.writeBigInt64LE(BigInt(Math.round(seconds * 48000) + 312), 6);
+  return Buffer.concat([first, Buffer.alloc(pad, 7), last]);
+}
+const mediaLog = [];
+const media = { mime: 'audio/ogg; codecs=opus', bytes: makeOgg(12), size: null, infoFails: false, downloadFails: false };
 const META_NUMBERS = [
   { id: '1439147602626178', display_phone_number: '+972 55-988-0607', verified_name: 'Lybi', quality_rating: 'GREEN', messaging_limit_tier: 'TIER_250', status: 'CONNECTED' },
   { id: '2000', display_phone_number: '+972 55-401-7623', verified_name: 'Lybi Service', quality_rating: 'UNKNOWN', status: 'CONNECTED' },
@@ -120,6 +143,20 @@ globalThis.fetch = async (url, init = {}) => {
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   if (metaDown) throw new TypeError('fetch failed');
   if (/\/phone_numbers\?/.test(url)) return json(200, { data: META_NUMBERS });
+  // Media (voice notes): GET /{media-id} → the address, then the file itself.
+  const mediaHit = String(url).match(/\/v22\.0\/(media-[\w-]+)$/);
+  if (mediaHit && (init.method || 'GET') === 'GET') {
+    metaSeq++;
+    mediaLog.push({ step: 'info', id: mediaHit[1], seq: metaSeq });
+    if (media.infoFails) return json(404, { error: { message: 'Media not found', code: 100 } });
+    return json(200, { url: `https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=${mediaHit[1]}`, mime_type: media.mime, file_size: media.size || media.bytes.length, id: mediaHit[1] });
+  }
+  if (/^https:\/\/lookaside\.fbsbx\.com\//.test(String(url))) {
+    metaSeq++;
+    mediaLog.push({ step: 'download', auth: init.headers && init.headers.Authorization, seq: metaSeq });
+    if (media.downloadFails) return { ok: false, status: 500, arrayBuffer: async () => new ArrayBuffer(0) };
+    return { ok: true, status: 200, arrayBuffer: async () => media.bytes.buffer.slice(media.bytes.byteOffset, media.bytes.byteOffset + media.bytes.length) };
+  }
   if (/\/messages$/.test(url) && init.method === 'POST' && JSON.parse(init.body).status === 'read') {
     metaSeq++;
     if (readFails) return json(400, { error: { message: 'Invalid parameter', code: 100 } });
@@ -145,7 +182,20 @@ const numbers = require(path.join(ROOT, 'whatsappWebhook/numbers.js'));
 const replying = (...texts) => async a => { for (const t of texts) await a.onReply(t, 77); return { conversationId: 77, replies: texts, blocked: false, created: true }; };
 let agentAnswer = replying('שלום! איך אפשר לעזור?');
 const agentCalls = [];
-stub('whatsappWebhook/agentTurn.js', { answer: async a => { agentCalls.push(a); return agentAnswer(a); } });
+// Like the real answer(): a words-producer (a voice note) runs first; null → no turn.
+stub('whatsappWebhook/agentTurn.js', { answer: async a => {
+  if (typeof a.text === 'function') {
+    const words = await a.text();
+    if (words == null) return { skipped: true, conversationId: null, replies: [], blocked: false };
+    a = { ...a, text: words };
+  }
+  agentCalls.push(a);
+  return agentAnswer(a);
+} });
+// Speech-to-text: a fake behind the real voice.js.
+let sttCalls = [];
+let sttAnswer = async () => 'מה שעות הפתיחה מחר?';
+stub('services/transcription.service.js', { transcribeWithOpenAI: async (buf, name, mime) => { sttCalls.push({ size: buf.length, name, mime }); return sttAnswer(); } });
 const replier = require(path.join(ROOT, 'whatsappWebhook/replier.js'));
 const LYBI = '1439147602626178';
 
@@ -257,9 +307,9 @@ async function expectError(fn, code) {
     longParts.length >= 2 && longParts.every(x => x.text.length <= 4000) && longParts.map(x => x.text).join(' ').replace(/\s+/g, ' ').trim() === long.replace(/\s+/g, ' ').trim(), `${longParts.length} parts, sizes ${longParts.map(x => x.text.length)}`);
 
   const callsBefore = agentCalls.length;
-  events.push(msg('in6', 'audio', { text: null }));
+  events.push(msg('in6', 'sticker', { text: null }));
   res = await replier.handleNew([events[events.length - 1]]);
-  check('agent: a voice note (no words) → no turn, the default reply, the error says why',
+  check('agent: a sticker (no words) → no turn, the default reply, the error says why',
     agentCalls.length === callsBefore && sentToMeta[sentToMeta.length - 1].body.text.body === replier.DEFAULT_REPLY && /No words/.test(events.find(x => x.id === 'in6').handle_error));
 
   agentAnswer = async () => { throw new Error('the agent\'s turn failed: model down'); };
@@ -372,7 +422,89 @@ async function expectError(fn, code) {
   check('format: the stored text keeps the agent\'s own words (Markdown); the payload has what Meta got',
     events.find(x => x.kind === 'sent' && x.reply_to === 'in14').text.startsWith('**הילה כרמל**'));
 
+  // ── B6. voice notes go to the agent ───────────────────────────────
+  const VOICE = (id, audio = {}, extra = {}) => msg(id, 'audio', { text: null, payload: { id: `wamid.${id}`, type: 'audio', audio: { id: `media-${id}`, mime_type: 'audio/ogg; codecs=opus', voice: true, ...audio } }, ...extra });
+  const lastSent = () => sentToMeta[sentToMeta.length - 1].body.text.body.replace(/‏/g, '');
+  const voiceText = 'מה שעות הפתיחה מחר?';
+  agentAnswer = replying('פתוחים מ-9 עד 18');
+  sttCalls = [];
+  events.push(VOICE('in20'));
+  await replier.handleNew([events[events.length - 1]]);
+  const in20 = events.find(x => x.id === 'in20');
+  check('voice: downloaded from Meta (media id → address → file, with the token)',
+    mediaLog.slice(-2).map(m => m.step).join() === 'info,download' && mediaLog[mediaLog.length - 2].id === 'media-in20' && mediaLog[mediaLog.length - 1].auth === 'Bearer test-token');
+  check('voice: transcribed by our speech-to-text as voice.ogg / audio/ogg (Opus parameters dropped)',
+    sttCalls.length === 1 && sttCalls[0].name === 'voice.ogg' && sttCalls[0].mime === 'audio/ogg' && sttCalls[0].size === media.bytes.length);
+  check('voice: the words go to the agent as if typed', agentCalls[agentCalls.length - 1].text === voiceText);
+  check('voice: the agent\'s answer goes back as usual', lastSent() === 'פתוחים מ-9 עד 18' && in20.handled_by === 'agent' && !in20.handle_error);
+  check('voice: the transcription is stored as the message text, marked as voice (length from the Ogg file)',
+    in20.text === voiceText && in20.payload._voice && in20.payload._voice.transcribed === true && in20.payload._voice.seconds === 12);
+  check('voice: "typing…" shows from the moment it arrives — before the download and the transcription',
+    readsOf('in20').length >= 1 && readsOf('in20')[0].body.typing_indicator && readsOf('in20')[0].seq < mediaLog[mediaLog.length - 2].seq);
+
+  // Too long: by the Ogg file's own length.
+  media.bytes = makeOgg(6 * 60 + 5);
+  sttCalls = [];
+  const callsV = agentCalls.length;
+  const recV = recorded.length;
+  events.push(VOICE('in21'));
+  await replier.handleNew([events[events.length - 1]]);
+  const in21 = events.find(x => x.id === 'in21');
+  check('voice too long (Ogg 6:05): no transcription, no turn, a short reply in Hebrew (the person\'s last words)',
+    sttCalls.length === 0 && agentCalls.length === callsV && lastSent() === 'ההודעה ארוכה מדי, אפשר לשלוח קצרה יותר או לכתוב?');
+  check('voice too long: handled as voice-reply, the message says why, nothing in the error center',
+    in21.handled_by === 'voice-reply' && /too long \(365 s\)/.test(in21.handle_error) && recorded.length === recV);
+  // Too long: Meta's duration says so — not even downloaded.
+  media.bytes = makeOgg(10);
+  const dl0 = mediaLog.filter(m => m.step === 'download').length;
+  events.push(VOICE('in22', { duration: 400 }));
+  await replier.handleNew([events[events.length - 1]]);
+  check('voice too long by Meta\'s duration: not downloaded at all', mediaLog.filter(m => m.step === 'download').length === dl0 && /too long/.test(events.find(x => x.id === 'in22').handle_error));
+  // Too long: no length to read (MP3) → by size.
+  Object.assign(media, { mime: 'audio/mpeg', bytes: Buffer.alloc(6 * 1024 * 1024, 1) });
+  events.push(VOICE('in23', { mime_type: 'audio/mpeg', voice: false }));
+  await replier.handleNew([events[events.length - 1]]);
+  check('voice too long by size (6 MB MP3, no length to read)', sttCalls.length === 0 && /too long \(6144 KB\)/.test(events.find(x => x.id === 'in23').handle_error));
+  Object.assign(media, { mime: 'audio/ogg; codecs=opus', bytes: makeOgg(8) });
+
+  // Download fails.
+  media.downloadFails = true;
+  const recD = recorded.length;
+  events.push(VOICE('in24'));
+  await replier.handleNew([events[events.length - 1]]);
+  const in24 = events.find(x => x.id === 'in24');
+  check('voice download fails: "couldn\'t hear" in Hebrew, whatsapp_voice_failed (step download), no turn',
+    lastSent() === 'לא הצלחתי לשמוע את ההודעה, אפשר לכתוב?' && recorded.length === recD + 1 && recorded[recorded.length - 1].ctx.code === 'whatsapp_voice_failed'
+    && recorded[recorded.length - 1].ctx.detail.step === 'download' && in24.handled_by === 'voice-reply' && /download/.test(in24.handle_error));
+  media.downloadFails = false;
+
+  // Transcription fails — and the person last wrote in English → the reply is in English.
+  const EN = '972500000001';
+  events.push(msg('in25', 'text', { from_phone: EN, text: 'Hello, are you open on Friday?', handled_by: 'agent' }));
+  sttAnswer = async () => { throw new Error('Whisper is down'); };
+  const recT = recorded.length;
+  events.push(VOICE('in26', {}, { from_phone: EN }));
+  await replier.handleNew([events[events.length - 1]]);
+  check('voice transcription fails: "couldn\'t hear" in the person\'s language (English), whatsapp_voice_failed (step transcribe)',
+    lastSent() === "I couldn't hear that voice message. Could you write it?" && recorded.length === recT + 1
+    && recorded[recorded.length - 1].ctx.code === 'whatsapp_voice_failed' && recorded[recorded.length - 1].ctx.detail.step === 'transcribe'
+    && /Whisper is down/.test(events.find(x => x.id === 'in26').handle_error));
+  sttAnswer = async () => '   ';
+  events.push(VOICE('in27'));
+  await replier.handleNew([events[events.length - 1]]);
+  check('voice with no words heard → "couldn\'t hear", not an empty turn', lastSent() === 'לא הצלחתי לשמוע את ההודעה, אפשר לכתוב?' && /no words/.test(events.find(x => x.id === 'in27').handle_error));
+  sttAnswer = async () => voiceText;
+  const { languageOf } = require(path.join(ROOT, 'whatsappWebhook/voice.js'));
+  check('voice: reply language — Hebrew, English, Hebrew when unknown', languageOf('שלום') === 'he' && languageOf('hi there') === 'en' && languageOf(null) === 'he' && languageOf('👍') === 'he');
+
   await numbers.disconnect(LYBI, { via: 'manage', confirm: true });
+
+  sttCalls = [];
+  const dlNo = mediaLog.length;
+  events.push(VOICE('in28'));
+  await replier.handleNew([events[events.length - 1]]);
+  check('voice on a number with no agent: the default reply, nothing downloaded or transcribed',
+    sentToMeta[sentToMeta.length - 1].body.text.body === replier.DEFAULT_REPLY && mediaLog.length === dlNo && sttCalls.length === 0 && events.find(x => x.id === 'in28').handled_by === 'default-reply');
 
   sendFails = true;
   events.push(msg('in4', 'text'));
@@ -479,6 +611,14 @@ async function agentTurnItself() {
     check('turn: the next message continues the same conversation (no new user, no new conversation)', usersRows.length === 1 && convs.length === 1 && b.conversationId === convs[0].id && !b.created);
     await Promise.all([1, 2, 3].map(i => agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: `מהר ${i}` })));
     check('turn: quick messages from one phone run one at a time, in order', maxInTurn === 1 && turnsSeen.slice(-3).map(t => t.userMessage).join() === 'מהר 1,מהר 2,מהר 3');
+    // A voice note being transcribed keeps its place: a text sent right after it waits.
+    const slowVoice = agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: async () => { await new Promise(r2 => setTimeout(r2, 80)); return 'מההקלטה'; } });
+    const quickText = agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: 'הודעה אחרי ההקלטה' });
+    await Promise.all([slowVoice, quickText]);
+    check('turn: a voice note is transcribed inside its turn — the text sent after it is answered after it', turnsSeen.slice(-2).map(t => t.userMessage).join('|') === 'מההקלטה|הודעה אחרי ההקלטה');
+    const turnsBefore = turnsSeen.length;
+    const skipped = await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: async () => null });
+    check('turn: no words from the voice note (too long / failed) → no turn at all', skipped.skipped === true && turnsSeen.length === turnsBefore);
     let failed = null;
     try { await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: 'fail' }); } catch (err) { failed = err; }
     check('turn: a failed turn throws with the reason and its conversation', failed && /model down/.test(failed.message) && failed.conversationId === convs[0].id && failed.repliesSent === 0);

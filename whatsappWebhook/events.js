@@ -120,6 +120,23 @@ async function markHandled(eventId, { handledBy, agentId = null, conversationId 
     [eventId, handledBy, agentId, conversationId, error ? String(error).slice(0, 2000) : null]);
 }
 
+/** A voice note's words: the transcription becomes the message's text, marked in payload._voice. */
+async function setTranscript(eventId, text, voice) {
+  await db.query(
+    `UPDATE whatsapp_events SET text = $2, payload = payload || jsonb_build_object('_voice', $3::jsonb) WHERE id = $1`,
+    [eventId, String(text).slice(0, 20000), JSON.stringify(voice || { transcribed: true })]);
+}
+
+/** The newest words this phone wrote to this number (for the language of a short reply). */
+async function lastWordsFrom(phone, phoneNumberId) {
+  const { rows } = await db.query(
+    `SELECT text FROM whatsapp_events
+      WHERE kind = 'message' AND from_phone = $1 AND phone_number_id = $2 AND text IS NOT NULL AND text <> ''
+      ORDER BY received_at DESC LIMIT 1`,
+    [phone, phoneNumberId]);
+  return rows[0] ? rows[0].text : null;
+}
+
 function out(r) {
   const iso = v => (v ? new Date(v).toISOString() : null);
   return {
@@ -129,6 +146,7 @@ function out(r) {
     occurredAt: iso(r.occurred_at), receivedAt: iso(r.received_at),
     replyTo: r.reply_to || null, handledBy: r.handled_by || null,
     agentId: r.agent_id, conversationId: r.conversation_id, handledAt: iso(r.handled_at), handleError: r.handle_error,
+    voice: (r.payload && r.payload._voice) || null,
   };
 }
 
@@ -149,4 +167,4 @@ async function list({ kind = null, from = null, limit = 50, before = null } = {}
   return rows.map(out);
 }
 
-module.exports = { KINDS, eventsOf, textOf, store, recordSent, markHandled, list, out };
+module.exports = { KINDS, eventsOf, textOf, store, recordSent, markHandled, setTranscript, lastWordsFrom, list, out };
