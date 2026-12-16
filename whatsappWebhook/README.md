@@ -10,6 +10,7 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 | `meta.js` | Calls to Meta (`WHATSAPP_ACCESS_TOKEN`, Graph v22.0): the WABA's numbers (`WHATSAPP_WABA_ID`), and sending a text. |
 | `numbers.js` | Which agent answers each number: the list, connect, switch and disconnect, the confirm rule, the warning, the history. Used by `/api/manage/whatsapp` and the Builder MCP's `/whatsapp`. |
 | `replier.js` | Answers new messages after the 200: the connected agent, or `DEFAULT_REPLY`. |
+| `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. |
 | `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql` | The tables (`run-08x-… --env <id>`). |
 | `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js` | Offline batteries. |
 
@@ -35,7 +36,15 @@ The answer goes out after the webhook has stored the delivery and sent Meta its 
 
 - **What gets answered.** Every customer message type: text, image, voice, document, location and so on. These are never answered: reactions, system and unsupported events, statuses, messages from our own number, and anything older than Meta's 24-hour window.
 - **A number with no agent** gets `DEFAULT_REPLY` through Meta. That reply is stored as a `sent` row with `reply_to` set to the message, so its sent → delivered → read statuses link to it by `wamid`. The message itself gets `handled_by = 'default-reply'`.
-- **A number with an agent.** The agent's turn is step 2 of #1037.
+- **A number with an agent** runs a real turn of that agent (`agentTurn.js`):
+  - **The user.** One platform user per WhatsApp phone: `users.external_id = 'wa_<phone>'`, `source = 'whatsapp'`, with the phone and the contact's name. It is created on the first message.
+  - **The conversation.** One ongoing conversation per phone and agent: the newest conversation of that user with `channel = 'whatsapp'`, the agent's slug, and the same number in `metadata.whatsapp`. If there is none, it is created through `POST /api/agents/:slug/conversations` (`source: 'live'`). Switching the number to another agent starts a new conversation with the new agent; switching back resumes the old one. It shows in the Builder and Admin like any live conversation.
+  - **The turn** goes through the runtime's own endpoint, `POST /api/agents/:slug/conversations/:id/messages` (`version: 'published'`, which falls back to active when nothing is published), called with the server's internal headers, like the MCP's test conversations. Nothing of the turn is re-implemented here.
+  - **Sending.** Each `assistant.message` is sent as soon as it arrives, while the stream's tail (background add-ons) is still running. A blocked reply (`protection.blocked`) sends its block message. A reply longer than 4,000 characters is split (`whatsapp/message-utils.js`). Every part is a `sent` row with `reply_to`, `handled_by = 'agent'`, the agent and the conversation.
+  - **One turn at a time per phone.** A second message waits for the first turn to end, including its tail: overlapping turns overwrite the conversation's memory. Within one server instance it waits in memory; across instances, a Postgres advisory lock on the phone and number.
+  - **No words** (a voice note, a picture without a caption, a sticker): the agent can't read it yet, so the customer gets `DEFAULT_REPLY`, and the message keeps `handle_error` = "No words for the agent to read".
+  - **A failed turn** records `whatsapp / whatsapp_agent_failed`. If nothing was sent yet, the customer gets `DEFAULT_REPLY`. If part of the answer was already sent, nothing more is sent. Either way, the message keeps the error.
+  - **Audience.** A WhatsApp conversation starts as a test conversation (`conversationAudience`): its `wa_` user is not marked "Real customer". Triggers reach only real customers, so they skip it until someone marks the user or the conversation Real.
 - **If Meta refuses**, the message gets `handle_error`, and the error center records `whatsapp / whatsapp_reply_failed`.
 
 ## Environment

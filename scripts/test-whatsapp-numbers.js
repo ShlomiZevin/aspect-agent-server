@@ -108,7 +108,9 @@ const META_NUMBERS = [
   { id: '1439147602626178', display_phone_number: '+972 55-988-0607', verified_name: 'Lybi', quality_rating: 'GREEN', messaging_limit_tier: 'TIER_250', status: 'CONNECTED' },
   { id: '2000', display_phone_number: '+972 55-401-7623', verified_name: 'Lybi Service', quality_rating: 'UNKNOWN', status: 'CONNECTED' },
 ];
+const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init = {}) => {
+  if (/^http:\/\/127\.0\.0\.1:/.test(String(url))) return realFetch(url, init); // our own server (D)
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   if (metaDown) throw new TypeError('fetch failed');
   if (/\/phone_numbers\?/.test(url)) return json(200, { data: META_NUMBERS });
@@ -124,6 +126,12 @@ process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
 process.env.WHATSAPP_WABA_ID = '1177688877535155';
 
 const numbers = require(path.join(ROOT, 'whatsappWebhook/numbers.js'));
+// The agent's turn: stubbed for B (what the replier does with it); the real
+// agentTurn.js is tested in D over a fake runtime endpoint.
+const replying = (...texts) => async a => { for (const t of texts) await a.onReply(t, 77); return { conversationId: 77, replies: texts, blocked: false, created: true }; };
+let agentAnswer = replying('שלום! איך אפשר לעזור?');
+const agentCalls = [];
+stub('whatsappWebhook/agentTurn.js', { answer: async a => { agentCalls.push(a); return agentAnswer(a); } });
 const replier = require(path.join(ROOT, 'whatsappWebhook/replier.js'));
 const LYBI = '1439147602626178';
 
@@ -212,11 +220,57 @@ async function expectError(fn, code) {
   const in1 = events.find(x => x.id === 'in1');
   check('the message is marked handled by the default reply', in1.handled_at && in1.handled_by === 'default-reply' && !in1.handle_error);
 
+  // ── B2. a connected agent answers ─────────────────────────────────
   await numbers.connect(LYBI, { agentSlug: 'advisor' }, { via: 'manage' });
-  events.push(msg('in3', 'text'));
+  events.push(msg('in3', 'text', { text: 'מה שעות הפתיחה?', contact_name: 'Dana' }));
   res = await replier.handleNew([events[events.length - 1]]);
-  check('a number with an agent: no default reply is sent', sentToMeta.length === 1 && res[0].handledBy === 'agent');
-  check('…and the message says which agent has it', events.find(x => x.id === 'in3').agent_id === 'ag1');
+  check('agent: the turn gets the agent, the phone, our number, the name and the words',
+    agentCalls.length === 1 && agentCalls[0].agentId === 'ag1' && agentCalls[0].phone === '972541112222' && agentCalls[0].phoneNumberId === LYBI
+    && agentCalls[0].contactName === 'Dana' && agentCalls[0].text === 'מה שעות הפתיחה?');
+  check('agent: its reply goes back through Meta (no default reply)', sentToMeta.length === 2 && sentToMeta[1].body.text.body === 'שלום! איך אפשר לעזור?');
+  const agentSent = events.filter(x => x.kind === 'sent' && x.reply_to === 'in3');
+  check('agent: the reply is recorded as sent by the agent, in its conversation', agentSent.length === 1 && agentSent[0].handled_by === 'agent' && agentSent[0].agent_id === 'ag1' && agentSent[0].conversation_id === 77);
+  const in3 = events.find(x => x.id === 'in3');
+  check('agent: the message is handled by the agent, with the conversation', in3.handled_by === 'agent' && in3.agent_id === 'ag1' && in3.conversation_id === 77 && !in3.handle_error);
+
+  const long = Array.from({ length: 60 }, (_, i) => `פסקה ${i + 1}: ${'מילה '.repeat(30)}`).join('\n\n');
+  agentAnswer = replying(long);
+  events.push(msg('in5', 'text', { text: 'ספר לי הכל' }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  const longParts = events.filter(x => x.kind === 'sent' && x.reply_to === 'in5');
+  check('agent: a reply longer than WhatsApp allows is split, each part ≤ 4000 and sent in order',
+    longParts.length >= 2 && longParts.every(x => x.text.length <= 4000) && longParts.map(x => x.text).join(' ').replace(/\s+/g, ' ').trim() === long.replace(/\s+/g, ' ').trim(), `${longParts.length} parts, sizes ${longParts.map(x => x.text.length)}`);
+
+  const callsBefore = agentCalls.length;
+  events.push(msg('in6', 'audio', { text: null }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  check('agent: a voice note (no words) → no turn, the default reply, the error says why',
+    agentCalls.length === callsBefore && sentToMeta[sentToMeta.length - 1].body.text.body === replier.DEFAULT_REPLY && /No words/.test(events.find(x => x.id === 'in6').handle_error));
+
+  agentAnswer = async () => { throw new Error('the agent\'s turn failed: model down'); };
+  const rec0 = recorded.length;
+  events.push(msg('in7', 'text', { text: 'היי' }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  check('agent: a failed turn → the default reply goes out, the message says why', sentToMeta[sentToMeta.length - 1].body.text.body === replier.DEFAULT_REPLY && /model down/.test(events.find(x => x.id === 'in7').handle_error));
+  check('agent: a failed turn → whatsapp_agent_failed in the error center', recorded.length === rec0 + 1 && recorded[recorded.length - 1].ctx.code === 'whatsapp_agent_failed');
+
+  agentAnswer = replying();
+  const sent0 = sentToMeta.length;
+  events.push(msg('in8', 'text', { text: 'שקט' }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  check('agent: an empty reply → nothing sent, the message says so', sentToMeta.length === sent0 && /wrote nothing/.test(events.find(x => x.id === 'in8').handle_error));
+
+  agentAnswer = replying('תשובה ראשונה', 'תשובה שנייה');
+  events.push(msg('in9', 'text', { text: 'שתיים' }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  check('agent: two replies in one turn go out as two WhatsApp messages, in order', events.filter(x => x.kind === 'sent' && x.reply_to === 'in9').map(x => x.text).join('|') === 'תשובה ראשונה|תשובה שנייה');
+
+  agentAnswer = async a => { await a.onReply('חצי תשובה', 77); throw Object.assign(new Error('the agent\'s turn failed: late'), { conversationId: 77 }); };
+  const sentHalf = sentToMeta.length;
+  events.push(msg('in10', 'text', { text: 'חצי' }));
+  res = await replier.handleNew([events[events.length - 1]]);
+  check('agent: a turn that fails after replying → no default reply on top, error on the message', sentToMeta.length === sentHalf + 1 && sentToMeta[sentToMeta.length - 1].body.text.body === 'חצי תשובה' && /late/.test(events.find(x => x.id === 'in10').handle_error));
+
   await numbers.disconnect(LYBI, { via: 'manage', confirm: true });
 
   sendFails = true;
@@ -227,6 +281,9 @@ async function expectError(fn, code) {
   check('Meta refuses the reply: recorded in the error center (whatsapp_reply_failed)', recorded.length === before + 1 && recorded[recorded.length - 1].ctx.code === 'whatsapp_reply_failed');
   sendFails = false;
 
+  // ── D. agentTurn.js itself ────────────────────────────────────────
+  await agentTurnItself();
+
   // ── C. the management center's doors ──────────────────────────────
   // manageRoute.js needs its session; mount only the WhatsApp handlers by
   // stubbing what it requires before the WhatsApp section.
@@ -235,6 +292,101 @@ async function expectError(fn, code) {
   console.log(`\n${passed} passed, ${failed} failed.`);
   process.exit(failed ? 1 : 0);
 })().catch(err => { console.error(err); process.exit(1); });
+
+async function agentTurnItself() {
+  // The real module, over a fake drizzle and a fake runtime endpoint on PORT.
+  const real = require.resolve(path.join(ROOT, 'whatsappWebhook/agentTurn.js'));
+  delete require.cache[real];
+  const usersRows = [];
+  const convs = [];
+  const turnsSeen = [];
+  let inTurn = 0;
+  let maxInTurn = 0;
+  const chain = (table, op, payload) => {
+    const st = { table, op, payload };
+    const api = {
+      from(t) { st.table = t; return api; }, where() { return api; }, orderBy() { return api; }, limit() { return api; },
+      set(v) { st.set = v; return api; }, values(v) { st.values = v; return api; }, onConflictDoNothing() { return api; },
+      returning() { return api; },
+      then(ok, bad) {
+        try {
+          const name = st.table && st.table[Symbol.for('drizzle:Name')];
+          if (st.op === 'select' && name === 'users') return Promise.resolve(usersRows.slice(-1)).then(ok, bad);
+          if (st.op === 'insert' && name === 'users') {
+            const u = { id: 500 + usersRows.length, ...st.values };
+            usersRows.push(u);
+            return Promise.resolve([u]).then(ok, bad);
+          }
+          if (st.op === 'select' && name === 'conversations') return Promise.resolve(convs.slice(-1).map(c => ({ id: c.id }))).then(ok, bad);
+          if (st.op === 'update' && name === 'conversations') { convs[convs.length - 1].channel = st.set.channel; return Promise.resolve([]).then(ok, bad); }
+          if (st.op === 'update') return Promise.resolve([]).then(ok, bad);
+          return Promise.reject(new Error(`fake drizzle: ${st.op} ${name}`)).then(ok, bad);
+        } catch (e) { return Promise.reject(e).then(ok, bad); }
+      },
+    };
+    return api;
+  };
+  fakeDb.getDrizzle = () => ({
+    select: () => chain(null, 'select'),
+    insert: t => chain(t, 'insert'),
+    update: t => chain(t, 'update'),
+  });
+  const origQuery = fakeDb.query;
+  const origClient = fakeDb.getClient;
+  fakeDb.query = async (q, params) => {
+    if (/SELECT slug FROM builder_agents WHERE id/.test(q)) return { rows: [{ slug: agents.find(a => a.id === params[0]).slug }] };
+    return origQuery(q, params);
+  };
+  fakeDb.getClient = async () => ({ query: async () => ({ rows: [] }), release() {} });
+
+  const app = express();
+  app.use(express.json());
+  app.post('/api/agents/:slug/conversations', (req, res) => {
+    const id = 900 + convs.length;
+    convs.push({ id, slug: req.params.slug, owner: req.body.ownerUserId, source: req.body.source });
+    res.json({ conversationId: id });
+  });
+  app.post('/api/agents/:slug/conversations/:id/messages', async (req, res) => {
+    inTurn++; maxInTurn = Math.max(maxInTurn, inTurn);
+    turnsSeen.push({ slug: req.params.slug, id: Number(req.params.id), ...req.body });
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.write(':ok\n\n');
+    await new Promise(r2 => setTimeout(r2, 60));
+    if (req.body.userMessage === 'fail') {
+      res.write(`data: ${JSON.stringify({ type: 'addon.error', instanceId: null, error: { code: 'x', message: 'model down' } })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'assistant.message', messageId: 1, text: `echo: ${req.body.userMessage}` })}\n\n`);
+    }
+    await new Promise(r2 => setTimeout(r2, 40)); // the background add-ons' tail
+    res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
+    inTurn--;
+    res.end();
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(r2 => server.once('listening', r2));
+  process.env.PORT = String(server.address().port);
+  const agentTurn = require(real);
+  try {
+    const handed = [];
+    const a = await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, contactName: 'Dana', text: 'שלום', onReply: async (t, cid) => { handed.push({ t, cid, inTurn }); } });
+    check('turn: the reply is handed over as it arrives (the stream still open), with the conversation', handed.length === 1 && handed[0].t === 'echo: שלום' && handed[0].cid === a.conversationId && handed[0].inTurn === 1);
+    check('turn: the replies come back too', a.replies.join() === 'echo: שלום' && !a.blocked);
+    check('turn: one end user per phone — wa_<phone>, source whatsapp, phone, name', usersRows.length === 1 && usersRows[0].externalId === 'wa_972541112222' && usersRows[0].source === 'whatsapp' && usersRows[0].phone === '972541112222' && usersRows[0].name === 'Dana');
+    check('turn: a customer conversation is started (source live), marked channel whatsapp', convs.length === 1 && convs[0].source === 'live' && convs[0].owner === 'wa_972541112222' && convs[0].channel === 'whatsapp' && a.created);
+    check('turn: the published version runs, in that conversation, as that person', turnsSeen[0].version === 'published' && turnsSeen[0].id === convs[0].id && turnsSeen[0].ownerUserId === 'wa_972541112222' && turnsSeen[0].slug === 'onboarding');
+    const b = await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: 'עוד שאלה' });
+    check('turn: the next message continues the same conversation (no new user, no new conversation)', usersRows.length === 1 && convs.length === 1 && b.conversationId === convs[0].id && !b.created);
+    await Promise.all([1, 2, 3].map(i => agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: `מהר ${i}` })));
+    check('turn: quick messages from one phone run one at a time, in order', maxInTurn === 1 && turnsSeen.slice(-3).map(t => t.userMessage).join() === 'מהר 1,מהר 2,מהר 3');
+    let failed = null;
+    try { await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, text: 'fail' }); } catch (err) { failed = err; }
+    check('turn: a failed turn throws with the reason and its conversation', failed && /model down/.test(failed.message) && failed.conversationId === convs[0].id && failed.repliesSent === 0);
+  } finally {
+    server.close();
+    fakeDb.query = origQuery;
+    fakeDb.getClient = origClient;
+  }
+}
 
 async function manageDoors() {
   stub('builder/services/manageSession.js', {

@@ -2,9 +2,13 @@
  * Answering incoming WhatsApp messages (#1037). Runs AFTER the webhook has
  * stored the delivery and answered Meta 200 — never before.
  *
- * Who answers: the agent connected to the number (numbers.agentFor). Until a
- * number has one, every new incoming customer message — text, image, voice,
- * document, location… — gets DEFAULT_REPLY.
+ * Who answers: the agent connected to the number (numbers.agentFor) runs a
+ * real turn (agentTurn.js) and its reply goes back through Meta, split when
+ * longer than WhatsApp's limit. A number with no agent: every new incoming
+ * customer message — text, image, voice, document, location… — gets
+ * DEFAULT_REPLY. The agent reads words only: a message without words (a
+ * voice note, a photo with no caption) gets DEFAULT_REPLY too, and so does a
+ * message whose agent turn failed (the failure goes to the error center).
  * Never answered: statuses, our own messages, Meta's re-sends (only rows that
  * were new are passed in), reactions and system / unsupported events
  * (NOT_ANSWERED), and anything older than Meta's 24-hour window. What we sent is stored as a 'sent' event linked to the
@@ -13,6 +17,8 @@
 const events = require('./events');
 const numbers = require('./numbers');
 const meta = require('./meta');
+const agentTurn = require('./agentTurn');
+const { splitMessage } = require('../whatsapp/message-utils');
 const errorCenter = require('../builder/services/errorCenter');
 
 const DEFAULT_REPLY = 'Hi, this is Lybi 👋 We got your message and will get back to you soon.';
@@ -30,20 +36,56 @@ function skipReason(row, now = Date.now()) {
   return null;
 }
 
+async function send(row, text, { handledBy, agentId = null, conversationId = null }) {
+  const out = await meta.sendText(row.phone_number_id, row.from_phone, text);
+  await events.recordSent({
+    phoneNumberId: row.phone_number_id, displayPhone: row.display_phone, to: row.from_phone, text,
+    wamid: out.wamid, replyTo: row.id, handledBy, agentId, conversationId,
+    payload: { request: out.request, response: out.response },
+  });
+  return out.wamid;
+}
+
+async function defaultReply(row, { agentId = null, error = null } = {}) {
+  const wamid = await send(row, DEFAULT_REPLY, { handledBy: 'default-reply', agentId });
+  await events.markHandled(row.id, { handledBy: 'default-reply', agentId, error });
+  return { handledBy: 'default-reply', sent: true, wamid };
+}
+
+async function agentReply(row, agentId) {
+  const text = String(row.text || '').trim();
+  if (!text) return defaultReply(row, { agentId, error: `No words for the agent to read (a ${row.msg_type} message).` });
+  const wamids = [];
+  const onReply = async (reply, conversationId) => {
+    for (const part of splitMessage(reply)) {
+      wamids.push(await send(row, part, { handledBy: 'agent', agentId, conversationId }));
+    }
+  };
+  let turn;
+  try {
+    turn = await agentTurn.answer({
+      agentId, phone: row.from_phone, phoneNumberId: row.phone_number_id, contactName: row.contact_name, text, onReply,
+    });
+  } catch (err) {
+    errorCenter.record(err, { area: 'whatsapp', code: 'whatsapp_agent_failed', detail: { eventId: row.id, wamid: row.wamid, agentId } });
+    if (wamids.length) {
+      // Part of the answer already went out: don't add the default reply on top.
+      await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: err.conversationId || null, error: err.message });
+      return { handledBy: 'agent', sent: true, wamids, failed: true };
+    }
+    return defaultReply(row, { agentId, error: `The agent's turn failed — the default reply went out: ${err.message}` });
+  }
+  if (!wamids.length) {
+    await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId, error: 'The agent wrote nothing back.' });
+    return { handledBy: 'agent', sent: false, conversationId: turn.conversationId };
+  }
+  await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId });
+  return { handledBy: 'agent', sent: true, parts: wamids.length, wamids, conversationId: turn.conversationId, blocked: turn.blocked };
+}
+
 async function answer(row) {
   const agentId = await numbers.agentFor(row.phone_number_id);
-  if (agentId) {
-    // An agent answers (step 2) — until then nothing is sent for a connected number.
-    await events.markHandled(row.id, { handledBy: 'agent', agentId, error: 'Agent answering is not built yet.' });
-    return { handledBy: 'agent', sent: false };
-  }
-  const sent = await meta.sendText(row.phone_number_id, row.from_phone, DEFAULT_REPLY);
-  await events.recordSent({
-    phoneNumberId: row.phone_number_id, displayPhone: row.display_phone, to: row.from_phone, text: DEFAULT_REPLY,
-    wamid: sent.wamid, replyTo: row.id, handledBy: 'default-reply', payload: { request: sent.request, response: sent.response },
-  });
-  await events.markHandled(row.id, { handledBy: 'default-reply' });
-  return { handledBy: 'default-reply', sent: true, wamid: sent.wamid };
+  return agentId ? agentReply(row, agentId) : defaultReply(row);
 }
 
 /** Answer each new row that should be answered. Never throws. */

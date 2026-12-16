@@ -258,6 +258,8 @@ const CODES = {
   whatsapp_webhook_failed: { about: 'A WhatsApp delivery from Meta could not be stored (Meta sends it again later)', reason: 'הודעת וואטסאפ נכנסת לא נשמרה' },
   // whatsappWebhook/replier.js: the answer to an incoming message could not be sent through Meta.
   whatsapp_reply_failed: { about: 'An incoming WhatsApp message could not be answered (Meta refused or did not answer)', reason: 'התשובה בוואטסאפ לא נשלחה' },
+  // whatsappWebhook/replier.js: the connected agent's turn failed; the default reply went out instead.
+  whatsapp_agent_failed: { about: 'The agent connected to a WhatsApp number could not answer a message — the default reply went out instead', reason: 'הסוכן לא ענה בוואטסאפ' },
 
   // Simulations — builder/services/simulationJobs.js (also http_<status>, below)
   job_failed: { about: 'A simulated conversation failed around its turn' },
