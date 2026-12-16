@@ -3,6 +3,7 @@
  *
  *   listNumbers()                         the WABA's numbers (WHATSAPP_WABA_ID), live
  *   sendText(phoneNumberId, to, text)     one text message from one of our numbers
+ *   markRead(phoneNumberId, wamid, {typing})  blue ticks on a customer's message, + "typing…"
  *
  * Token: WHATSAPP_ACCESS_TOKEN (the system user). Graph v22.0.
  * Errors come back as MetaError with Meta's own message.
@@ -65,13 +66,36 @@ async function listNumbers(opts) {
   }));
 }
 
-/** Send one text. → { wamid, request, response } */
+const RLM = '‏';
+const HEBREW = /[֐-׿]/;
+
+/**
+ * WhatsApp lays out each line by its first strong character, so a Hebrew
+ * line that opens with a Latin word ("Lybi …") shows left-to-right and reads
+ * scrambled. Every line holding Hebrew letters gets a RIGHT-TO-LEFT MARK at
+ * its start; lines without Hebrew stay as they are.
+ */
+function rtl(text) {
+  return String(text).split('\n').map(line => (HEBREW.test(line) && !line.startsWith(RLM) ? RLM + line : line)).join('\n');
+}
+
+/** Send one text (Hebrew lines marked RTL). → { wamid, request, response } */
 async function sendText(phoneNumberId, to, text, opts) {
-  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'text', text: { body: String(text), preview_url: false } };
+  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'text', text: { body: rtl(text), preview_url: false } };
   const response = await graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
   const wamid = response.messages && response.messages[0] && response.messages[0].id;
   if (!wamid) throw new MetaError('Meta accepted the message but returned no id.', 502, 'meta_no_id', response);
   return { wamid, request, response };
 }
 
-module.exports = { MetaError, listNumbers, sendText, GRAPH };
+/**
+ * Mark a customer's message read (blue ticks), and with `typing` also show
+ * "typing…" in their chat. Meta drops the indicator after ~25 s or when we
+ * send a message, whichever comes first.
+ */
+async function markRead(phoneNumberId, wamid, { typing = false } = {}, opts) {
+  const request = { messaging_product: 'whatsapp', status: 'read', message_id: String(wamid), ...(typing ? { typing_indicator: { type: 'text' } } : {}) };
+  return graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
+}
+
+module.exports = { MetaError, listNumbers, sendText, markRead, rtl, GRAPH };

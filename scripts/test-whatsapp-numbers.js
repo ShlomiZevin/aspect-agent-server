@@ -104,6 +104,12 @@ stub('builder/services/errorCenter.js', { record: (err, ctx) => recorded.push({ 
 const sentToMeta = [];
 let metaDown = false;
 let sendFails = false;
+// Mark-read / "typing…" calls (#1037): kept apart from the sent texts.
+const readByMeta = [];
+const sentSeq = [];
+let metaSeq = 0;
+let readFails = false;
+const readsOf = id => readByMeta.filter(r => r.body.message_id === `wamid.${id}`);
 const META_NUMBERS = [
   { id: '1439147602626178', display_phone_number: '+972 55-988-0607', verified_name: 'Lybi', quality_rating: 'GREEN', messaging_limit_tier: 'TIER_250', status: 'CONNECTED' },
   { id: '2000', display_phone_number: '+972 55-401-7623', verified_name: 'Lybi Service', quality_rating: 'UNKNOWN', status: 'CONNECTED' },
@@ -114,9 +120,17 @@ globalThis.fetch = async (url, init = {}) => {
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   if (metaDown) throw new TypeError('fetch failed');
   if (/\/phone_numbers\?/.test(url)) return json(200, { data: META_NUMBERS });
+  if (/\/messages$/.test(url) && init.method === 'POST' && JSON.parse(init.body).status === 'read') {
+    metaSeq++;
+    if (readFails) return json(400, { error: { message: 'Invalid parameter', code: 100 } });
+    readByMeta.push({ url, body: JSON.parse(init.body), seq: metaSeq, at: Date.now() });
+    return json(200, { success: true });
+  }
   if (/\/messages$/.test(url) && init.method === 'POST') {
+    metaSeq++;
     if (sendFails) return json(400, { error: { message: 'Recipient not in allowed list', code: 131030 } });
     const body = JSON.parse(init.body);
+    sentSeq.push({ to: body.to, text: body.text && body.text.body, seq: metaSeq, at: Date.now() });
     sentToMeta.push({ url, body, auth: init.headers.Authorization });
     return json(200, { messages: [{ id: `wamid.OUT${sentToMeta.length}` }] });
   }
@@ -219,6 +233,7 @@ async function expectError(fn, code) {
   check('the reply is recorded: kind sent, its wamid, reply_to the message, default-reply', sent && sent.wamid === 'wamid.OUT1' && sent.reply_to === 'in1' && sent.handled_by === 'default-reply' && sent.to_phone === '972541112222');
   const in1 = events.find(x => x.id === 'in1');
   check('the message is marked handled by the default reply', in1.handled_at && in1.handled_by === 'default-reply' && !in1.handle_error);
+  check('default reply: the message is marked read (no "typing…"); the reaction is not', readsOf('in1').length === 1 && !readsOf('in1')[0].body.typing_indicator && readsOf('in2').length === 0);
 
   // ── B2. a connected agent answers ─────────────────────────────────
   await numbers.connect(LYBI, { agentSlug: 'advisor' }, { via: 'manage' });
@@ -227,7 +242,7 @@ async function expectError(fn, code) {
   check('agent: the turn gets the agent, the phone, our number, the name and the words',
     agentCalls.length === 1 && agentCalls[0].agentId === 'ag1' && agentCalls[0].phone === '972541112222' && agentCalls[0].phoneNumberId === LYBI
     && agentCalls[0].contactName === 'Dana' && agentCalls[0].text === 'מה שעות הפתיחה?');
-  check('agent: its reply goes back through Meta (no default reply)', sentToMeta.length === 2 && sentToMeta[1].body.text.body === 'שלום! איך אפשר לעזור?');
+  check('agent: its reply goes back through Meta (no default reply)', sentToMeta.length === 2 && sentToMeta[1].body.text.body === '\u200Fשלום! איך אפשר לעזור?');
   const agentSent = events.filter(x => x.kind === 'sent' && x.reply_to === 'in3');
   check('agent: the reply is recorded as sent by the agent, in its conversation', agentSent.length === 1 && agentSent[0].handled_by === 'agent' && agentSent[0].agent_id === 'ag1' && agentSent[0].conversation_id === 77);
   const in3 = events.find(x => x.id === 'in3');
@@ -269,7 +284,62 @@ async function expectError(fn, code) {
   const sentHalf = sentToMeta.length;
   events.push(msg('in10', 'text', { text: 'חצי' }));
   res = await replier.handleNew([events[events.length - 1]]);
-  check('agent: a turn that fails after replying → no default reply on top, error on the message', sentToMeta.length === sentHalf + 1 && sentToMeta[sentToMeta.length - 1].body.text.body === 'חצי תשובה' && /late/.test(events.find(x => x.id === 'in10').handle_error));
+  check('agent: a turn that fails after replying → no default reply on top, error on the message', sentToMeta.length === sentHalf + 1 && sentToMeta[sentToMeta.length - 1].body.text.body === '\u200Fחצי תשובה' && /late/.test(events.find(x => x.id === 'in10').handle_error));
+
+  // ── B3. blue ticks + "typing…" ────────────────────────────────────
+  const t3 = readsOf('in3');
+  check('typing: an agent message is marked read with "typing…" BEFORE the turn, then the reply',
+    t3.length === 1 && t3[0].url.endsWith(`/v22.0/${LYBI}/messages`) && t3[0].body.messaging_product === 'whatsapp'
+    && t3[0].body.typing_indicator && t3[0].body.typing_indicator.type === 'text'
+    && t3[0].seq < sentSeq.find(s => s.text && s.text.includes('איך אפשר לעזור')).seq);
+  check('typing: a no-words message on an agent number → marked read, no "typing…"', readsOf('in6').length === 1 && !readsOf('in6')[0].body.typing_indicator);
+
+  replier._typing.refreshMs = 30;
+  agentAnswer = async a => {
+    await new Promise(r => setTimeout(r, 110));
+    await a.onReply('סוף סוף', 77);
+    await new Promise(r => setTimeout(r, 110));   // the stream's tail
+    return { conversationId: 77, replies: ['סוף סוף'], blocked: false, created: false };
+  };
+  events.push(msg('in11', 'text', { text: 'ארוך' }));
+  await replier.handleNew([events[events.length - 1]]);
+  const replyAt = sentSeq[sentSeq.length - 1].seq;
+  check('typing: a long turn refreshes "typing…" until the reply, never after it (tail)',
+    readsOf('in11').length >= 3 && readsOf('in11').every(r => r.seq < replyAt && r.body.typing_indicator), `${readsOf('in11').length} typing calls`);
+  const afterTurn = readsOf('in11').length;
+  await new Promise(r => setTimeout(r, 100));
+  check('typing: the refresh stops when the turn ends', readsOf('in11').length === afterTurn);
+  replier._typing.refreshMs = 20000;
+
+  readFails = true;
+  agentAnswer = replying('עדיין עונה');
+  const recRead = recorded.length;
+  events.push(msg('in12', 'text', { text: 'שוב' }));
+  await replier.handleNew([events[events.length - 1]]);
+  await new Promise(r => setImmediate(r));
+  check('typing: Meta refusing the read/typing call never blocks the reply or records an error',
+    sentToMeta[sentToMeta.length - 1].body.text.body.includes('עדיין עונה') && recorded.length === recRead && !events.find(x => x.id === 'in12').handle_error);
+  readFails = false;
+
+  // ── B4. Hebrew lines go out right-to-left ─────────────────────────
+  const { rtl } = require(path.join(ROOT, 'whatsappWebhook/meta.js'));
+  const RLM = '‏';
+  check('rtl: Hebrew that starts with a Latin word gets the RLM', rtl('Lybi היא פלטפורמה') === `${RLM}Lybi היא פלטפורמה`);
+  check('rtl: mixed paragraphs — only the lines with Hebrew get it, blank lines untouched',
+    rtl('Hello there\n\nכאן Lybi 👋\nאנחנו כאן\n\nEnglish only') === `Hello there\n\n${RLM}כאן Lybi 👋\n${RLM}אנחנו כאן\n\nEnglish only`);
+  check('rtl: English only stays exactly as it is', rtl(replier.DEFAULT_REPLY) === replier.DEFAULT_REPLY && sentToMeta[0].body.text.body === replier.DEFAULT_REPLY);
+  check('rtl: a line already marked is not marked twice', rtl(`${RLM}שלום`) === `${RLM}שלום`);
+
+  agentAnswer = replying('Lybi עונה כאן\n\nAnd a line in English');
+  events.push(msg('in13', 'text', { text: 'בדיקה' }));
+  await replier.handleNew([events[events.length - 1]]);
+  const in13 = events.filter(x => x.kind === 'sent' && x.reply_to === 'in13');
+  check('rtl: an agent reply goes to Meta with the RLM on its Hebrew line only',
+    sentToMeta[sentToMeta.length - 1].body.text.body === `${RLM}Lybi עונה כאן\n\nAnd a line in English`);
+  check('rtl: the stored text is the agent\'s words without the mark; the payload keeps what Meta got',
+    in13.length === 1 && in13[0].text === 'Lybi עונה כאן\n\nAnd a line in English' && in13[0].payload.request.text.body.startsWith(RLM));
+  check('rtl: every part of a split reply gets it (marked after splitting)',
+    longParts.length >= 2 && longParts.every(x => x.payload.request.text.body.startsWith(RLM)));
 
   await numbers.disconnect(LYBI, { via: 'manage', confirm: true });
 

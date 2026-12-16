@@ -36,6 +36,16 @@ function skipReason(row, now = Date.now()) {
   return null;
 }
 
+// "typing…" lasts ~25 s at Meta: refreshed every refreshMs until the first reply goes out.
+const TYPING = { refreshMs: 20000 };
+
+/** Blue ticks (+ "typing…"). Best-effort: never awaited, a failure is only logged. */
+function seen(row, { typing = false } = {}) {
+  if (!row.wamid) return;
+  meta.markRead(row.phone_number_id, row.wamid, { typing })
+    .catch(err => console.warn(`[whatsapp] could not mark ${row.wamid} read${typing ? ' / show typing' : ''}: ${err.message}`));
+}
+
 async function send(row, text, { handledBy, agentId = null, conversationId = null }) {
   const out = await meta.sendText(row.phone_number_id, row.from_phone, text);
   await events.recordSent({
@@ -54,9 +64,16 @@ async function defaultReply(row, { agentId = null, error = null } = {}) {
 
 async function agentReply(row, agentId) {
   const text = String(row.text || '').trim();
-  if (!text) return defaultReply(row, { agentId, error: `No words for the agent to read (a ${row.msg_type} message).` });
+  if (!text) {
+    seen(row);
+    return defaultReply(row, { agentId, error: `No words for the agent to read (a ${row.msg_type} message).` });
+  }
   const wamids = [];
+  seen(row, { typing: true });
+  const typing = setInterval(() => seen(row, { typing: true }), TYPING.refreshMs);
+  if (typing.unref) typing.unref();
   const onReply = async (reply, conversationId) => {
+    clearInterval(typing);   // a reply is out: "typing…" would only mislead during the tail
     for (const part of splitMessage(reply)) {
       wamids.push(await send(row, part, { handledBy: 'agent', agentId, conversationId }));
     }
@@ -74,6 +91,8 @@ async function agentReply(row, agentId) {
       return { handledBy: 'agent', sent: true, wamids, failed: true };
     }
     return defaultReply(row, { agentId, error: `The agent's turn failed — the default reply went out: ${err.message}` });
+  } finally {
+    clearInterval(typing);
   }
   if (!wamids.length) {
     await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId, error: 'The agent wrote nothing back.' });
@@ -85,7 +104,9 @@ async function agentReply(row, agentId) {
 
 async function answer(row) {
   const agentId = await numbers.agentFor(row.phone_number_id);
-  return agentId ? agentReply(row, agentId) : defaultReply(row);
+  if (agentId) return agentReply(row, agentId);
+  seen(row);
+  return defaultReply(row);
 }
 
 /** Answer each new row that should be answered. Never throws. */
@@ -105,4 +126,4 @@ async function handleNew(rows) {
   return results;
 }
 
-module.exports = { DEFAULT_REPLY, NOT_ANSWERED, skipReason, handleNew };
+module.exports = { DEFAULT_REPLY, NOT_ANSWERED, skipReason, handleNew, _typing: TYPING };
