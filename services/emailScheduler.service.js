@@ -32,9 +32,12 @@ const DEPLOYED_DIGEST_MS = 3 * 60 * 60 * 1000; // 3 hours
 
 // Per-recipient config: email address + allowed domains.
 // Never include "aspect" domain for anyone.
+// onlyNeedsAttention (#1062): email only about tasks that wait for this person —
+// the board's own "Needs my attention" (commentsService.getTasksNeedingAttention).
+// Other moves / updates still notify in the app, just not by email.
 const EMAIL_RECIPIENTS = {
   Shlomi: { email: 'shlomi@boostart.io',          domains: ['lybi', 'freeda', 'freeda-1.0', 'banking', 'engine', 'general'] },
-  Noa:    { email: 'noa@lybi.ai',                 domains: ['lybi', 'banking', 'engine', 'general'] },
+  Noa:    { email: 'noa@lybi.ai',                 domains: ['lybi', 'banking', 'engine', 'general'], onlyNeedsAttention: true },
   Kosta:  { email: 'ziben.konstantin@gmail.com',  domains: ['lybi', 'freeda', 'freeda-1.0', 'banking', 'engine', 'general'] },
 };
 
@@ -186,18 +189,40 @@ class EmailSchedulerService {
       ORDER BY n.created_at ASC
     `, [recipient, domains]);
 
-    const rows = result.rows;
-    if (rows.length === 0) return;
+    const batch = result.rows;
+    if (batch.length === 0) return;
 
-    // Also fetch "open items still needing your attention" — tasks where the
-    // last comment is not by this recipient and they haven't interacted since.
-    // Skip tasks already represented in this batch's notifications.
+    // "Needs my attention" — tasks where the last comment is not by this
+    // recipient and they haven't interacted since (the board's own definition).
+    const commentsService = require('./comments.service');
+    let attentionIds = null;
+    try {
+      attentionIds = await commentsService.getTasksNeedingAttention(recipient);
+    } catch (err) {
+      console.error(`[EmailScheduler] Failed to fetch needs-attention for ${recipient}:`, err.message);
+    }
+
+    // #1062: someone who asked for "needs my attention" only gets an email about
+    // the tasks in this batch that wait for them. The rest of the batch is marked
+    // emailed below, so it never comes back in a later email.
+    let rows = batch;
+    if (config.onlyNeedsAttention) {
+      if (!attentionIds) return; // couldn't tell — leave the batch for the next sweep
+      const waiting = new Set(attentionIds);
+      rows = batch.filter(r => waiting.has(r.task_id));
+      if (rows.length === 0) {
+        await this._markEmailed(batch.map(r => r.id));
+        console.log(`[EmailScheduler] ${recipient}: ${batch.length} notification(s), none needs their attention — no email.`);
+        return;
+      }
+    }
+
+    // Also list "open items still needing your attention" that aren't already
+    // in this email's notifications.
     const notificationTaskIds = new Set(rows.map(r => r.task_id));
     let needsAttention = [];
     try {
-      const commentsService = require('./comments.service');
-      const attentionIds = await commentsService.getTasksNeedingAttention(recipient);
-      const remaining = attentionIds.filter(id => !notificationTaskIds.has(id));
+      const remaining = (attentionIds || []).filter(id => !notificationTaskIds.has(id));
       if (remaining.length > 0) {
         const attRes = await this.db.query(`
           SELECT id AS task_id, title AS task_title, status AS task_status, domain AS task_domain
@@ -217,15 +242,20 @@ class EmailSchedulerService {
 
     await sendTaskAttentionEmail({ recipientEmail: email, recipientName: recipient, notifications: rows, needsAttention });
 
-    // Mark all as emailed
-    const ids = rows.map(r => r.id);
+    // Mark the whole batch as emailed (incl. what an attention-only email left out)
+    const ids = batch.map(r => r.id);
+    await this._markEmailed(ids);
+
+    console.log(`[EmailScheduler] Email sent and ${ids.length} notification(s) marked as emailed.`);
+  }
+
+  async _markEmailed(ids) {
+    if (!ids.length) return;
     await this.db.query(`
       UPDATE task_notifications
       SET emailed_at = NOW()
       WHERE id = ANY($1::int[])
     `, [ids]);
-
-    console.log(`[EmailScheduler] Email sent and ${ids.length} notification(s) marked as emailed.`);
   }
 
   /**
