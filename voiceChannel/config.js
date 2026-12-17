@@ -11,7 +11,7 @@
  *     {
  *       "ido": {
  *         "slug": "lybi-for-ido-welcome",          // the Lybi agent that answers
- *         "provider": "liveavatar" | "elevenlabs",  // who draws / plays the voice
+ *         "provider": "liveavatar" | "elevenlabs" | null,  // who draws / plays the voice (null: text chat only)
  *         "elevenAgentId": "agent_...",             // the ElevenLabs Agent (its LLM = our /llm)
  *         "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 }
  *       }
@@ -43,16 +43,17 @@ function pages() {
   for (const [name, p] of Object.entries(parsed)) {
     if (!/^[a-z0-9-]{1,40}$/.test(name)) { problems.push(`page "${name}": the name is lowercase letters, digits and dashes`); continue; }
     if (!p || typeof p.slug !== 'string' || !p.slug) { problems.push(`page "${name}": slug is missing`); continue; }
-    const provider = p.provider || 'elevenlabs';
-    if (!PROVIDERS.includes(provider)) { problems.push(`page "${name}": provider is one of ${PROVIDERS.join(', ')}`); continue; }
-    if (typeof p.elevenAgentId !== 'string' || !p.elevenAgentId) { problems.push(`page "${name}": elevenAgentId is missing`); continue; }
+    // No provider = the page has the text chat only (voice comes later).
+    const provider = p.provider === undefined ? (p.elevenAgentId ? 'elevenlabs' : null) : p.provider;
+    if (provider !== null && !PROVIDERS.includes(provider)) { problems.push(`page "${name}": provider is one of ${PROVIDERS.join(', ')}, or null for text only`); continue; }
+    if (provider && (typeof p.elevenAgentId !== 'string' || !p.elevenAgentId)) { problems.push(`page "${name}": elevenAgentId is missing`); continue; }
     const la = p.liveAvatar || {};
     if (provider === 'liveavatar' && (!la.avatarId || !la.secretId)) { problems.push(`page "${name}": liveAvatar.avatarId and liveAvatar.secretId are needed`); continue; }
     out[name] = {
       name,
       slug: p.slug,
       provider,
-      elevenAgentId: p.elevenAgentId,
+      elevenAgentId: provider ? p.elevenAgentId : null,
       liveAvatar: provider === 'liveavatar'
         ? { avatarId: String(la.avatarId), secretId: String(la.secretId), sandbox: la.sandbox === true, maxSeconds: Number(la.maxSeconds) > 0 ? Number(la.maxSeconds) : 600 }
         : null,

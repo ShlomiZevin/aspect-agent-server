@@ -110,6 +110,8 @@ const RULES = [
   // a signed voice session binds the conversation).
   ['POST', '/api/voice/llm/**', 'public'],
   ['GET', '/api/voice/pages/:x', 'public'],
+  ['POST', '/api/voice/chat', 'public'],
+  ['GET', '/api/voice/chat/history', 'public'],
   ['POST', '/api/voice/session', 'public'],
   ['POST', '/api/voice/session/stop', 'public'],
 

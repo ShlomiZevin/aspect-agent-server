@@ -8,7 +8,9 @@
  *        the address). The voice session (sessionToken.js) says which agent and
  *        which conversation; only the LAST user message is used — the history
  *        and memory are Lybi's own.
- *   GET  /pages/:page        public: is voice on for this page, and through what
+ *   GET  /pages/:page        public: chat / voice on for this page, and through what
+ *   POST /chat               public: { page, visitorId, text } → the agent's reply (SSE), same conversation as the voice
+ *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
  *   POST /session            public: { page, visitorId } → credentials for the browser
  *   POST /session/stop       public: { page, sessionId } → ends a LiveAvatar session
  *
@@ -157,8 +159,74 @@ router.post('/llm/k/:key/v1/chat/completions', completions);
 
 // ── the page ───────────────────────────────────────────────────────────
 router.get('/pages/:page', (req, res) => {
-  const page = config.page(req.params.page);
-  res.json({ voice: !!(config.enabled() && page), provider: page && config.enabled() ? page.provider : null });
+  const page = config.enabled() ? config.page(req.params.page) : null;
+  res.json({ chat: !!page, voice: !!(page && page.provider), provider: page ? page.provider : null });
+});
+
+const MAX_TEXT = 2000;
+
+/**
+ * POST /chat { page, visitorId, text } — the page's written (or transcribed)
+ * message, answered by the page's agent in the visitor's same conversation as
+ * the voice. SSE: { type:'text', text } pieces as they are written, then
+ * { type:'done', conversationId } — or { type:'error', message }.
+ * The turn runs as our own call (the customer chat's endpoint, published),
+ * so the visitor never needs to sign in.
+ */
+router.post('/chat', async (req, res) => {
+  if (!config.enabled()) return off(res);
+  const { page: pageName, visitorId, text } = req.body || {};
+  const page = config.page(pageName);
+  if (!page) return res.status(404).json({ error: 'No chat on this page.' });
+  const visitor = conversation.cleanVisitorId(visitorId);
+  if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
+  const words = typeof text === 'string' ? text.trim() : '';
+  if (!words) return res.status(400).json({ error: 'text is empty' });
+  if (words.length > MAX_TEXT) return res.status(400).json({ error: `text is longer than ${MAX_TEXT} characters` });
+
+  const gone = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) gone.abort(); });
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  const send = ev => { if (!gone.signal.aborted) { res.write(`data: ${JSON.stringify(ev)}\n\n`); if (res.flush) res.flush(); } };
+  res.write(':ok\n\n');
+
+  let conversationId = null;
+  try {
+    const opened = await conversation.open({ page: page.name, slug: page.slug, visitorId: visitor });
+    conversationId = opened.conversationId;
+    await oneAtATime(`voice:${conversationId}`, () => turn.run({
+      slug: page.slug,
+      conversationId,
+      ownerUserId: opened.user.externalId,
+      text: words,
+      signal: gone.signal,
+      onText: piece => send({ type: 'text', text: piece }),
+    }));
+    send({ type: 'done', conversationId });
+  } catch (err) {
+    console.error('[voice] chat failed:', err.message);
+    record(err, { page: page.name, conversationId });
+    send({ type: 'error', message: 'משהו השתבש. אפשר לנסות שוב בעוד רגע.' });
+  }
+  if (!gone.signal.aborted) res.end();
+});
+
+/** GET /chat/history?page=&visitorId= — the visitor's conversation so far (nothing is created). */
+router.get('/chat/history', async (req, res) => {
+  if (!config.enabled()) return off(res);
+  const page = config.page(req.query.page);
+  if (!page) return res.status(404).json({ error: 'No chat on this page.' });
+  const visitor = conversation.cleanVisitorId(req.query.visitorId);
+  if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
+  try {
+    res.json({ messages: await conversation.history({ page: page.name, slug: page.slug, visitorId: visitor }) });
+  } catch (err) {
+    console.error('[voice] history failed:', err.message);
+    res.status(500).json({ error: 'Could not read the conversation.' });
+  }
 });
 
 router.post('/session', async (req, res) => {
@@ -166,6 +234,7 @@ router.post('/session', async (req, res) => {
   const { page: pageName, visitorId } = req.body || {};
   const page = config.page(pageName);
   if (!page) return res.status(404).json({ error: 'No voice on this page.' });
+  if (!page.provider) return res.status(409).json({ error: 'Voice is not on for this page yet.' });
   const visitor = conversation.cleanVisitorId(visitorId);
   if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
   try {

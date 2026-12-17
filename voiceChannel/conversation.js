@@ -75,4 +75,34 @@ async function open({ page, slug, visitorId }) {
   return { user, conversationId: conv.id, created: conv.created };
 }
 
-module.exports = { open, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor } };
+/**
+ * This visitor's conversation so far, as the customer sees it (field setup
+ * applied — messageHandling.textForCustomer, like the runtime does for an
+ * outsider). Nothing is created: no visitor or conversation yet → [].
+ */
+async function history({ page, slug, visitorId, limit = 40 }) {
+  const d = db.getDrizzle();
+  const [user] = await d.select().from(users).where(eq(users.externalId, `voice_${page}_${visitorId}`)).limit(1);
+  if (!user) return [];
+  const [conv] = await d.select({ id: conversations.id }).from(conversations)
+    .where(and(
+      eq(conversations.userId, user.id),
+      eq(conversations.channel, 'voice'),
+      sql`${conversations.metadata}->>'agentSlug' = ${slug}`,
+      sql`${conversations.metadata}->'voice'->>'page' = ${page}`,
+    ))
+    .orderBy(desc(conversations.id))
+    .limit(1);
+  if (!conv) return [];
+  const { messages } = require('../db/schema');
+  const messageHandling = require('../builder/runtime/messageHandling');
+  const rows = await d.select().from(messages)
+    .where(eq(messages.conversationId, conv.id))
+    .orderBy(desc(messages.createdAt))
+    .limit(limit);
+  return rows.reverse()
+    .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
+    .map(m => ({ role: m.role, text: messageHandling.textForCustomer(m), at: m.createdAt }));
+}
+
+module.exports = { open, history, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor } };

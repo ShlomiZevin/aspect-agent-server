@@ -16,6 +16,7 @@
  *    keys never in what the page gets
  * F  /session and /pages, end to end with a stubbed conversation
  * G  the doors (access/manifest.js) and the mount line
+ * H  the page chat: /chat streams the reply, /chat/history creates nothing
  */
 const path = require('path');
 const http = require('http');
@@ -41,6 +42,7 @@ stub('voiceChannel/conversation.js', {
   selfUrl: p => `http://127.0.0.1:${process.env.PORT}${p}`,
   cleanVisitorId: v => (/^[A-Za-z0-9_-]{8,64}$/.test(String(v || '')) ? String(v) : null),
   open: async a => { opened.push(a); return { user: { id: 7, externalId: `voice_${a.page}_${a.visitorId}` }, conversationId: 4242, created: true }; },
+  history: async a => (a.visitorId === 'visitor-abc-123' ? [{ role: 'user', text: 'היי', at: 't1' }, { role: 'assistant', text: 'היי עידו', at: 't2' }] : []),
 });
 
 const SECRET = 'test-secret-0123456789-abcdefghij';
@@ -50,6 +52,7 @@ process.env.LIVEAVATAR_API_KEY = 'la-TEST-KEY-never-in-output';
 process.env.VOICE_PAGES = JSON.stringify({
   ido: { slug: 'lybi-for-ido-welcome', provider: 'liveavatar', elevenAgentId: 'agent_test', liveAvatar: { avatarId: 'av-1', secretId: 'sec-1', sandbox: true, maxSeconds: 300 } },
   plain: { slug: 'some-agent', provider: 'elevenlabs', elevenAgentId: 'agent_plain' },
+  textonly: { slug: 'text-agent' },
   'Bad Name': { slug: 'x', elevenAgentId: 'y' },
   noslug: { elevenAgentId: 'y' },
   noavatar: { slug: 'x', provider: 'liveavatar', elevenAgentId: 'y' },
@@ -160,7 +163,8 @@ const talkerTurn = tokens => [
 
     section('B  page config');
     const { pages, problems } = config.pages();
-    ok(Object.keys(pages).sort().join(',') === 'ido,plain', 'only the valid pages load', Object.keys(pages).join(','));
+    ok(Object.keys(pages).sort().join(',') === 'ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
+    ok(pages.textonly.provider === null && pages.textonly.elevenAgentId === null, 'a page without a provider is text chat only');
     ok(problems.length === 3, 'each bad page is named', problems.join(' | '));
     ok(pages.plain.provider === 'elevenlabs' && pages.ido.liveAvatar.sandbox === true && pages.ido.liveAvatar.maxSeconds === 300, 'provider and LiveAvatar settings read');
 
@@ -268,10 +272,14 @@ const talkerTurn = tokens => [
     process.env.LIVEAVATAR_API_KEY = keep;
 
     section('F  /session and /pages');
-    let j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/ido`)).json();
-    ok(j.voice === true && j.provider === 'liveavatar', '/pages/ido says voice is on, through LiveAvatar');
+    let resp0; let j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/ido`)).json();
+    ok(j.chat === true && j.voice === true && j.provider === 'liveavatar', '/pages/ido says chat and voice are on, through LiveAvatar');
+    j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/textonly`)).json();
+    ok(j.chat === true && j.voice === false && j.provider === null, '/pages for a text-only page: chat on, voice off');
+    resp0 = await realFetch(`http://127.0.0.1:${port}/api/voice/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'textonly', visitorId: 'visitor-abc-123' }) });
+    ok(resp0.status === 409, '/session on a text-only page is refused (409)');
     j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/nope`)).json();
-    ok(j.voice === false, '/pages for an unknown page says off');
+    ok(j.voice === false && j.chat === false, '/pages for an unknown page says off');
     calls.length = 0;
     global.fetch = fakeFetch([
       { body: { code: 1000, data: { session_id: 's-2', session_token: 'st-2' } } },
@@ -298,9 +306,34 @@ const talkerTurn = tokens => [
     ok(resp.status === 503, 'no VOICE_LLM_SECRET → the channel is off (503)');
     process.env.VOICE_LLM_SECRET = keepSecret;
 
+    section('H  the page chat (/chat, /chat/history)');
+    runtime.script = talkerTurn(['בוקר ', 'טוב ', 'עידו.']);
+    opened.length = 0;
+    const chatRes = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'ido', visitorId: 'visitor-abc-123', text: '  מה חדש?  ' }) });
+    const chatText = await chatRes.text();
+    const evs = chatText.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5)));
+    ok(chatRes.status === 200 && evs.filter(e => e.type === 'text').map(e => e.text).join('').trim() === 'בוקר טוב עידו.', 'the reply streams as text pieces');
+    ok(evs[evs.length - 1].type === 'done' && evs[evs.length - 1].conversationId === 4242, 'ends with done + the conversation');
+    const chatSent = runtime.posts[runtime.posts.length - 1];
+    ok(chatSent.body.userMessage === 'מה חדש?' && chatSent.url === '/api/agents/lybi-for-ido-welcome/conversations/4242/messages' && chatSent.body.ownerUserId === 'voice_ido_visitor-abc-123', 'the visitor\'s words go to the page\'s agent, in the visitor\'s conversation');
+    ok(opened[0] && opened[0].page === 'ido' && opened[0].visitorId === 'visitor-abc-123', 'the same conversation door as the voice (conversation.open)');
+    let bad = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'ido', visitorId: 'visitor-abc-123', text: '   ' }) });
+    ok(bad.status === 400, 'empty text is refused');
+    bad = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'ido', visitorId: 'visitor-abc-123', text: 'א'.repeat(2001) }) });
+    ok(bad.status === 400, 'over 2,000 characters is refused');
+    bad = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'nope', visitorId: 'visitor-abc-123', text: 'hi' }) });
+    ok(bad.status === 404, 'an unknown page is 404');
+    runtime.script = [{ type: 'addon.error', instanceId: null, error: { message: 'boom' } }, { type: 'done' }];
+    const failRes = await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'textonly', visitorId: 'visitor-abc-123', text: 'hi' }) })).text();
+    ok(/"type":"error"/.test(failRes) && !/boom/.test(failRes), 'a failed turn is an error event, without internals');
+    let hist = await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat/history?page=ido&visitorId=visitor-abc-123`)).json();
+    ok(hist.messages.length === 2 && hist.messages[1].text === 'היי עידו', 'history returns the conversation so far');
+    hist = await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat/history?page=ido&visitorId=new-visitor-999`)).json();
+    ok(Array.isArray(hist.messages) && hist.messages.length === 0, 'a new visitor has no history (nothing created)');
+
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');
-    for (const rule of ["['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']"]) {
+    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']"]) {
       ok(manifest.includes(rule), `door: ${rule}`);
     }
     const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
