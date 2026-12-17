@@ -84,54 +84,56 @@ async function verify(datasetId, token) {
 //
 // Shlomi, 2026-12-17: Itzik gets ONE short link for every client's screen and
 // says which client in the conversation; clients will later get their own
-// per-client links (above). Same HMAC idea, short on purpose:
+// per-client links (above). Short and plain on purpose — just a random key:
 //
-//   <name>-<10 letters/digits of hmac(platformSecret, "chat-editor-all\n" + name)>
+//   /chat-mcp/<10 letters/digits>
 //
-// The platform secret is a provider_config row, made on the first issue. A new
-// secret voids every all-clients link at once; there is no per-link revoke.
+// The keys and the person each belongs to live in one provider_config row
+// ({ key: person }), so a change is recorded under the person's name and one
+// link can be revoked by removing its key.
 
 const db = require('../../services/db.pg');
 const { providerConfig } = require('../../db/schema');
-const { eq } = require('drizzle-orm');
+const { and, eq } = require('drizzle-orm');
 
-const ALL_KEY = 'chat_editor_all_secret';
-const NAME_RE = /^[a-z][a-z0-9]{0,19}$/;
+const LINKS_ROW = 'chat_editor_all_links';
+const KEY_RE = /^[A-Za-z0-9]{10}$/;
 // No look-alikes (0/O, 1/l/I), so a link read aloud or retyped still works. 10 of 56 ≈ 58 bits.
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
-async function allSecret({ create }) {
-  const drizzle = db.getDrizzle();
-  const read = async () => (await drizzle.select().from(providerConfig).where(eq(providerConfig.key, ALL_KEY)).limit(1))[0]?.value || null;
-  const found = await read();
-  if (found || !create) return found;
-  await drizzle.insert(providerConfig).values({ key: ALL_KEY, value: b64url(crypto.randomBytes(32)) }).onConflictDoNothing().returning({ key: providerConfig.key });
-  return read(); // two first issues racing: only the row that landed is real
+async function readLinks() {
+  const [row] = await db.getDrizzle().select().from(providerConfig).where(eq(providerConfig.key, LINKS_ROW)).limit(1);
+  if (!row) return { raw: null, links: {} };
+  try { return { raw: row.value, links: JSON.parse(row.value) || {} }; } catch { return { raw: row.value, links: {} }; }
 }
 
-function shortSign(secret, name) {
-  const digest = crypto.createHmac('sha256', secret).update(`${MODULE_ID}-all\n${name}`).digest();
-  return [...digest.subarray(0, 10)].map(b => ALPHABET[b % ALPHABET.length]).join('');
-}
-
+/** The person's key — the same one on every issue, so re-issuing never breaks a link already handed out. */
 async function issueForAll(person) {
-  const name = String(person || '').trim().toLowerCase();
-  if (!NAME_RE.test(name)) {
-    throw Object.assign(new Error('The name in an all-clients link is one word in Latin letters, e.g. "itzik".'), { status: 400 });
+  const name = cleanPerson(person);
+  if (!name) throw Object.assign(new Error('Say who the link is for (their name).'), { status: 400 });
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const { raw, links } = await readLinks();
+    const have = Object.keys(links).find(k => links[k] === name);
+    if (have) return have;
+    const key = [...crypto.randomBytes(10)].map(b => ALPHABET[b % ALPHABET.length]).join('');
+    const value = JSON.stringify({ ...links, [key]: name });
+    const drizzle = db.getDrizzle();
+    // Compare-and-swap, so two issues at once cannot drop each other's key.
+    const rows = raw === null
+      ? await drizzle.insert(providerConfig).values({ key: LINKS_ROW, value }).onConflictDoNothing().returning({ key: providerConfig.key })
+      : await drizzle.update(providerConfig).set({ value, updatedAt: new Date() })
+        .where(and(eq(providerConfig.key, LINKS_ROW), eq(providerConfig.value, raw))).returning({ key: providerConfig.key });
+    if (rows.length) return key;
   }
-  return `${name}-${shortSign(await allSecret({ create: true }), name)}`;
+  throw new Error('The links kept changing while saving; try again.');
 }
 
-/** @returns {Promise<string|null>} the person ("Itzik"), or null when malformed or forged. */
+/** @returns {Promise<string|null>} the person the link belongs to, or null for an unknown key. */
 async function verifyForAll(token) {
-  const m = /^([a-z][a-z0-9]{0,19})-([A-Za-z0-9]{10})$/.exec(String(token || ''));
-  if (!m) return null;
-  const secret = await allSecret({ create: false });
-  if (!secret) return null;
-  const expected = Buffer.from(shortSign(secret, m[1]));
-  const given = Buffer.from(m[2]);
-  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return null;
-  return m[1][0].toUpperCase() + m[1].slice(1);
+  const key = String(token || '');
+  if (!KEY_RE.test(key)) return null;
+  const { links } = await readLinks();
+  return Object.prototype.hasOwnProperty.call(links, key) ? links[key] : null;
 }
 
 module.exports = { issue, verify, isOpen, issueForAll, verifyForAll, MODULE_ID };

@@ -259,9 +259,11 @@ async function allClients({ base, config, chatWelcome, tokens, urlFor }) {
 
   // issuing
   const token = await tokens.issueForAll('Itzik');
-  ok(/^itzik-[A-Za-z0-9]{10}$/.test(token), `a short link: /chat-mcp/${token.replace(/-.*/, '-…')} (${`/chat-mcp/${token}`.length} characters of path)`, token);
-  ok(token === await tokens.issueForAll(' itzik '), 'the same person always gets the same link');
-  for (const bad of ['Itzik Cohen', 'איציק', '', '1itzik']) {
+  ok(/^[A-Za-z0-9]{10}$/.test(token), `a short plain link: /chat-mcp/<10 letters> (${`/chat-mcp/${token}`.length} characters of path)`, token);
+  ok(token === await tokens.issueForAll(' Itzik '), 'the same person always gets the same link');
+  const other = await tokens.issueForAll('Shlomi');
+  ok(other !== token && await tokens.verifyForAll(other) === 'Shlomi' && await tokens.verifyForAll(token) === 'Itzik', 'another person gets another key; each key knows its person');
+  for (const bad of ['', '   ']) {
     let threw = false; try { await tokens.issueForAll(bad); } catch (e) { threw = e.status === 400; }
     ok(threw, `no all-clients link for the name ${JSON.stringify(bad)}`);
   }
@@ -269,14 +271,14 @@ async function allClients({ base, config, chatWelcome, tokens, urlFor }) {
   // the gate
   const link = `${base}/chat-mcp/${token}`;
   ok((await fetch(`${base}/chat-mcp`)).status === 401, 'all-clients path without a key: 401');
-  ok((await fetch(`${base}/chat-mcp/itzik-AAAAAAAAAA`)).status === 401, 'all-clients forged key: 401');
-  ok((await fetch(`${base}/chat-mcp/${token.replace(/^itzik/, 'shlomi')}`)).status === 401, 'another name on Itzik\'s key: 401');
+  ok((await fetch(`${base}/chat-mcp/AAAAAAAAAA`)).status === 401, 'all-clients unknown key: 401');
+  ok((await fetch(`${base}/chat-mcp/${token.slice(0, 9)}`)).status === 401 && (await fetch(`${base}/chat-mcp/${token}x`)).status === 401, 'a key one letter short or long: 401');
   const oneClient = (await urlFor('bigud', 'Itzik')).split('/chat-mcp/')[1];
   ok((await fetch(`${base}/chat-mcp/${oneClient}`)).status === 401, 'a one-client key on the all-clients path: 401');
   ok((await fetch(`${base}/intelligence/bigud/chat-mcp/${token}`)).status === 401, 'the all-clients key on a one-client path: 401');
   ok((await fetch(link, { method: 'DELETE' })).status === 405 && (await fetch(`${link}/x`)).status === 404, 'DELETE 405, a path under it 404');
   const g = await fetch(link).then(r => r.text());
-  ok(/every Aspect client/.test(g) && /list_clients/.test(g) && /never guess/.test(g) && /\/chat-mcp\/itzik-/.test(g), 'its guide: every client, ask which one, never guess');
+  ok(/every Aspect client/.test(g) && /list_clients/.test(g) && /never guess/.test(g) && g.includes(`/chat-mcp/${token}`), 'its guide: every client, ask which one, never guess');
 
   const client = await connect(link);
   const names = (await client.listTools()).tools.map(t => t.name);

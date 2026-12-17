@@ -34,12 +34,13 @@ short link for every client (Shlomi, 2026-12-17: he names the client in the conv
 
 | | All clients (Aspect's own people) | One client (the client's own people, later) |
 |---|---|---|
-| Path | `/chat-mcp/<name>-<10 letters>` (e.g. `/chat-mcp/itzik-…`) | `/intelligence/<slug>/chat-mcp/<token>` |
+| Path | `/chat-mcp/<10 random letters/digits>` | `/intelligence/<slug>/chat-mcp/<token>` |
 | Tools | the 13 below, each taking `client` (id or name, EN or HE), + `list_clients` | the 13 below |
-| Gate | signed link only (platform secret, provider_config `chat_editor_all_secret`) | signed link + module `chat-editor` on for that client |
-| Revoke | new platform secret = every all-clients link stops | module off, or a new client secret |
+| Gate | the key is in provider_config `chat_editor_all_links` ({ key: person }) | signed link + module `chat-editor` on for that client |
+| Revoke | remove that key from the row (one link) | module off, or a new client secret |
 
-The name in an all-clients link is one Latin word (`itzik`); changes are recorded as `Itzik`.
+The person's name is not in the link; it is stored with the key, and changes are recorded under it.
+Issuing again for the same name returns the same link.
 
 ## A screen nobody edited yet
 
