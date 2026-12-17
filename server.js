@@ -2260,7 +2260,7 @@ app.post('/api/finance-assistant/stream', async (req, res) => {
             if (hasViewer) {
               const displayColumns = r.displayColumns?.length
                 ? r.displayColumns
-                : tableFormatService.buildDisplayColumns(r.columns, r._fullData, tableFormatService.isHebrewText(r.tableTitle) || tableFormatService.isHebrewText(r.question));
+                : tableFormatService.buildDisplayColumns(r.columns, r._fullData, tableFormatService.isHebrewText(r.tableTitle) || tableFormatService.isHebrewText(r.question), r.schema);
               thinkingService.addStep(
                 conversationId,
                 'data_table',
@@ -2556,7 +2556,7 @@ app.post('/api/finance-assistant/stream', async (req, res) => {
             if (hasViewer) {
               const displayColumns = r.displayColumns?.length
                 ? r.displayColumns
-                : tableFormatService.buildDisplayColumns(r.columns, r._fullData, tableFormatService.isHebrewText(r.tableTitle) || tableFormatService.isHebrewText(r.question));
+                : tableFormatService.buildDisplayColumns(r.columns, r._fullData, tableFormatService.isHebrewText(r.tableTitle) || tableFormatService.isHebrewText(r.question), r.schema);
               thinkingService.addStep(
                 conversationId,
                 'data_table',

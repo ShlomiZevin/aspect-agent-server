@@ -108,73 +108,22 @@ const HE_WORD_MAP = {
   company: 'חברה', order: 'הזמנה', orders: 'הזמנות', branches: 'סניפים',
   category: 'קטגוריה', supplier_name: 'שם ספק',
   status: 'סטטוס', method: 'שיטה', channel: 'ערוץ', hour: 'שעה', minute: 'דקה',
-  // Real-estate vocabulary (the developer demo, schema realestate).
-  lead: 'ליד', leads: 'לידים', project: 'פרויקט', rep: 'נציג', score: 'ציון', reason: 'סיבה',
-  deal: 'עסקה', deals: 'עסקאות', budget: 'תקציב', rooms: 'חדרים', phone: 'טלפון', full: 'מלא',
-  buyer: 'רוכש', buyers: 'רוכשים', source: 'מקור', conversion: 'המרה', visit: 'ביקור', visits: 'ביקורים',
-  office: 'במשרד', rate: 'שיעור', days: 'ימים', without: 'ללא', contact: 'קשר', spend: 'הוצאה',
-  marketing: 'שיווק', signed: 'שנחתמו', per: 'לכל', sqm: 'מ"ר', pct: '%', floor: 'קומה', building: 'בניין',
-  direction: 'כיוון', premium: 'פרמיה', purpose: 'מטרת', purchase: 'רכישה', benefit: 'הטבה',
-  negotiations: 'משא ומתן', age: 'גיל', gender: 'מגדר', profession: 'מקצוע', income: 'הכנסה', decile: 'עשירון',
-  pace: 'קצב', forecast: 'תחזית', months: 'חודשים', available: 'פנויות', reserved: 'שמורות',
-  // Words the generator uses in its own aliases ("rank_within_segment", "pct_of_all_deals").
+  score: 'ציון', reason: 'סיבה', phone: 'טלפון', full: 'מלא', source: 'מקור', conversion: 'המרה',
+  visit: 'ביקור', visits: 'ביקורים', rate: 'שיעור', days: 'ימים', without: 'ללא', contact: 'קשר',
+  spend: 'הוצאה', marketing: 'שיווק', per: 'לכל', pct: '%', purchase: 'רכישה', age: 'גיל', gender: 'מגדר',
+  pace: 'קצב', forecast: 'תחזית', months: 'חודשים', demand: 'ביקוש', supply: 'היצע',
+  // Words the generator uses in its own aliases ("rank_within_segment", "top_items_by_store").
   rank: 'דירוג', within: 'בתוך', segment: 'סגמנט', segments: 'סגמנטים', all: 'כל', of: 'מתוך', share: 'נתח',
-  children: 'ילדים', grandchildren: 'נכדים', band: 'טווח', group: 'קבוצה', index: 'מדד', linkage: 'הצמדה', linked: 'צמוד',
-  median: 'חציון', response: 'תגובה', minutes: 'דקות', hours: 'שעות', home: 'דירה', homes: 'דירות', investors: 'משקיעים',
-  upgraders: 'משפרי דיור', plan: 'תנאי', terms: 'תנאים', apartments: 'דירות', apartment: 'דירה', unsold: 'לא נמכרו',
-  stuck: 'תקועות', demand: 'ביקוש', supply: 'היצע', free: 'פנויות', close: 'סגירה', closed: 'נסגרו', top: 'מובילים',
-  best: 'הכי טוב', worst: 'הכי חלש', owned: 'בבעלות', by: 'לפי', professions: 'מקצועות', main: 'עיקרית',
+  band: 'טווח', group: 'קבוצה', median: 'חציון', response: 'תגובה', minutes: 'דקות', hours: 'שעות',
+  top: 'מובילים', best: 'הכי טוב', worst: 'הכי חלש', by: 'לפי',
 };
 
-// Whole-column Hebrew headers, checked before the word-by-word fallback, for
-// names that word order can't fix ("purchase_purpose" is "מטרת רכישה", not
-// "רכישה מטרת"). Real-estate demo schema (realestate) — every column of its
-// tables and views.
-const HE_COLUMN_LABELS = {
-  activity_id: 'מזהה פעילות', activity_ts: 'מועד פעילות', activity_type: 'סוג פעילות',
-  age: 'גיל', available_units: 'דירות פנויות', avg_discount_pct: 'הנחה ממוצעת %',
-  avg_sold_price_per_sqm_same_rooms: 'מחיר ממוצע למ"ר (נמכרו, אותו מס׳ חדרים)',
-  benefit: 'הטבה', benefit_cost_ils: 'עלות ההטבה ₪', budget: 'תקציב', budget_fits: 'מתאים לתקציב', budget_ils: 'תקציב ₪',
-  building: 'בניין', buildings: 'בניינים', buyer_name: 'שם הרוכש',
-  campaign_id: 'מזהה קמפיין', campaign_name: 'שם קמפיין', cheapest_free_price: 'המחיר הפנוי הזול ביותר',
-  children: 'ילדים', city: 'עיר', city_of_residence: 'עיר מגורים', close_rate_pct: 'שיעור סגירה %',
-  company_avg_discount_pct: 'הנחה ממוצעת בחברה %', conversion_pct: 'שיעור המרה %',
-  cost_per_deal: 'עלות לעסקה', cost_per_lead: 'עלות לליד',
-  days_lead_to_deal: 'ימים מליד לעסקה', days_on_market: 'ימים על המדף', days_without_contact: 'ימים ללא קשר',
-  deal_id: 'מזהה עסקה', deals: 'עסקאות', direction: 'כיוון',
-  discount_above_company_avg_ils: 'הנחה מעל ממוצע החברה ₪', discount_ils: 'הנחה ₪', discount_pct: 'הנחה %',
-  end_date: 'תאריך סיום', expected_delivery: 'מסירה צפויה',
-  family_status: 'מצב משפחתי', final_price: 'מחיר סופי', final_price_per_sqm: 'מחיר סופי למ"ר',
-  first_name: 'שם פרטי', first_response_minutes: 'זמן תגובה ראשונה (דקות)', floor: 'קומה', floors: 'קומות',
-  forecast_sell_out_date: 'תאריך סיום מכירות צפוי', free_units_of_wanted_size: 'דירות פנויות בגודל המבוקש',
-  full_name: 'שם מלא', gender: 'מגדר', has_storage: 'מחסן', income_decile: 'עשירון הכנסה',
-  last_name: 'שם משפחה', lead_date: 'תאריך ליד', lead_id: 'מזהה ליד', lead_month: 'חודש ליד',
-  lead_score: 'ציון ליד', lead_ts: 'מועד ליד', leads: 'לידים',
-  leads_wanting_this_size_last_90_days: 'לידים שמחפשים גודל זה (90 יום)',
-  list_price: 'מחיר מחירון', listed_date: 'תאריך עלייה לשיווק', lost_reason: 'סיבת אובדן',
-  marketing_spend: 'הוצאות שיווק', marketing_start: 'תחילת שיווק',
-  median_first_response_minutes: 'חציון זמן תגובה ראשונה (דקות)', monthly_sales_pace: 'קצב מכירות חודשי',
-  months_to_sell_out: 'חודשים עד סיום המכירות', mortgage_preapproved: 'אישור עקרוני למשכנתא',
-  negotiation_date: 'תאריך משא ומתן', negotiations: 'משא ומתן',
-  offered_benefit: 'הטבה שהוצעה', office_visits: 'ביקורים במשרד', outcome: 'תוצאה',
-  outdoor_sqm: 'שטח חוץ (מ"ר)', owned_apartments: 'דירות בבעלות',
-  parking_spots: 'חניות', payment_plan: 'תנאי תשלום', pct_answered_within_hour: '% שנענו תוך שעה',
-  pct_sold: '% נמכר', phone: 'טלפון', phone_masked: 'טלפון', position: 'מיקום',
-  price_per_sqm: 'מחיר למ"ר', price_premium_pct: 'פרמיית מחיר %', profession: 'מקצוע',
-  project_id: 'מזהה פרויקט', project_ids: 'פרויקטים', project_name: 'פרויקט', purchase_purpose: 'מטרת רכישה',
-  reason: 'סיבה', region: 'אזור', rep_id: 'מזהה נציג', rep_name: 'נציג', reps: 'נציגים',
-  reserved_units: 'דירות שמורות', rooms: 'חדרים', rooms_wanted: 'חדרים מבוקשים',
-  signed: 'נחתמו', signed_date: 'תאריך חתימה', signed_revenue: 'הכנסות מעסקאות שנחתמו',
-  sold_date: 'תאריך מכירה', sold_last_90_days: 'נמכרו ב־90 יום', sold_units: 'דירות שנמכרו',
-  source: 'מקור', sqm: 'מ"ר', start_date: 'תאריך התחלה', status: 'סטטוס',
-  total_discount_ils: 'סה"כ הנחות ₪', total_units: 'סה"כ דירות',
-  unit_id: 'מזהה דירה', unit_number: 'מספר דירה', unit_type: 'סוג דירה',
-  unsold_inventory_value: 'שווי מלאי לא מכור', view: 'נוף', visit_date: 'תאריך ביקור',
-  visit_rate_pct: 'שיעור ביקור %', with_mortgage: 'עם משכנתא',
-  index_linkage: 'הצמדה למדד', signed_month: 'חודש חתימה', days_since_last_step: 'ימים מהצעד האחרון',
-  pct_of_all_deals: '% מכל העסקאות', pct_of_deals: '% מהעסקאות', pct_of_leads: '% מהלידים', share_pct: 'נתח %',
-  rank_within_segment: 'דירוג בסגמנט', age_group: 'קבוצת גיל', age_band: 'קבוצת גיל', decile_band: 'טווח עשירון',
-  avg_age: 'גיל ממוצע', avg_income_decile: 'עשירון ממוצע', first_home_pct: '% דירה ראשונה', children_deals: 'עסקאות עבור הילדים',
+// Words and headers that belong to ONE agent's domain live in that agent's own
+// file and apply to its tables only — this map stays domain-neutral, so one
+// client's vocabulary never shows up in another's ("total apartments" on a
+// flower chain, 2026-12-17). Keyed by the schema the crew passes in.
+const AGENT_LABELS = {
+  realestate: require('./table-labels/realestate'),
 };
 
 // Hebrew construct-state phrases usually put the "head" noun FIRST (e.g.
@@ -187,7 +136,8 @@ function isHebrewText(str) {
   return HEBREW_RE.test(String(str || ''));
 }
 
-function prettifyLabel(key, hebrew = false) {
+/** @param {string} [schema] the agent's schema — its own words and headers apply on top of the shared ones. */
+function prettifyLabel(key, hebrew = false, schema = null) {
   const words = String(key)
     .replace(/_/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -195,14 +145,17 @@ function prettifyLabel(key, hebrew = false) {
     .filter(Boolean);
 
   if (hebrew) {
-    const whole = HE_COLUMN_LABELS[String(key).toLowerCase()];
+    const own = AGENT_LABELS[schema] || {};
+    const whole = own.columns?.[String(key).toLowerCase()];
     if (whole) return whole;
-    const translated = words.map(w => HE_WORD_MAP[w.toLowerCase()] || w);
+    const translated = words.map(w => own.words?.[w.toLowerCase()] || HE_WORD_MAP[w.toLowerCase()] || w);
     // A trailing unit ("visit_rate_pct") stays last; the head noun before it
     // still leads: "שיעור ביקור %", not "ביקור שיעור %".
     const unit = words.length > 2 && PERCENT_KEY_RE.test(words[words.length - 1]) ? translated.pop() : null;
     const core = unit ? words.slice(0, -1) : words;
-    if (core.length > 1 && HE_HEAD_NOUNS.has(core[core.length - 1].toLowerCase())) {
+    // "total_units" is "סה"כ יחידות" — a leading total already reads first in Hebrew.
+    const leadingTotal = ['total', 'sum'].includes(core[0].toLowerCase());
+    if (core.length > 1 && !leadingTotal && HE_HEAD_NOUNS.has(core[core.length - 1].toLowerCase())) {
       translated.unshift(translated.pop());
     }
     if (unit) translated.push(unit);
@@ -221,7 +174,7 @@ function isNumericValue(v) {
  * and whether it looks like a monetary figure. Same result is used for the
  * chat preview table, the popup table, and the Excel export.
  */
-function buildDisplayColumns(columns, rows, hebrew = false) {
+function buildDisplayColumns(columns, rows, hebrew = false, schema = null) {
   const keys = Array.isArray(columns) && columns.length
     ? columns
     : (rows[0] ? Object.keys(rows[0]) : []);
@@ -243,7 +196,7 @@ function buildDisplayColumns(columns, rows, hebrew = false) {
       // Semantic type (isIdLike/allNumeric/isMoney/isPercent) is always decided
       // from the underlying English column key, regardless of label language —
       // so formatting stays correct even when the label is translated below.
-      label: prettifyLabel(key, hebrew),
+      label: prettifyLabel(key, hebrew, schema),
       decimals,                                    // null = plain text / identifier column
       isMoney: allNumeric && !isPercent && !isStat && isMoneyKey(key),
       isPercent,
@@ -357,7 +310,7 @@ function buildFetchResult({ question, tableTitle, schema, result }) {
         + ' Tell the user this is a gap in the recorded data — do NOT say the business has no such records.'
       : 'No data found.';
   } else {
-    displayColumns = buildDisplayColumns(result.columns, data, hebrew);
+    displayColumns = buildDisplayColumns(result.columns, data, hebrew, schema);
     const previewTable = buildMarkdownTable(displayColumns, data, PREVIEW_ROW_LIMIT);
     hasViewer = rowCount > PREVIEW_ROW_LIMIT;
 
