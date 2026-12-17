@@ -8,8 +8,9 @@
  *        the address). The voice session (sessionToken.js) says which agent and
  *        which conversation; only the LAST user message is used — the history
  *        and memory are Lybi's own.
- *   GET  /pages/:page        public: chat / voice on for this page, and through what
- *   POST /chat               public: { page, visitorId, text } → the agent's reply (SSE), same conversation as the voice
+ *   GET  /pages/:page        public: chat / voice / speech on for this page, and through what
+ *   POST /chat               public: { page, visitorId, text } → the agent's reply (SSE), same conversation as the voice;
+ *                            or multipart { page, visitorId, audio } → transcribed, answered, and SPOKEN (speech.js)
  *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
  *   POST /session            public: { page, visitorId } → credentials for the browser
  *   POST /session/stop       public: { page, sessionId } → ends a LiveAvatar session
@@ -24,6 +25,8 @@ const sessionToken = require('./sessionToken');
 const conversation = require('./conversation');
 const turn = require('./turn');
 const providers = require('./providers');
+const speech = require('./speech');
+const multer = require('multer');
 const { _internals: { oneAtATime } } = require('../whatsappWebhook/agentTurn');
 
 let errorCenter = null;
@@ -160,30 +163,100 @@ router.post('/llm/k/:key/v1/chat/completions', completions);
 // ── the page ───────────────────────────────────────────────────────────
 router.get('/pages/:page', (req, res) => {
   const page = config.enabled() ? config.page(req.params.page) : null;
-  res.json({ chat: !!page, voice: !!(page && page.provider), provider: page ? page.provider : null });
+  res.json({ chat: !!page, voice: !!(page && page.provider), provider: page ? page.provider : null, speech: !!config.speechOf(page) });
 });
 
 const MAX_TEXT = 2000;
+const MAX_AUDIO = 8 * 1024 * 1024;          // a spoken message of a few minutes
+const NOT_HEARD = 'לא הצלחתי להבין את ההקלטה. אפשר לנסות שוב או לכתוב הודעה.';
+
+// A spoken message comes as multipart (field "audio"); a written one as JSON.
+const audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_AUDIO, files: 1 } }).single('audio');
+function readAudio(req, res, next) {
+  if (!req.is('multipart/form-data')) return next();
+  audioUpload(req, res, err => {
+    if (err) return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'The recording is too long.' : 'Could not read the recording.' });
+    next();
+  });
+}
+
+// The recording's type → the file name Whisper reads it by.
+const AUDIO_EXT = {
+  'audio/webm': '.webm', 'video/webm': '.webm', 'audio/ogg': '.ogg', 'audio/opus': '.ogg',
+  'audio/mp4': '.mp4', 'video/mp4': '.mp4', 'audio/m4a': '.m4a', 'audio/x-m4a': '.m4a', 'audio/aac': '.m4a',
+  'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/wave': '.wav',
+};
+
+/** The visitor's recording → words, through our speech-to-text (the one behind WhatsApp voice notes). */
+async function hear(file) {
+  const mime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+  const ext = AUDIO_EXT[mime] || '.webm';
+  const stt = require('../services/transcription.service');
+  return String(await stt.transcribeWithOpenAI(file.buffer, `voice${ext}`, mime || 'audio/webm') || '').trim();
+}
 
 /**
- * POST /chat { page, visitorId, text } — the page's written (or transcribed)
- * message, answered by the page's agent in the visitor's same conversation as
- * the voice. SSE: { type:'text', text } pieces as they are written, then
- * { type:'done', conversationId } — or { type:'error', message }.
+ * The spoken side of one answer: text pieces in → audio events out, in order.
+ * A refused key / no credit stops the voice for the rest of the answer (the
+ * text goes on); any other failed piece is skipped.
+ */
+function startVoice(voiceConf, { page, send, signal, timing, started }) {
+  const splitter = new speech.Splitter();
+  let broken = false;
+  const voice = speech.speaker({
+    speech: voiceConf,
+    signal,
+    onAudio: a => {
+      if (timing.firstAudioMs === undefined) timing.firstAudioMs = Date.now() - started;
+      send({ type: 'audio', seq: a.seq, mime: a.mime, data: a.data.toString('base64') });
+    },
+    onError: err => {
+      if (!broken) record(err, { page: page.name, step: 'speech', status: err.status });
+      if ([401, 402, 403, 429].includes(err.status)) broken = true;
+    },
+  });
+  const say = pieces => { for (const p of pieces) if (!broken) voice.say(p); };
+  return {
+    push: piece => say(splitter.push(piece)),
+    end: async () => { say(splitter.end()); await voice.done(); timing.pieces = voice.count(); },
+  };
+}
+
+/**
+ * POST /chat — the page's message, answered by the page's agent in the
+ * visitor's same conversation as the voice.
+ *   written: JSON { page, visitorId, text }
+ *   spoken:  multipart { page, visitorId, audio } — transcribed here first,
+ *            and the answer is also SPOKEN when the page has `speech` (speech.js).
+ * SSE:
+ *   { type:'heard', text }                  (spoken) the words we heard
+ *   { type:'speech', on, reason? }          (spoken) will audio follow? reason: 'off' | 'limit'
+ *   { type:'text', text }                   the answer, as it is written
+ *   { type:'audio', seq, mime, data }       (spoken) the answer's next piece, base64 mp3, in order
+ *   { type:'done', conversationId, timing } after the last text AND audio
+ *   { type:'error', message }
  * The turn runs as our own call (the customer chat's endpoint, published),
  * so the visitor never needs to sign in.
  */
-router.post('/chat', async (req, res) => {
+router.post('/chat', readAudio, async (req, res) => {
   if (!config.enabled()) return off(res);
   const { page: pageName, visitorId, text } = req.body || {};
   const page = config.page(pageName);
   if (!page) return res.status(404).json({ error: 'No chat on this page.' });
   const visitor = conversation.cleanVisitorId(visitorId);
   if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
-  const words = typeof text === 'string' ? text.trim() : '';
-  if (!words) return res.status(400).json({ error: 'text is empty' });
-  if (words.length > MAX_TEXT) return res.status(400).json({ error: `text is longer than ${MAX_TEXT} characters` });
+  const spoken = !!req.file;
+  let words = '';
+  if (spoken) {
+    if (!req.file.buffer || !req.file.buffer.length) return res.status(400).json({ error: 'The recording is empty.' });
+  } else {
+    words = typeof text === 'string' ? text.trim() : '';
+    if (!words) return res.status(400).json({ error: 'text is empty' });
+    if (words.length > MAX_TEXT) return res.status(400).json({ error: `text is longer than ${MAX_TEXT} characters` });
+  }
 
+  const started = Date.now();
+  const timing = {};
   const gone = new AbortController();
   res.on('close', () => { if (!res.writableEnded) gone.abort(); });
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -195,6 +268,30 @@ router.post('/chat', async (req, res) => {
 
   let conversationId = null;
   try {
+    if (spoken) {
+      try {
+        words = await hear(req.file);
+      } catch (err) {
+        console.error('[voice] transcription failed:', err.message);
+        record(err, { page: page.name, step: 'transcribe' });
+        words = '';
+      }
+      if (gone.signal.aborted) return;
+      if (!words) { send({ type: 'error', message: NOT_HEARD, code: 'not_heard' }); return res.end(); }
+      if (words.length > MAX_TEXT) words = words.slice(0, MAX_TEXT);
+      timing.heardMs = Date.now() - started;
+      send({ type: 'heard', text: words });
+    }
+
+    // Spoken answers: only for a spoken message, on a page with a voice, within the daily cap.
+    const voiceConf = spoken ? config.speechOf(page) : null;
+    let voice = null;
+    if (spoken) {
+      const on = !!voiceConf && speech.allowance.take(page.name, visitor, voiceConf.dailyAnswers);
+      send({ type: 'speech', on, ...(on ? {} : { reason: voiceConf ? 'limit' : 'off' }) });
+      if (on) voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started });
+    }
+
     const opened = await conversation.open({ page: page.name, slug: page.slug, visitorId: visitor });
     conversationId = opened.conversationId;
     await oneAtATime(`voice:${conversationId}`, () => turn.run({
@@ -203,9 +300,15 @@ router.post('/chat', async (req, res) => {
       ownerUserId: opened.user.externalId,
       text: words,
       signal: gone.signal,
-      onText: piece => send({ type: 'text', text: piece }),
+      onText: piece => {
+        if (timing.firstTextMs === undefined) timing.firstTextMs = Date.now() - started;
+        send({ type: 'text', text: piece });
+        if (voice) voice.push(piece);
+      },
     }));
-    send({ type: 'done', conversationId });
+    if (voice) await voice.end();
+    timing.doneMs = Date.now() - started;
+    send({ type: 'done', conversationId, timing });
   } catch (err) {
     console.error('[voice] chat failed:', err.message);
     record(err, { page: page.name, conversationId });

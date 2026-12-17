@@ -17,6 +17,9 @@
  * F  /session and /pages, end to end with a stubbed conversation
  * G  the doors (access/manifest.js) and the mount line
  * H  the page chat: /chat streams the reply, /chat/history creates nothing
+ * I  spoken answers: what may be read aloud, the pronunciation table, cutting the
+ *    stream into pieces, audio in order, the daily cap, /chat with a recording end
+ *    to end (stubbed speech-to-text + ElevenLabs), the key never reaches the page
  */
 const path = require('path');
 const http = require('http');
@@ -44,13 +47,18 @@ stub('voiceChannel/conversation.js', {
   open: async a => { opened.push(a); return { user: { id: 7, externalId: `voice_${a.page}_${a.visitorId}` }, conversationId: 4242, created: true }; },
   history: async a => (a.visitorId === 'visitor-abc-123' ? [{ role: 'user', text: 'היי', at: 't1' }, { role: 'assistant', text: 'היי עידו', at: 't2' }] : []),
 });
+const stt = { calls: [], answer: () => 'מה חדש בשוק?' };
+stub('services/transcription.service.js', { transcribeWithOpenAI: async (buf, name, mime) => { stt.calls.push({ size: buf.length, name, mime }); return stt.answer(); } });
 
 const SECRET = 'test-secret-0123456789-abcdefghij';
 process.env.VOICE_LLM_SECRET = SECRET;
 process.env.ELEVENLABS_API_KEY = 'xi-TEST-KEY-never-in-output';
 process.env.LIVEAVATAR_API_KEY = 'la-TEST-KEY-never-in-output';
+const SPEECH = { voiceId: 's0T0DT6EAPeX57MQpn3I', model: 'eleven_v4_turbo', language: 'he', dailyAnswers: 5, say: { 'עידו': 'אידו' } };
 process.env.VOICE_PAGES = JSON.stringify({
-  ido: { slug: 'lybi-for-ido-welcome', provider: 'liveavatar', elevenAgentId: 'agent_test', liveAvatar: { avatarId: 'av-1', secretId: 'sec-1', sandbox: true, maxSeconds: 300 } },
+  ido: { slug: 'lybi-for-ido-welcome', provider: 'liveavatar', elevenAgentId: 'agent_test', liveAvatar: { avatarId: 'av-1', secretId: 'sec-1', sandbox: true, maxSeconds: 300 }, speech: SPEECH },
+  capped: { slug: 'capped-agent', speech: { ...SPEECH, dailyAnswers: 2 } },
+  badspeech: { slug: 'x', speech: { voiceId: 'no spaces allowed', model: 'eleven_v4_turbo' } },
   plain: { slug: 'some-agent', provider: 'elevenlabs', elevenAgentId: 'agent_plain' },
   textonly: { slug: 'text-agent' },
   'Bad Name': { slug: 'x', elevenAgentId: 'y' },
@@ -163,9 +171,15 @@ const talkerTurn = tokens => [
 
     section('B  page config');
     const { pages, problems } = config.pages();
-    ok(Object.keys(pages).sort().join(',') === 'ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
+    ok(Object.keys(pages).sort().join(',') === 'capped,ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
     ok(pages.textonly.provider === null && pages.textonly.elevenAgentId === null, 'a page without a provider is text chat only');
-    ok(problems.length === 3, 'each bad page is named', problems.join(' | '));
+    ok(problems.length === 4 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(pages.ido.speech && pages.ido.speech.model === 'eleven_v4_turbo' && pages.ido.speech.dailyAnswers === 5 && pages.ido.speech.say['עידו'] === 'אידו', 'speech settings read (voice, model, cap, pronunciation)');
+    ok(pages.textonly.speech === null && pages.capped.speech.language === 'he', 'no speech = written answers only; language defaults to he');
+    ok(config.speechOf(pages.ido) && config.speechOf(pages.textonly) === null, 'speechOf: on with a voice and the key');
+    const keepKey = process.env.ELEVENLABS_API_KEY; delete process.env.ELEVENLABS_API_KEY;
+    ok(config.speechOf(config.page('ido')) === null, 'speechOf: off without ELEVENLABS_API_KEY');
+    process.env.ELEVENLABS_API_KEY = keepKey;
     ok(pages.plain.provider === 'elevenlabs' && pages.ido.liveAvatar.sandbox === true && pages.ido.liveAvatar.maxSeconds === 300, 'provider and LiveAvatar settings read');
 
     section('C  the Custom LLM (OpenAI-compatible)');
@@ -330,6 +344,136 @@ const talkerTurn = tokens => [
     ok(hist.messages.length === 2 && hist.messages[1].text === 'היי עידו', 'history returns the conversation so far');
     hist = await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat/history?page=ido&visitorId=new-visitor-999`)).json();
     ok(Array.isArray(hist.messages) && hist.messages.length === 0, 'a new visitor has no history (nothing created)');
+
+    section('I  spoken answers (speech.js + /chat with a recording)');
+    const speech = require(path.join(ROOT, 'voiceChannel/speech'));
+    // what may be read aloud
+    const said = speech.forSpeech('[בחיוך, טון חם]  \nהיי **עידו** — תראה https://lybi.ai/x?a=1 או www.ynet.co.il 😉🎉\n- ראשון\n2. שני\n## כותרת\n> ציטוט\n[קישור](https://a.b) ו-`קוד` [נקטע');
+    ok(!/[[\]*`#>]/.test(said) && !/https?:|www\./.test(said), 'stage directions, markdown, links are gone', JSON.stringify(said));
+    ok(!/\p{Extended_Pictographic}/u.test(said), 'emoji are gone');
+    ok(/^היי עידו — תראה/.test(said) && /\nראשון\nשני\nכותרת\nציטוט\nקישור ו-קוד/.test(said), 'the words stay, bullets / numbers / headings dropped', JSON.stringify(said));
+    ok(speech.pronounce('היי עידו, לעידו ועידוד', { 'עידו': 'אידו' }) === 'היי אידו, לאידו ועידוד', 'pronunciation: whole word and behind a prefix letter, never inside another word');
+    ok(speech.voiceText('עידו, בקצרה.', SPEECH) === '... אידו, בקצרה.', 'the voice gets the "..." lead and the table');
+    const TABLE = { 'עידו': 'אידו', 'פיד חדשות': 'feed חדשות' };
+    ok(speech.pronounce('אין לי גישה לפיד חדשות חי, ויאיר לפיד לא קשור.', TABLE) === 'אין לי גישה ל-feed חדשות חי, ויאיר לפיד לא קשור.', 'a phrase entry: "לפיד חדשות" → "ל-feed חדשות", while "יאיר לפיד" stays');
+    ok(speech.pronounce('פיד  חדשות', TABLE) === 'feed חדשות', 'a phrase matches across extra spaces; no dash without a prefix');
+
+    // cutting the stream
+    const streamed = (text, n = 7) => { const s = new speech.Splitter(); const out = []; for (let i = 0; i < text.length; i += n) out.push(...s.push(text.slice(i, i + n))); out.push(...s.end()); return out; };
+    const ANSWER = '[בחיוך, טון חם]  \nהיי עידו, נעים מאוד. אני ליבי.\n\nמה אני יודעת לעשות?\n- להביא לך סקירה (בשבע בבוקר). ועוד דבר!\n- לבדוק לך דברים 😉\n\n[מצביעה למטה]\nיאללה, מחכה לך.';
+    let parts = streamed(ANSWER);
+    ok(parts[0] === 'היי עידו, נעים מאוד.', 'first piece = the first sentence, the stage-direction line dropped', JSON.stringify(parts[0]));
+    ok(parts.every(p => !/[[\]]/.test(p) && p.trim()), 'no piece carries a stage direction or is empty');
+    ok(parts.join(' ').replace(/\s+/g, ' ') === speech.forSpeech(ANSWER).replace(/\s+/g, ' '), 'all the words, in order, nothing doubled', JSON.stringify(parts));
+    for (const n of [1, 3, 50]) { const again = streamed(ANSWER, n); ok(again.join(' ').replace(/\s+/g, ' ') === parts.join(' ').replace(/\s+/g, ' '), `same words whatever the chunk size (${n})`); }
+    parts = streamed('[בחיוך. טון חם] היי. זה הכל.');
+    ok(parts[0] === 'היי. זה הכל.' || parts[0] === 'היי. זה הכל', 'never cut inside a [stage direction]', JSON.stringify(parts));
+    parts = streamed('אוקיי. ' + 'מילה, '.repeat(200));
+    ok(parts.length > 2 && parts.slice(1).every(p => p.length <= speech.MAX_PIECE + 10), 'a long run without sentence ends is cut (≤ MAX_PIECE)', parts.map(p => p.length).join(','));
+    parts = streamed('😉');
+    ok(parts.length === 0, 'nothing sayable → nothing to speak');
+
+    // the speaker: order, concurrency, a failed piece
+    const synthLog = []; let live = 0, peak = 0;
+    const synth = async (conf, text) => { live++; peak = Math.max(peak, live); synthLog.push(text); await new Promise(r => setTimeout(r, text.includes('איטי') ? 60 : 5)); live--; if (text.includes('נכשל')) { const e = new Error('nope'); e.status = 500; throw e; } return Buffer.from(text); };
+    const heardOrder = []; const errs = [];
+    const sp = speech.speaker({ speech: SPEECH, synth, onAudio: a => heardOrder.push([a.seq, a.data.toString()]), onError: (e, seq) => errs.push(seq) });
+    for (const t of ['איטי ראשון', 'שני', 'נכשל שלישי', 'רביעי', 'חמישי']) sp.say(t);
+    await sp.done();
+    ok(heardOrder.map(x => x[0]).join(',') === '0,1,3,4' && heardOrder[0][1] === 'איטי ראשון', 'audio comes out in order even when a later piece is ready first', JSON.stringify(heardOrder));
+    ok(errs.join(',') === '2', 'a failed piece is skipped and named; the rest still play');
+    ok(peak <= 2, 'at most 2 voice calls at once', `peak ${peak}`);
+    const sp0 = speech.speaker({ speech: SPEECH, synth, onAudio: () => {} });
+    await sp0.done();
+    ok(true, 'done() with nothing said returns at once');
+
+    // the daily cap
+    speech.allowance.reset();
+    ok(speech.allowance.take('p', 'v1', 2) && speech.allowance.take('p', 'v1', 2) && !speech.allowance.take('p', 'v1', 2), 'the cap: 2 a day, the third is refused');
+    ok(speech.allowance.take('p', 'v2', 2) && speech.allowance.take('other', 'v1', 2), 'per visitor and per page');
+    speech.allowance.day = '2000-01-01';
+    ok(speech.allowance.take('p', 'v1', 2), 'a new day starts again');
+    speech.allowance.reset();
+
+    // ElevenLabs request shape + /chat with a recording, end to end
+    const tts = [];
+    global.fetch = async (url, init = {}) => {
+      if (String(url).startsWith('http://127.0.0.1')) return realFetch(url, init);
+      const body = JSON.parse(init.body);
+      tts.push({ url: String(url), headers: init.headers, body });
+      if (tts.failWith) return new Response(JSON.stringify({ detail: { message: 'quota_exceeded' } }), { status: tts.failWith });
+      return new Response(Buffer.from(`MP3:${body.text}`), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+    };
+    const spokenChat = async (pageName, visitorId, audio = 'fake-webm-bytes', mime = 'audio/webm;codecs=opus') => {
+      const form = new FormData();
+      form.append('page', pageName); form.append('visitorId', visitorId);
+      form.append('audio', new Blob([audio], { type: mime }), 'rec.webm');
+      const res = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', body: form });
+      const raw = await res.text();
+      return { status: res.status, raw, evs: raw.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5))) };
+    };
+    j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/ido`)).json();
+    ok(j.speech === true, '/pages/ido says speech is on');
+    j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/textonly`)).json();
+    ok(j.speech === false, '/pages for a page without a voice: speech off');
+
+    runtime.script = talkerTurn(['[בחיוך]\n', 'היי עידו, ', 'הנה הסקירה. ', 'יש ', 'שלושה דברים.\n\n', 'ראשון 😉 ', 'https://x.y ', 'וזהו.']);
+    stt.calls.length = 0; tts.length = 0;
+    let sc = await spokenChat('ido', 'visitor-abc-123');
+    const types = sc.evs.map(e => e.type);
+    ok(sc.status === 200 && stt.calls.length === 1 && stt.calls[0].name === 'voice.webm' && stt.calls[0].mime === 'audio/webm', 'the recording goes through our speech-to-text (transcribeWithOpenAI)', JSON.stringify(stt.calls));
+    ok(types[0] === 'heard' && sc.evs[0].text === 'מה חדש בשוק?', 'first event: the words we heard');
+    ok(sc.evs[1].type === 'speech' && sc.evs[1].on === true, 'then: speech is on');
+    ok(runtime.posts[runtime.posts.length - 1].body.userMessage === 'מה חדש בשוק?', 'the heard words run the same turn as typed text');
+    ok(sc.evs.filter(e => e.type === 'text').map(e => e.text).join('').includes('היי עידו, הנה הסקירה.'), 'the written answer streams exactly as for typed text');
+    const audios = sc.evs.filter(e => e.type === 'audio');
+    const spokenTexts = audios.map(a => Buffer.from(a.data, 'base64').toString());
+    ok(audios.length >= 2 && audios.every((a, i) => a.seq === i && a.mime === 'audio/mpeg'), 'audio pieces arrive in order, base64 mp3', audios.map(a => a.seq).join(','));
+    ok(spokenTexts[0] === 'MP3:... היי אידו, הנה הסקירה.', 'the first piece is the first sentence, with the lead and the pronunciation', JSON.stringify(spokenTexts[0]));
+    ok(!spokenTexts.join(' ').match(/בחיוך|😉|https?:/), 'nothing that shouldn\'t be read reaches the voice', JSON.stringify(spokenTexts));
+    ok(types.lastIndexOf('audio') < types.indexOf('done') && sc.evs[sc.evs.length - 1].type === 'done', 'done comes after the last audio');
+    const doneEv = sc.evs[sc.evs.length - 1];
+    ok(doneEv.timing && doneEv.timing.firstAudioMs >= doneEv.timing.firstTextMs && doneEv.timing.heardMs >= 0 && doneEv.timing.pieces === audios.length, 'done carries the timing (heard, first text, first audio, pieces)', JSON.stringify(doneEv.timing));
+    ok(tts[0].url === 'https://api.elevenlabs.io/v1/text-to-speech/s0T0DT6EAPeX57MQpn3I?output_format=mp3_44100_96' && tts[0].body.model_id === 'eleven_v4_turbo' && tts[0].body.language_code === 'he', 'ElevenLabs: the page\'s voice, model and language');
+    ok(tts[0].headers['xi-api-key'] === process.env.ELEVENLABS_API_KEY && !sc.raw.includes('TEST-KEY'), 'the key goes only to ElevenLabs, never to the page');
+
+    tts.length = 0;
+    runtime.script = talkerTurn(['תשובה ', 'בכתב.']);
+    const typed = await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'ido', visitorId: 'visitor-abc-123', text: 'שאלה בכתב' }) })).text();
+    ok(!/"type":"(audio|speech|heard)"/.test(typed) && tts.length === 0 && /"type":"done"/.test(typed), 'a typed message is answered in writing only (no voice calls)');
+
+    runtime.script = talkerTurn(['היי. ', 'עוד משפט.']);
+    sc = await spokenChat('textonly', 'visitor-abc-123');
+    ok(sc.evs[1].type === 'speech' && sc.evs[1].on === false && sc.evs[1].reason === 'off' && !sc.evs.some(e => e.type === 'audio') && sc.evs.some(e => e.type === 'text'), 'a page without a voice: heard + written answer, speech off');
+
+    speech.allowance.reset();
+    const capped = [];
+    for (let i = 0; i < 3; i++) capped.push(await spokenChat('capped', 'visitor-cap-0001'));
+    ok(capped[0].evs[1].on && capped[1].evs[1].on && capped[2].evs[1].on === false && capped[2].evs[1].reason === 'limit', 'the daily cap: the third spoken answer that day is not spoken');
+    ok(!capped[2].evs.some(e => e.type === 'audio') && capped[2].evs.some(e => e.type === 'text') && capped[2].evs[capped[2].evs.length - 1].type === 'done', 'over the cap the answer is still written');
+    ok((await spokenChat('capped', 'visitor-cap-0002')).evs[1].on === true, 'another visitor still gets spoken answers');
+
+    runtime.script = talkerTurn(['משפט ראשון כאן. ', 'משפט שני כאן.\n', 'משפט שלישי.']);
+    tts.length = 0; tts.failWith = 402;
+    sc = await spokenChat('ido', 'visitor-abc-123');
+    delete tts.failWith;
+    ok(!sc.evs.some(e => e.type === 'audio') && sc.evs.some(e => e.type === 'text') && sc.evs[sc.evs.length - 1].type === 'done', 'no credit at ElevenLabs: the answer is still written and the stream ends');
+    ok(tts.length <= 2, 'after a refused key / no credit the voice stops trying', `calls ${tts.length}`);
+
+    stt.answer = () => '   ';
+    sc = await spokenChat('ido', 'visitor-abc-123');
+    ok(sc.evs.length === 1 && sc.evs[0].type === 'error' && sc.evs[0].code === 'not_heard', 'nothing heard → one clear error, no turn');
+    stt.answer = () => { throw new Error('whisper down'); };
+    sc = await spokenChat('ido', 'visitor-abc-123');
+    ok(sc.evs[0].type === 'error' && !/whisper/.test(sc.raw), 'speech-to-text failing → the same error, no internals');
+    stt.answer = () => 'מה חדש בשוק?';
+    sc = await spokenChat('ido', 'visitor-abc-123', 'x', 'audio/mp4');
+    ok(stt.calls[stt.calls.length - 1].name === 'voice.mp4', 'Safari\'s audio/mp4 is read as .mp4');
+    const empty = await spokenChat('ido', 'visitor-abc-123', '');
+    ok(empty.status === 400, 'an empty recording is refused');
+    const big = await spokenChat('ido', 'visitor-abc-123', Buffer.alloc(8 * 1024 * 1024 + 10));
+    ok(big.status === 413, 'a recording over 8 MB is refused (413)');
+    global.fetch = realFetch;
 
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');

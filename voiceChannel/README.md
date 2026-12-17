@@ -22,6 +22,7 @@ The Lybi agent is the brain: memory, Cortex and history stay in Lybi. ElevenLabs
 | `sessionToken.js` | the signed voice session: which agent and which conversation a call belongs to |
 | `providers.js` | ElevenLabs alone (WebRTC token) or HeyGen LiveAvatar LITE + its ElevenLabs connector (LiveKit room). Swapped in config |
 | `config.js` | everything from env (below) |
+| `speech.js` | spoken answers on the page's own chat (turn by turn, no live session): what may be read aloud, cutting the stream into pieces, ElevenLabs text-to-speech, audio in order, the per-visitor daily cap |
 
 Doors: `access/manifest.js` (all public; the lock is the secret plus the signed session). Mounted in `server.js` after the JSON parser.
 Battery (offline): `node scripts/test-voice-channel.js`.
@@ -34,8 +35,34 @@ Battery (offline): `node scripts/test-voice-channel.js`.
 - `VOICE_PAGES`: JSON, one entry per page:
   ```json
   { "ido": { "slug": "lybi-for-ido-welcome", "provider": "liveavatar", "elevenAgentId": "agent_...",
-             "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 } } }
+             "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 },
+             "speech": { "voiceId": "s0T0DT6EAPeX57MQpn3I", "model": "eleven_v4_turbo", "language": "he",
+                         "dailyAnswers": 30, "say": { "עידו": "אידו", "פיד חדשות": "feed חדשות" } } } }
   ```
+  `speech` (optional) turns on spoken answers for the page chat; it only needs an `ELEVENLABS_API_KEY` with text-to-speech permission. Changing the voice or the model is a config change.
+
+## Spoken answers on the page chat (`speech`)
+
+Turn by turn, no live session: the visitor records, the server answers in writing exactly as for typed text, and speaks the answer as it is written.
+
+```
+POST /api/voice/chat  multipart { page, visitorId, audio }
+  → speech-to-text (transcriptionService.transcribeWithOpenAI, the one WhatsApp voice notes use)
+  → { type:'heard', text }, { type:'speech', on }           on:false + reason 'off' | 'limit'
+  → the same turn as typed text (turn.js), { type:'text' } pieces as they stream
+  → each piece of the answer → ElevenLabs TTS → { type:'audio', seq, mime, data(base64 mp3) }, in order
+  → { type:'done', conversationId, timing:{ heardMs, firstTextMs, firstAudioMs, doneMs, pieces } }
+```
+
+- **Pieces.** The first piece is the first complete sentence, so she starts speaking while the agent is still writing. After that come whole paragraphs or up to ~320 characters, because the text runs far ahead of the voice. At most 2 voice calls run at once, and the audio is handed out in order.
+- **Not read aloud:** `[stage directions]`, links, e-mail addresses, emoji, markdown, list bullets and numbers.
+- **Pronunciation (`say`).** A table from the written word or phrase to the spelling the voice gets, matched whole, also behind a Hebrew prefix letter.
+  - Use a phrase when the bare word is ambiguous: "פיד חדשות" changes, but "יאיר לפיד" doesn't.
+  - Each piece also gets a "..." lead, because `eleven_v4_turbo` often swallows the first word of an audio.
+  - There is no general fix for ב/כ/פ (dagesh/rafe) on words we can't list. The model reads text without vowel marks.
+- **Daily cap.** `dailyAnswers` spoken answers per visitor per UTC day, counted in memory per server instance. It's a safety net against a loop, nothing more. Over the cap the answer is still written.
+- **Failures.** A refused key or no credit stops the voice for the rest of that answer, while the text goes on. Other failed pieces are skipped. Typed messages are never spoken.
+- **Models.** Only `eleven_v3` and `eleven_v4_turbo` accept Hebrew. `eleven_v4_turbo` takes ~1.2 s per sentence; v3 takes ~5 s and misread more in our tests.
 
 ## Setting up the ElevenLabs Agent (once, in its dashboard)
 

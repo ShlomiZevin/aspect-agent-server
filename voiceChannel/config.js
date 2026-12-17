@@ -13,14 +13,23 @@
  *         "slug": "lybi-for-ido-welcome",          // the Lybi agent that answers
  *         "provider": "liveavatar" | "elevenlabs" | null,  // who draws / plays the voice (null: text chat only)
  *         "elevenAgentId": "agent_...",             // the ElevenLabs Agent (its LLM = our /llm)
- *         "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 }
+ *         "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 },
+ *         "speech": {                               // spoken answers on the page's own chat (speech.js)
+ *           "voiceId": "s0T0DT6EAPeX57MQpn3I",      // ElevenLabs voice (Danit)
+ *           "model": "eleven_v4_turbo",             // ElevenLabs TTS model (must speak `language`)
+ *           "language": "he",
+ *           "dailyAnswers": 30,                     // spoken answers per visitor per day
+ *           "say": { "עידו": "אידו" }               // pronunciation: written → spoken spelling
+ *         }
  *       }
  *     }
+ *   No "speech" (or no ELEVENLABS_API_KEY) = answers are written only.
  *   A page is a public name (it is in the page's own code); everything that
  *   costs money or names a key stays here.
  */
 
 const PROVIDERS = ['elevenlabs', 'liveavatar'];
+const DEFAULT_DAILY_ANSWERS = 30;
 
 function secret() {
   const s = process.env.VOICE_LLM_SECRET;
@@ -49,9 +58,27 @@ function pages() {
     if (provider && (typeof p.elevenAgentId !== 'string' || !p.elevenAgentId)) { problems.push(`page "${name}": elevenAgentId is missing`); continue; }
     const la = p.liveAvatar || {};
     if (provider === 'liveavatar' && (!la.avatarId || !la.secretId)) { problems.push(`page "${name}": liveAvatar.avatarId and liveAvatar.secretId are needed`); continue; }
+    let speech = null;
+    if (p.speech !== undefined && p.speech !== null) {
+      const s = p.speech;
+      if (!s || typeof s !== 'object' || !/^[A-Za-z0-9]{8,40}$/.test(s.voiceId || '')) { problems.push(`page "${name}": speech.voiceId is missing or not a voice id`); continue; }
+      if (typeof s.model !== 'string' || !/^[a-z0-9_]{3,60}$/.test(s.model)) { problems.push(`page "${name}": speech.model is missing`); continue; }
+      const say = {};
+      if (s.say && typeof s.say === 'object' && !Array.isArray(s.say)) {
+        for (const [w, v] of Object.entries(s.say)) if (w && typeof v === 'string') say[w] = v;
+      }
+      speech = {
+        voiceId: s.voiceId,
+        model: s.model,
+        language: typeof s.language === 'string' && /^[a-z]{2}$/.test(s.language) ? s.language : 'he',
+        dailyAnswers: Number.isInteger(s.dailyAnswers) && s.dailyAnswers > 0 ? s.dailyAnswers : DEFAULT_DAILY_ANSWERS,
+        say,
+      };
+    }
     out[name] = {
       name,
       slug: p.slug,
+      speech,
       provider,
       elevenAgentId: provider ? p.elevenAgentId : null,
       liveAvatar: provider === 'liveavatar'
@@ -71,4 +98,9 @@ function keyOf(provider) {
   return typeof k === 'string' && k.trim() ? k.trim() : null;
 }
 
-module.exports = { PROVIDERS, secret, enabled, pages, page, keyOf };
+/** The page's spoken answers, when they can run: page.speech and the ElevenLabs key. */
+function speechOf(page) {
+  return page && page.speech && keyOf('elevenlabs') ? page.speech : null;
+}
+
+module.exports = { PROVIDERS, DEFAULT_DAILY_ANSWERS, secret, enabled, pages, page, keyOf, speechOf };
