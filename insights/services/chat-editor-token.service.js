@@ -80,4 +80,58 @@ async function verify(datasetId, token) {
   return person;
 }
 
-module.exports = { issue, verify, isOpen, MODULE_ID };
+// ── one link for every client (Aspect's own people) ─────────────────────────
+//
+// Shlomi, 2026-12-17: Itzik gets ONE short link for every client's screen and
+// says which client in the conversation; clients will later get their own
+// per-client links (above). Same HMAC idea, short on purpose:
+//
+//   <name>-<10 letters/digits of hmac(platformSecret, "chat-editor-all\n" + name)>
+//
+// The platform secret is a provider_config row, made on the first issue. A new
+// secret voids every all-clients link at once; there is no per-link revoke.
+
+const db = require('../../services/db.pg');
+const { providerConfig } = require('../../db/schema');
+const { eq } = require('drizzle-orm');
+
+const ALL_KEY = 'chat_editor_all_secret';
+const NAME_RE = /^[a-z][a-z0-9]{0,19}$/;
+// No look-alikes (0/O, 1/l/I), so a link read aloud or retyped still works. 10 of 56 ≈ 58 bits.
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+
+async function allSecret({ create }) {
+  const drizzle = db.getDrizzle();
+  const read = async () => (await drizzle.select().from(providerConfig).where(eq(providerConfig.key, ALL_KEY)).limit(1))[0]?.value || null;
+  const found = await read();
+  if (found || !create) return found;
+  await drizzle.insert(providerConfig).values({ key: ALL_KEY, value: b64url(crypto.randomBytes(32)) }).onConflictDoNothing().returning({ key: providerConfig.key });
+  return read(); // two first issues racing: only the row that landed is real
+}
+
+function shortSign(secret, name) {
+  const digest = crypto.createHmac('sha256', secret).update(`${MODULE_ID}-all\n${name}`).digest();
+  return [...digest.subarray(0, 10)].map(b => ALPHABET[b % ALPHABET.length]).join('');
+}
+
+async function issueForAll(person) {
+  const name = String(person || '').trim().toLowerCase();
+  if (!NAME_RE.test(name)) {
+    throw Object.assign(new Error('The name in an all-clients link is one word in Latin letters, e.g. "itzik".'), { status: 400 });
+  }
+  return `${name}-${shortSign(await allSecret({ create: true }), name)}`;
+}
+
+/** @returns {Promise<string|null>} the person ("Itzik"), or null when malformed or forged. */
+async function verifyForAll(token) {
+  const m = /^([a-z][a-z0-9]{0,19})-([A-Za-z0-9]{10})$/.exec(String(token || ''));
+  if (!m) return null;
+  const secret = await allSecret({ create: false });
+  if (!secret) return null;
+  const expected = Buffer.from(shortSign(secret, m[1]));
+  const given = Buffer.from(m[2]);
+  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return null;
+  return m[1][0].toUpperCase() + m[1].slice(1);
+}
+
+module.exports = { issue, verify, isOpen, issueForAll, verifyForAll, MODULE_ID };

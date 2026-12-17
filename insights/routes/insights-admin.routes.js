@@ -13,7 +13,8 @@
  *   GET  /api/admin/intelligence/datasets/:id/versions/:section     — version history for one section ('config' | 'prompts'), newest first — see intelligence-config.service.js
  *   POST /api/admin/intelligence/datasets/:id/versions/:section/:savedAt/restore — restores a past version of that section (itself snapshotted first, so undoable)
  *   DELETE /api/admin/intelligence/datasets/:id/versions/:section/:savedAt — removes one version entry (doesn't touch the live config)
- *   POST /api/admin/intelligence/datasets/:id/chat-editor-link       — a named person's link to edit the chat welcome screen with their own AI (task #127)
+ *   POST /api/admin/intelligence/datasets/:id/chat-editor-link       — a named person's link to edit the chat welcome screen with their own AI (task #127; super-admin)
+ *   POST /api/admin/intelligence/chat-editor-link                    — the same for EVERY client on one short link, for Aspect's own people (super-admin)
  *   POST /api/admin/intelligence/datasets/:id/generate-description — introspects the real DB schema and drafts a plain-language dataModelDescription (not saved — caller reviews then PUTs it)
  *   POST /api/admin/intelligence/datasets/:id/generate-example-prompt — proposes one new example/hero-chip prompt, distinct from the ones already listed (not saved — caller reviews then adds it)
  *   GET  /api/admin/intelligence/datasets/:id/insights             — full generated-insight list for monitoring/cleanup, across every user session
@@ -38,6 +39,7 @@ const intelligenceConfigService = require('../services/intelligence-config.servi
 const chatWelcome = require('../services/chat-welcome.service');
 const chatEditorTokens = require('../services/chat-editor-token.service');
 const chatEditorRoutes = require('./chat-editor-mcp.routes');
+const { requireSuperAdmin } = require('../../services/super-admin');
 const investigationService = require('../services/investigation.service');
 const datasetActivityService = require('../services/dataset-activity.service');
 const schemaDescriptorService = require('../../services/schema-descriptor.service');
@@ -212,7 +214,9 @@ router.put('/datasets/:id', async (req, res) => {
  * under that name. The link is on the public site (Hosting proxies it), never
  * the backend's address.
  */
-router.post('/datasets/:id/chat-editor-link', async (req, res) => {
+// A link is an editing key, so issuing one needs the super-admin key (the
+// admin page sends it once unlocked) — the rest of this router is open.
+router.post('/datasets/:id/chat-editor-link', requireSuperAdmin, async (req, res) => {
   try {
     if (!registry.get(req.params.id)) return res.status(404).json({ error: `Unknown dataset: ${req.params.id}` });
     if (!await chatEditorTokens.isOpen(req.params.id)) {
@@ -222,6 +226,16 @@ router.post('/datasets/:id/chat-editor-link', async (req, res) => {
     res.json({ url: chatEditorRoutes.linkFor(req, req.params.id, token) });
   } catch (err) {
     handleError(res, err, 'chat editor link');
+  }
+});
+
+/** One short link for every client's screen (Shlomi, 2026-12-17: Itzik names the client in the conversation). */
+router.post('/chat-editor-link', requireSuperAdmin, async (req, res) => {
+  try {
+    const token = await chatEditorTokens.issueForAll(req.body?.person);
+    res.json({ url: chatEditorRoutes.allClientsLinkFor(req, token) });
+  } catch (err) {
+    handleError(res, err, 'chat editor link (all clients)');
   }
 });
 

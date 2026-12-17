@@ -240,6 +240,8 @@ app.use('/intelligence', require('./otto/routes/mcp.routes'));
 // Data Chat tabs and quick questions. Same shape as the door above, own module
 // `chat-editor`. See insights/routes/chat-editor-mcp.routes.js.
 app.use('/intelligence', require('./insights/routes/chat-editor-mcp.routes'));
+// The same editor for every client on one short link (Aspect's own people).
+app.use('/chat-mcp', require('./insights/routes/chat-editor-mcp.routes').allClients);
 app.use('/intelligence', require('./otto/routes/mcp.routes').errorHandler);
 
 // Readable, keyless data-file URLs: /<client>/intelligence/data/<name>

@@ -146,19 +146,76 @@ function view(config) {
     shownInChat: categories.filter(c => c.questions.length).map(c => c.id),
     // Saved empty from the Settings page: the chat then shows its built-in tiles, not these tabs.
     ...(empty ? { notice: 'No questions are saved, so the chat shows its built-in questions instead of these categories. Adding a question brings the categories back.' } : {}),
+    ...(config.notEditedYet ? { notice: 'Nobody has edited this screen yet: this is how it shows today. The first change saves it; nothing else on it moves.' } : {}),
     limits: { categories: LIMITS.categories, questionsPerCategory: LIMITS.perCategory, categoryTitle: LIMITS.title, label: LIMITS.label, question: LIMITS.question },
   };
 }
 
+// ── a client's screen before anyone edited it ───────────────────────────────
+
+// Until a client's screen is edited, its tiles are the agent's built-in ones,
+// written in the client app's code (src/agents/<slug>.config.ts). The client
+// exports them, already under the tabs they show under, with
+// scripts/export-chat-welcome.cjs; re-export when an agent's built-in tiles change.
+const BUILTIN = require('./chat-welcome-builtin.json');
+
+const WORLDS = ['sales', 'inventory', 'customers', 'general'];
+// The client's chatWorlds.ts WORLD_WORDS, copied: it picks the tab of a saved
+// tile while a client has no tabs of its own. The battery checks the two agree.
+const WORLD_WORDS = [
+  ['general', /רווח והפסד|מאזן|תזרים|הוצאות תפעול|profit (&|and) loss|p&l|balance sheet|cash ?flow|operating cost/],
+  ['customers', /לקוח|מועדון|נטיש|customer|club|member|churn|loyal/],
+  ['inventory', /מלאי(?![םת])|הזמנות דחופות|הזמנות רכש|העבר|רכש|חוסר|איטי|ספק|stock|inventor|reorder|transfer|purchas|slow|supplier|shortage/],
+  ['sales', /מכיר|נמכר|רווח|הכנס|סל |מבצע|קופון|סניפ|השוואה|sales|sell|revenue|profit|margin|basket|promotion|coupon|branch|store|year over year|ytd|top products/],
+];
+
+function worldOf(q) {
+  if (WORLDS.includes(q.world)) return q.world;
+  const parts = [q.text, q.question];
+  for (const loc of Object.values(q.i18n && typeof q.i18n === 'object' ? q.i18n : {})) parts.push(loc?.text, loc?.question);
+  const words = parts.filter(Boolean).join(' ').toLowerCase();
+  return WORLD_WORDS.find(([, re]) => re.test(words))?.[0] ?? 'general';
+}
+
+/** Same tile, same id on every read — the AI reads ids and writes with them in the next call. */
+const stableId = (datasetId, i, q) => `q-${crypto.createHash('sha1').update(`${datasetId}\n${i}\n${q.text}\n${q.question}`).digest('hex').slice(0, 8)}`;
+
+/**
+ * The screen as it shows today, as editable tabs — the same thing the admin
+ * page's "Make the tabs editable" saves (client chatWorlds.ts
+ * startTabsFromScreen): the client's saved tiles if it has any, else the
+ * agent's built-in ones. null = the client shows no tiles at all.
+ */
+function startingScreen(datasetId, config) {
+  const saved = config.quickQuestions || [];
+  const start = saved.length
+    ? (() => {
+      const worlds = saved.map(worldOf);
+      return {
+        chatCategories: WORLDS.filter(w => worlds.includes(w)).map(w => ({ id: w, title: BUILTIN._worldTitles[w].en, i18n: { he: { title: BUILTIN._worldTitles[w].he } } })),
+        quickQuestions: saved.map((q, i) => { const { world, ...rest } = q; return { ...rest, category: worlds[i] }; }),
+      };
+    })()
+    : BUILTIN[datasetId] && { chatCategories: BUILTIN[datasetId].chatCategories, quickQuestions: BUILTIN[datasetId].quickQuestions };
+  if (!start?.quickQuestions?.length) return null;
+  return { ...start, quickQuestions: start.quickQuestions.map((q, i) => ({ ...q, id: ID_RE.test(str(q.id)) ? q.id : stableId(datasetId, i, q) })) };
+}
+
 // ── MCP operations (strict) ─────────────────────────────────────────────────
 
+/**
+ * The client's screen to edit. One never edited before is shown as it is
+ * today, and the first change saves it together with that change (the version
+ * the AI read is still the stored one, so the write is pinned as usual) —
+ * nothing on the screen moves until someone changes something.
+ */
 async function load(datasetId) {
   const config = await intelligenceConfigService.getConfig(datasetId);
   if (!config) throw fail(404, `There is no Intelligence Center client called '${datasetId}'.`);
-  if (!config.chatCategories?.length) {
-    throw fail(409, 'This account\'s chat welcome screen has not been moved to editable categories yet. Ask your Aspect contact to start it; nothing can be changed here until then.');
-  }
-  return config;
+  if (config.chatCategories?.length) return config;
+  const start = startingScreen(datasetId, config);
+  if (!start) throw fail(404, `'${datasetId}' shows no quick questions on its chat welcome screen, so there is nothing here to edit.`);
+  return { ...config, ...normalize(start.quickQuestions, start.chatCategories), notEditedYet: true };
 }
 
 function needVersion(version) {
@@ -456,4 +513,4 @@ const ops = {
   },
 };
 
-module.exports = { LIMITS, normalize, view, ops };
+module.exports = { LIMITS, normalize, view, ops, worldOf, startingScreen };

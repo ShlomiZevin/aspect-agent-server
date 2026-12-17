@@ -2,7 +2,8 @@
 
 A named person edits a client's **Data Chat welcome screen** — its tabs ("categories")
 and the quick-question tiles in them — by talking to their **own AI** (Claude.ai, ChatGPT,
-Claude Desktop, Cursor, Claude Code) through an MCP connector. First user: Itzik, for Bigud.
+Claude Desktop, Cursor, Claude Code) through an MCP connector. First user: Itzik, on ONE
+short link for every client (Shlomi, 2026-12-17: he names the client in the conversation).
 
 ## What it changes, and what it does not
 
@@ -22,13 +23,33 @@ Claude Desktop, Cursor, Claude Code) through an MCP connector. First user: Itzik
 | MCP server + text guide at `/intelligence/:slug/chat-mcp/:token` | `insights/routes/chat-editor-mcp.routes.js` |
 | Personal links: HMAC over (purpose, slug, person), secret in the module binding | `insights/services/chat-editor-token.service.js` |
 | Module switch `chat-editor` (kind `app`): on = links work, off = every link stops | `modules/chat-editor/module.js` |
-| Link issuing: `POST /api/admin/intelligence/datasets/:id/chat-editor-link {person}` | `insights/routes/insights-admin.routes.js` |
+| Link issuing (super-admin key): one client `POST /api/admin/intelligence/datasets/:id/chat-editor-link {person}`; every client `POST /api/admin/intelligence/chat-editor-link {person}` | `insights/routes/insights-admin.routes.js` |
+| Every client's screen as it shows before any edit (built-in tiles, already under their tabs) — generated, re-export when an agent's built-in tiles change: client `node scripts/export-chat-welcome.cjs <slugs...> > ../aspect-agent-server/insights/services/chat-welcome-builtin.json` | `insights/services/chat-welcome-builtin.json` |
 | Tabs on the screen (own tabs, else the 4 guessed worlds) | client `src/components/intelligence/chatWorlds.ts`, `ChatWelcome.tsx` |
 | "Make the tabs editable" + Tab column + link card | client `IntelligenceAdmin.tsx` (Chat Quick Questions page) |
 | Tab column for the client's own Settings page | client `Settings/SettingsPage.tsx` |
 | Public path proxied by Firebase Hosting (backend address never handed out) | client `scripts/firebase-aspect-config.cjs` |
 
-## Turning it on for a client
+## Two kinds of link
+
+| | All clients (Aspect's own people) | One client (the client's own people, later) |
+|---|---|---|
+| Path | `/chat-mcp/<name>-<10 letters>` (e.g. `/chat-mcp/itzik-…`) | `/intelligence/<slug>/chat-mcp/<token>` |
+| Tools | the 13 below, each taking `client` (id or name, EN or HE), + `list_clients` | the 13 below |
+| Gate | signed link only (platform secret, provider_config `chat_editor_all_secret`) | signed link + module `chat-editor` on for that client |
+| Revoke | new platform secret = every all-clients link stops | module off, or a new client secret |
+
+The name in an all-clients link is one Latin word (`itzik`); changes are recorded as `Itzik`.
+
+## A screen nobody edited yet
+
+Shown as it is today: the client's saved tiles (tabs picked from their words, the server's
+copy of `worldOf`, checked against the client's by the battery) or else the agent's built-in
+tiles from the generated file. Ids are stable between reads. The first change saves that
+screen together with the change — nothing else on it moves. Its never-edited state is not a
+restorable version (undo the first change by reversing it).
+
+## Turning it on for a client (one-client links)
 
 1. Admin > Intelligence > the client > Chat Quick Questions > **Make the tabs editable**.
    Today's screen is saved as the client's own tabs — same tabs, same order, every tile where
@@ -38,7 +59,7 @@ Claude Desktop, Cursor, Claude Code) through an MCP connector. First user: Itzik
 3. Same page > **Edit with your own AI** > the person's name > Create link. Send it privately.
    The person adds it once as a custom connector (no auth).
 
-Until step 1, the MCP refuses edits with a sentence ("not moved to editable categories yet").
+Step 1 is optional: without it the first MCP change does the same.
 
 ## Tools
 

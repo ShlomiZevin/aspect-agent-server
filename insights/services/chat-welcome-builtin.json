@@ -1,0 +1,1496 @@
+{
+  "_worldTitles": {
+    "sales": {
+      "en": "Sales & profitability",
+      "he": "מכירות ורווחיות"
+    },
+    "inventory": {
+      "en": "Inventory",
+      "he": "מלאי"
+    },
+    "customers": {
+      "en": "Customers & loyalty clubs",
+      "he": "לקוחות ומועדוני לקוחות"
+    },
+    "general": {
+      "en": "General",
+      "he": "כללי"
+    }
+  },
+  "hypertoy": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue This Month",
+        "question": "What is total revenue and profit this month (record_type=מכירות)?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות החודש",
+            "question": "מה סך ההכנסות והרווח החודש (record_type=מכירות)?"
+          }
+        }
+      },
+      {
+        "icon": "🏆",
+        "text": "Top Products",
+        "question": "Top 10 best-selling products this year by quantity, with revenue and profit",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוצרים מובילים",
+            "question": "טופ 10 מוצרים נמכרים השנה לפי כמות, עם הכנסה ורווח"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Stores",
+        "question": "Top 10 stores by total sales revenue",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סניפים מובילים",
+            "question": "טופ 10 סניפים לפי הכנסות מכירה"
+          }
+        }
+      },
+      {
+        "icon": "📊",
+        "text": "Profit Margin",
+        "question": "Overall profit margin (profit / sales) for sales transactions",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "שולי רווח",
+            "question": "שולי הרווח הכוללים (רווח / מכירות) על עסקאות מכירה"
+          }
+        }
+      },
+      {
+        "icon": "🎯",
+        "text": "Targets vs Actual",
+        "question": "Compare sales targets vs actual revenue by month and store",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "יעדים מול בפועל",
+            "question": "השווה יעדי מכירות מול בפועל לפי חודש וסניף"
+          }
+        }
+      },
+      {
+        "icon": "👤",
+        "text": "Top Cashiers",
+        "question": "Top 10 cashiers by total sales",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "קופאים מובילים",
+            "question": "טופ 10 קופאים לפי סך מכירות"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Warehouse 500 Stock",
+        "question": "Top SKUs by inventory value at warehouse 500",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מלאי במחסן 500",
+            "question": "מוצרים מובילים לפי ערך מלאי במחסן 500"
+          }
+        }
+      },
+      {
+        "icon": "🤝",
+        "text": "Cost vs Sister Brands",
+        "question": "Largest cost gaps between Hyper Toy and sister brands (The Stock, Pirat)",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "עלות מול בריידים אחרים",
+            "question": "הפערים הגדולים בעלות בין היפר טוי לבין הסטוק ופיראט"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "inventory"
+    ]
+  },
+  "zer4u": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Sales Overview",
+        "question": "What are my total sales this month?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סקירת מכירות",
+            "question": "מה סך המכירות החודש?"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Top Products",
+        "question": "Which products are selling the most?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוצרים מובילים",
+            "question": "אילו מוצרים נמכרים הכי הרבה?"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Store Performance",
+        "question": "Show me performance by store",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "ביצועי חנות",
+            "question": "הראה לי ביצועים לפי חנות"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Inventory Check",
+        "question": "What is the current inventory status?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "בדיקת מלאי",
+            "question": "מה מצב המלאי הנוכחי?"
+          }
+        }
+      },
+      {
+        "icon": "👥",
+        "text": "Top Customers",
+        "question": "Who are my top customers?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "לקוחות מובילים",
+            "question": "מי הלקוחות המובילים שלי?"
+          }
+        }
+      },
+      {
+        "icon": "📊",
+        "text": "YoY Comparison",
+        "question": "Compare this month to the same month last year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "השוואה שנתית",
+            "question": "השווה את החודש הזה לאותו חודש בשנה שעברה"
+          }
+        }
+      },
+      {
+        "icon": "💡",
+        "text": "How to Save Money",
+        "question": "Based on my data, how can I reduce costs and improve profitability?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "איך לחסוך",
+            "question": "על סמך הנתונים שלי, איך אני יכול להפחית עלויות ולשפר רווחיות?"
+          }
+        }
+      },
+      {
+        "icon": "⚠️",
+        "text": "Inventory Issues",
+        "question": "Show me products with inventory problems",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "בעיות מלאי",
+            "question": "הראה לי מוצרים עם בעיות מלאי"
+          }
+        }
+      },
+      {
+        "icon": "🎯",
+        "text": "Targets vs Actual",
+        "question": "How are we doing against our targets?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "יעדים מול ביצועים",
+            "question": "איך אנחנו עומדים ביחס ליעדים?"
+          }
+        }
+      },
+      {
+        "icon": "🐌",
+        "text": "Slow Movers",
+        "question": "Show me slow-moving inventory",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מוצרים איטיים",
+            "question": "הראה לי מלאי שנע לאט"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      },
+      {
+        "id": "customers",
+        "title": "Customers & loyalty clubs",
+        "i18n": {
+          "he": {
+            "title": "לקוחות ומועדוני לקוחות"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "customers",
+      "sales",
+      "sales",
+      "inventory",
+      "general",
+      "inventory"
+    ]
+  },
+  "newdeli": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue Overview",
+        "question": "What is the total revenue this month?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סקירת הכנסות",
+            "question": "מה סך ההכנסות החודש?"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Branches",
+        "question": "Which branches have the highest revenue?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סניפים מובילים",
+            "question": "אילו סניפים הכניסו הכי הרבה?"
+          }
+        }
+      },
+      {
+        "icon": "📊",
+        "text": "Monthly Trend",
+        "question": "Show me revenue trend by month for the last year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה חודשית",
+            "question": "הראה לי את מגמת ההכנסות לפי חודש בשנה האחרונה"
+          }
+        }
+      },
+      {
+        "icon": "🚀",
+        "text": "Order Types",
+        "question": "What is the breakdown of order types (takeaway, delivery, dine-in)?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "סוגי הזמנות",
+            "question": "מה החלוקה בין טייק אווי, משלוח וישיבה?"
+          }
+        }
+      },
+      {
+        "icon": "🕐",
+        "text": "Peak Hours",
+        "question": "What are the busiest hours of the day?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "שעות שיא",
+            "question": "מה השעות העמוסות ביותר במהלך היום?"
+          }
+        }
+      },
+      {
+        "icon": "💳",
+        "text": "Payment Methods",
+        "question": "What is the split between cash and credit card payments?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "אמצעי תשלום",
+            "question": "מה החלוקה בין מזומן לאשראי?"
+          }
+        }
+      },
+      {
+        "icon": "📅",
+        "text": "Day of Week",
+        "question": "Which days of the week have the most orders?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "ימים בשבוע",
+            "question": "אילו ימים בשבוע יש הכי הרבה הזמנות?"
+          }
+        }
+      },
+      {
+        "icon": "🍔",
+        "text": "Top Items",
+        "question": "What are the most ordered dishes?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "מנות פופולריות",
+            "question": "מה המנות שהכי הרבה מזמינים?"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "general",
+      "general",
+      "general",
+      "general",
+      "general"
+    ]
+  },
+  "thestock": {
+    "quickQuestions": [
+      {
+        "icon": "👥",
+        "text": "Customer Count",
+        "question": "How many customers do we have in total?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "כמות לקוחות",
+            "question": "כמה לקוחות יש לנו בסך הכל?"
+          }
+        }
+      },
+      {
+        "icon": "💳",
+        "text": "Payment Methods",
+        "question": "Show payment totals grouped by payment_type",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "אמצעי תשלום",
+            "question": "הצג סכומי תשלום לפי סוג תשלום"
+          }
+        }
+      },
+      {
+        "icon": "🏙️",
+        "text": "Top Cities",
+        "question": "Which cities have the most customers?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "ערים מובילות",
+            "question": "באילו ערים יש הכי הרבה לקוחות?"
+          }
+        }
+      },
+      {
+        "icon": "🔄",
+        "text": "Refunds & Discounts",
+        "question": "What is the total of credits, refunds, and discounts?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "זיכויים והנחות",
+            "question": "מה סך הזיכויים, ההחזרים וההנחות?"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Top Suppliers",
+        "question": "Which suppliers have the most products in our catalog?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "ספקים מובילים",
+            "question": "אילו ספקים הכי הרבה פריטים בקטלוג?"
+          }
+        }
+      },
+      {
+        "icon": "🏷️",
+        "text": "Product Families",
+        "question": "Show the number of products per family",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "משפחות מוצר",
+            "question": "הצג את מספר המוצרים לפי משפחה"
+          }
+        }
+      },
+      {
+        "icon": "⚠️",
+        "text": "Negative C100 Stock",
+        "question": "Show SKUs with negative inventory at the C100 warehouse",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מלאי שלילי C100",
+            "question": "הצג מק\"טים עם מלאי שלילי במחסן C100"
+          }
+        }
+      },
+      {
+        "icon": "🎂",
+        "text": "Customer Ages",
+        "question": "What is the age distribution of our customers?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "גיל לקוחות",
+            "question": "מה התפלגות הגילאים של הלקוחות?"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      },
+      {
+        "id": "customers",
+        "title": "Customers & loyalty clubs",
+        "i18n": {
+          "he": {
+            "title": "לקוחות ומועדוני לקוחות"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "customers",
+      "general",
+      "customers",
+      "general",
+      "inventory",
+      "general",
+      "inventory",
+      "customers"
+    ]
+  },
+  "superhist": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue",
+        "question": "What is total order revenue over the loaded period, and how does it break down by week?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות",
+            "question": "מה סך ההכנסות מהזמנות בתקופה שנטענה, ואיך זה מתפלג לפי שבוע?"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Orders",
+        "question": "How many orders were placed, and what is the average order value?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "הזמנות",
+            "question": "כמה הזמנות בוצעו, ומה שווי ההזמנה הממוצעת?"
+          }
+        }
+      },
+      {
+        "icon": "🏆",
+        "text": "Top products",
+        "question": "What are the top 20 best-selling products by units, with their revenue?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוצרים מובילים",
+            "question": "מהם 20 המוצרים הנמכרים ביותר ביחידות, כולל ההכנסות מהם?"
+          }
+        }
+      },
+      {
+        "icon": "🤝",
+        "text": "Subsidy funded",
+        "question": "How much subsidy did the union fund, overall and on which products?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "סבסוד",
+            "question": "כמה סבסוד מימנה ההסתדרות, בסך הכל ועל אילו מוצרים?"
+          }
+        }
+      },
+      {
+        "icon": "👥",
+        "text": "Repeat members",
+        "question": "How many members ordered more than once, and how does their spend compare with one-time buyers?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "לקוחות חוזרים",
+            "question": "כמה חברים הזמינו יותר מפעם אחת, ואיך ההוצאה שלהם משתווה למי שהזמין פעם אחת?"
+          }
+        }
+      },
+      {
+        "icon": "🧺",
+        "text": "Basket size",
+        "question": "What is the average basket: items per order and value per order?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "גודל סל",
+            "question": "מה הסל הממוצע: כמה פריטים בהזמנה וכמה שווי להזמנה?"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Weekly trend",
+        "question": "How are orders and revenue trending week over week across the loaded period?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה שבועית",
+            "question": "איך מתפתחות ההזמנות וההכנסות משבוע לשבוע בתקופה שנטענה?"
+          }
+        }
+      },
+      {
+        "icon": "💳",
+        "text": "Payment methods",
+        "question": "What is the order count and revenue by payment method?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "אמצעי תשלום",
+            "question": "מה מספר ההזמנות וההכנסות לפי אמצעי תשלום?"
+          }
+        }
+      },
+      {
+        "icon": "🚚",
+        "text": "Delivery methods",
+        "question": "What is the order count and revenue by shipping method?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "שיטות משלוח",
+            "question": "מה מספר ההזמנות וההכנסות לפי שיטת משלוח?"
+          }
+        }
+      },
+      {
+        "icon": "🐢",
+        "text": "Slow movers",
+        "question": "Which catalogue products hold stock but sold nothing over the loaded period?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מוצרים איטיים",
+            "question": "אילו מוצרים בקטלוג מחזיקים מלאי אך לא נמכרו כלל בתקופה שנטענה?"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      },
+      {
+        "id": "customers",
+        "title": "Customers & loyalty clubs",
+        "i18n": {
+          "he": {
+            "title": "לקוחות ומועדוני לקוחות"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "general",
+      "sales",
+      "general",
+      "customers",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "inventory"
+    ]
+  },
+  "zolstock": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue & Profit",
+        "question": "What is total revenue and profit this year?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות ורווח",
+            "question": "מה ההכנסות והרווח השנה?"
+          }
+        }
+      },
+      {
+        "icon": "🏆",
+        "text": "Top Products",
+        "question": "Top 10 items this year by revenue and profit",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוצרים מובילים",
+            "question": "טופ 10 מוצרים השנה לפי הכנסות ורווח"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Stores",
+        "question": "Top 10 stores by revenue this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סניפים מובילים",
+            "question": "טופ 10 סניפים לפי הכנסות השנה"
+          }
+        }
+      },
+      {
+        "icon": "👤",
+        "text": "Top Sellers",
+        "question": "Top 10 sellers by total sales this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוכרנים מובילים",
+            "question": "טופ 10 מוכרנים לפי סך מכירות השנה"
+          }
+        }
+      },
+      {
+        "icon": "📊",
+        "text": "Profit Margin",
+        "question": "What is the overall profit margin this year?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "שולי רווח",
+            "question": "מה שולי הרווח הכוללים השנה?"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Monthly Trend",
+        "question": "Monthly revenue and profit trend this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה חודשית",
+            "question": "מגמת הכנסות ורווח לפי חודש השנה"
+          }
+        }
+      },
+      {
+        "icon": "📅",
+        "text": "Last Month",
+        "question": "What was total revenue and profit last month?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "חודש שעבר",
+            "question": "מה היו ההכנסות והרווח בחודש שעבר?"
+          }
+        }
+      },
+      {
+        "icon": "⭐",
+        "text": "Best Sellers by Qty",
+        "question": "Top 10 items this year by quantity sold",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "נמכרים ביותר",
+            "question": "טופ 10 מוצרים השנה לפי כמות שנמכרה"
+          }
+        }
+      },
+      {
+        "icon": "🛒",
+        "text": "Purchasing Recommendations",
+        "question": "Which products should we reorder based on recent sales and current stock levels?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "המלצות לרכש",
+            "question": "אילו מוצרים מומלץ לרכוש מחדש על בסיס המכירות האחרונות ורמות המלאי הנוכחיות?"
+          }
+        }
+      },
+      {
+        "icon": "🔄",
+        "text": "Inter-Store Transfers",
+        "question": "Which inventory transfers between stores are recommended to balance stock?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "העברות בין סניפים",
+            "question": "אילו העברות מלאי בין הסניפים מומלצות לאיזון המלאי?"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Replenishment & Repeats",
+        "question": "Which items need stock replenishment or repeat orders?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "השלמות מלאי וריפיטים",
+            "question": "אילו פריטים זקוקים להשלמת מלאי או להזמנת ריפיט?"
+          }
+        }
+      },
+      {
+        "icon": "🚚",
+        "text": "Distribution Recommendations",
+        "question": "How should incoming inventory be distributed across the stores?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "המלצות לחלוקה",
+            "question": "כיצד מומלץ לחלק את המלאי הנכנס בין הסניפים?"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "inventory",
+      "inventory",
+      "inventory"
+    ]
+  },
+  "tevanaot": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue",
+        "question": "What is total sales revenue this year?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות",
+            "question": "מה סך ההכנסות ממכירות השנה?"
+          }
+        }
+      },
+      {
+        "icon": "👟",
+        "text": "Top Models",
+        "question": "Top 10 best-selling shoe models this year by quantity and revenue",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "דגמים מובילים",
+            "question": "טופ 10 דגמי נעליים נמכרים השנה לפי כמות והכנסות"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Stores",
+        "question": "Top 10 stores by revenue this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "חנויות מובילות",
+            "question": "טופ 10 חנויות לפי הכנסות השנה"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Inventory by Store",
+        "question": "Current inventory value and units by store",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מלאי לפי חנות",
+            "question": "ערך וכמות מלאי נוכחי לפי חנות"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Monthly Trend",
+        "question": "Monthly sales revenue trend this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה חודשית",
+            "question": "מגמת הכנסות ממכירות חודשית השנה"
+          }
+        }
+      },
+      {
+        "icon": "🛒",
+        "text": "Average Basket",
+        "question": "Number of transactions and average basket this month",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סל ממוצע",
+            "question": "מספר עסקאות וסל ממוצע החודש"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "sales",
+      "sales"
+    ]
+  },
+  "bigud": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue & Profit",
+        "question": "What are total sales revenue, gross profit and margin this year?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות ורווח",
+            "question": "מה סך ההכנסות, הרווח הגולמי ושיעור הרווח השנה?"
+          }
+        }
+      },
+      {
+        "icon": "👕",
+        "text": "Top Items",
+        "question": "Top 10 best-selling items this year by quantity and revenue",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "פריטים מובילים",
+            "question": "טופ 10 פריטים נמכרים השנה לפי כמות והכנסות"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Stores",
+        "question": "Top 10 stores by revenue this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "חנויות מובילות",
+            "question": "טופ 10 חנויות לפי הכנסות השנה"
+          }
+        }
+      },
+      {
+        "icon": "🗂️",
+        "text": "Categories",
+        "question": "Sales revenue and margin by category this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "קטגוריות",
+            "question": "הכנסות ושיעור רווח לפי קטגוריה השנה"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Monthly Trend",
+        "question": "Monthly sales revenue trend over the last 12 months, compared with the same months a year earlier",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה חודשית",
+            "question": "מגמת הכנסות חודשית ב-12 החודשים האחרונים, בהשוואה לאותם חודשים בשנה הקודמת"
+          }
+        }
+      },
+      {
+        "icon": "🛒",
+        "text": "Average Basket",
+        "question": "Number of receipts and average basket value this month",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סל ממוצע",
+            "question": "מספר קבלות וסל ממוצע החודש"
+          }
+        }
+      },
+      {
+        "icon": "👥",
+        "text": "Club Members",
+        "question": "What share of sales this year came from club members?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "חברי מועדון",
+            "question": "איזה חלק מהמכירות השנה הגיע מחברי מועדון?"
+          }
+        }
+      },
+      {
+        "icon": "↩️",
+        "text": "Returns",
+        "question": "Returns this year: units and value returned, by category",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "החזרות",
+            "question": "החזרות השנה: כמות וערך שהוחזרו, לפי קטגוריה"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "customers",
+        "title": "Customers & loyalty clubs",
+        "i18n": {
+          "he": {
+            "title": "לקוחות ומועדוני לקוחות"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "sales",
+      "customers",
+      "general"
+    ]
+  },
+  "aspect": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Sales Overview",
+        "question": "What are my total sales this month?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סקירת מכירות",
+            "question": "מהן סך המכירות שלי החודש?"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Top Products",
+        "question": "Which product is selling the most?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מוצרים מובילים",
+            "question": "איזה מוצר נמכר הכי הרבה?"
+          }
+        }
+      },
+      {
+        "icon": "🏢",
+        "text": "Branch Analysis",
+        "question": "Show me branch performance",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "ניתוח סניפים",
+            "question": "הראה לי ביצועים של הסניפים"
+          }
+        }
+      },
+      {
+        "icon": "📦",
+        "text": "Inventory Check",
+        "question": "Inventory status report",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "בדיקת מלאי",
+            "question": "דוח מצב מלאי"
+          }
+        }
+      },
+      {
+        "icon": "⚠️",
+        "text": "Inventory Issues",
+        "question": "Show me inventory problems",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "בעיות במלאי",
+            "question": "הראה לי בעיות במלאי"
+          }
+        }
+      },
+      {
+        "icon": "👥",
+        "text": "Customer Churn Risk",
+        "question": "Which customers are at risk of churning?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "סיכון נטישת לקוחות",
+            "question": "אילו לקוחות בסיכון לנטישה?"
+          }
+        }
+      },
+      {
+        "icon": "🎁",
+        "text": "Inventory → Promotions",
+        "question": "Which items with problematic inventory can we offer as promotions to loyalty club members?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "מלאי ← מבצעים",
+            "question": "אילו פריטים עם מלאי בעייתי אנחנו יכולים להציע כמבצעים לחברי מועדון הנאמנות?"
+          }
+        }
+      },
+      {
+        "icon": "🔔",
+        "text": "Urgent Reorders",
+        "question": "What products should I reorder urgently?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "הזמנות דחופות",
+            "question": "אילו מוצרים צריך להזמין בדחיפות?"
+          }
+        }
+      },
+      {
+        "icon": "📊",
+        "text": "YoY Comparison",
+        "question": "Compare this month to last year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "השוואה שנתית",
+            "question": "השווה את החודש הזה לשנה שעברה"
+          }
+        }
+      },
+      {
+        "icon": "⭐",
+        "text": "Top Customers",
+        "question": "Who are my top customers?",
+        "category": "customers",
+        "i18n": {
+          "he": {
+            "text": "לקוחות מובילים",
+            "question": "מי הלקוחות המובילים שלי?"
+          }
+        }
+      },
+      {
+        "icon": "🚚",
+        "text": "Transfer Recommendations",
+        "question": "Which products should I move between branches?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "המלצות העברה",
+            "question": "אילו מוצרים כדאי להעביר בין סניפים?"
+          }
+        }
+      },
+      {
+        "icon": "🐌",
+        "text": "Slow Movers",
+        "question": "Show me slow-moving inventory",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מוצרים איטיים",
+            "question": "הראה לי מלאי שנע לאט"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      },
+      {
+        "id": "customers",
+        "title": "Customers & loyalty clubs",
+        "i18n": {
+          "he": {
+            "title": "לקוחות ומועדוני לקוחות"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "inventory",
+      "customers",
+      "customers",
+      "inventory",
+      "sales",
+      "customers",
+      "inventory",
+      "inventory"
+    ]
+  },
+  "realestate": {
+    "quickQuestions": [
+      {
+        "icon": "📞",
+        "text": "Who to call today",
+        "question": "Who should we call today?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "למי להתקשר היום",
+            "question": "למי להתקשר היום?"
+          }
+        }
+      },
+      {
+        "icon": "🏢",
+        "text": "Availability board",
+        "question": "Show me the availability board of Ofek Carmel",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "לוח דירות",
+            "question": "תראה לי את לוח הדירות של אופק כרמל"
+          }
+        }
+      },
+      {
+        "icon": "🎯",
+        "text": "Best lead sources",
+        "question": "Which lead sources bring buyers at the lowest cost per deal?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "מקורות הלידים הטובים",
+            "question": "אילו מקורות לידים מביאים רוכשים בעלות הנמוכה ביותר לעסקה?"
+          }
+        }
+      },
+      {
+        "icon": "👥",
+        "text": "Our buyers",
+        "question": "Who are our buyers — purchase purpose, age, income decile?",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "מי הרוכשים שלנו",
+            "question": "מי הרוכשים שלנו — מטרת רכישה, גיל ועשירון?"
+          }
+        }
+      },
+      {
+        "icon": "🎁",
+        "text": "Benefit per segment",
+        "question": "Which benefit closes each buyer segment best?",
+        "category": "general",
+        "i18n": {
+          "he": {
+            "text": "הטבה לכל סגמנט",
+            "question": "איזו הטבה סוגרת הכי טוב כל סגמנט של רוכשים?"
+          }
+        }
+      },
+      {
+        "icon": "⏳",
+        "text": "Stuck apartments",
+        "question": "Which apartments are stuck unsold, and why?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "דירות תקועות",
+            "question": "אילו דירות תקועות ולא נמכרות, ולמה?"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "i18n": {
+          "he": {
+            "title": "כללי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "general",
+      "general",
+      "general",
+      "inventory",
+      "general",
+      "sales"
+    ]
+  }
+}

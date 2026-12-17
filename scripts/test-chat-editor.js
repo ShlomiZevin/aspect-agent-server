@@ -247,6 +247,81 @@ async function edgeCases(client, { config, chatWelcome, link }) {
   ok(raw.status >= 400 && raw.status < 500, `a body that is not JSON-RPC: ${raw.status}`);
 }
 
+// ── offline: one link for every client (Shlomi, 2026-12-17) ─────────────────
+
+async function allClients({ base, config, chatWelcome, tokens, urlFor }) {
+  const builtin = require('../insights/services/chat-welcome-builtin.json');
+
+  // The server's copy of the tab-from-words rule agrees with the screen's, tile for tile.
+  const disagree = Object.entries(builtin).filter(([k]) => !k.startsWith('_'))
+    .flatMap(([slug, b]) => b.quickQuestions.map((q, i) => [slug, q.text, chatWelcome.worldOf(q), b.worlds[i]]).filter(x => x[2] !== x[3]));
+  ok(disagree.length === 0, `the server picks the same tab as the screen for every built-in tile (${Object.keys(builtin).length - 1} clients)`, disagree.slice(0, 3));
+
+  // issuing
+  const token = await tokens.issueForAll('Itzik');
+  ok(/^itzik-[A-Za-z0-9]{10}$/.test(token), `a short link: /chat-mcp/${token.replace(/-.*/, '-…')} (${`/chat-mcp/${token}`.length} characters of path)`, token);
+  ok(token === await tokens.issueForAll(' itzik '), 'the same person always gets the same link');
+  for (const bad of ['Itzik Cohen', 'איציק', '', '1itzik']) {
+    let threw = false; try { await tokens.issueForAll(bad); } catch (e) { threw = e.status === 400; }
+    ok(threw, `no all-clients link for the name ${JSON.stringify(bad)}`);
+  }
+
+  // the gate
+  const link = `${base}/chat-mcp/${token}`;
+  ok((await fetch(`${base}/chat-mcp`)).status === 401, 'all-clients path without a key: 401');
+  ok((await fetch(`${base}/chat-mcp/itzik-AAAAAAAAAA`)).status === 401, 'all-clients forged key: 401');
+  ok((await fetch(`${base}/chat-mcp/${token.replace(/^itzik/, 'shlomi')}`)).status === 401, 'another name on Itzik\'s key: 401');
+  const oneClient = (await urlFor('bigud', 'Itzik')).split('/chat-mcp/')[1];
+  ok((await fetch(`${base}/chat-mcp/${oneClient}`)).status === 401, 'a one-client key on the all-clients path: 401');
+  ok((await fetch(`${base}/intelligence/bigud/chat-mcp/${token}`)).status === 401, 'the all-clients key on a one-client path: 401');
+  ok((await fetch(link, { method: 'DELETE' })).status === 405 && (await fetch(`${link}/x`)).status === 404, 'DELETE 405, a path under it 404');
+  const g = await fetch(link).then(r => r.text());
+  ok(/every Aspect client/.test(g) && /list_clients/.test(g) && /never guess/.test(g) && /\/chat-mcp\/itzik-/.test(g), 'its guide: every client, ask which one, never guess');
+
+  const client = await connect(link);
+  const names = (await client.listTools()).tools.map(t => t.name);
+  ok(names.includes('list_clients') && names.length === 14, `14 tools, list_clients among them (${names.length})`);
+  const schema = (await client.listTools()).tools.find(t => t.name === 'create_question').inputSchema;
+  ok(schema.required.includes('client'), 'every client tool requires `client`');
+
+  let r = await call(client, 'list_clients');
+  const ids = (r.body.clients || []).map(c => c.client);
+  ok(ids.length === 10 && ids.includes('bigud') && r.body.clients.find(c => c.client === 'thestock').nameHe === 'הסטוק', `list_clients: ${ids.length} clients with English and Hebrew names`, r.error);
+
+  r = await call(client, 'get_welcome_screen', { client: 'Atlantis' });
+  ok(r.error && /There is no client 'Atlantis'/.test(r.error) && /zolstock/.test(r.error), 'an unknown client: refused, listing the real ones', r.error);
+  r = await call(client, 'get_welcome_screen', {});
+  ok(r.error, 'no client: refused', r.error);
+
+  // ZolStock, never edited (module off for it — the all-clients link does not need it): its built-in screen, by its name
+  r = await call(client, 'get_welcome_screen', { client: 'Zol Stock' });
+  ok(!r.error && r.body.client === 'zolstock' && r.body.version === 0 && r.body.categories.map(c => `${c.id}:${c.questions.length}`).join() === 'sales:8,inventory:4',
+    'by name ("Zol Stock"): ZolStock as it shows today, 8 + 4, version 0', r.error || r.body.categories?.map(c => c.id));
+  const before = r.body;
+  const bigudBefore = JSON.stringify(await config.getConfig('bigud'));
+  r = await call(client, 'create_question', { client: 'zolstock', category: 'inventory', icon: '📦', label: L('Dead stock', 'מלאי מת'), question: L('Which items had stock but no sales in the last 90 days?', 'אילו פריטים היו במלאי ולא נמכרו ב-90 הימים האחרונים?'), version: 0 });
+  ok(!r.error && r.body.version === 1 && r.body.lastChange.by === 'Itzik' && r.body.clientName === 'Zol Stock', 'the first change saves the screen with it, recorded as Itzik', r.error);
+  const after = r.body;
+  const keep = s => s.categories.map(c => ({ id: c.id, title: c.title, q: c.questions.filter(q => q.id !== after.createdId) }));
+  ok(JSON.stringify(keep(after)) === JSON.stringify(keep(before)), 'every tile that was there keeps its tab, place, text and id');
+  ok(JSON.stringify(await config.getConfig('bigud')) === bigudBefore, 'Bigud untouched by a ZolStock change');
+  r = await call(client, 'restore_version', { client: 'zolstock', restore: 0, version: 1 });
+  ok(r.error && /before this screen had editable categories/.test(r.error), 'the never-edited state is not a restorable version (undo = delete the tile)', r.error);
+
+  // TheStock-like: tiles saved on the Settings page, no tabs yet — the tabs come from their words, as on screen
+  await config.setConfig('thestock', { quickQuestions: [
+    { id: 'q-s1', icon: '📦', text: 'Stock value', question: 'What is the total stock value today?', i18n: { he: { text: 'שווי מלאי', question: 'מה שווי המלאי היום?' } } },
+    { id: 'q-s2', icon: '👥', text: 'Club', question: 'How many club members bought this month?', i18n: { he: { text: 'מועדון', question: 'כמה חברי מועדון קנו החודש?' } } },
+    { id: 'q-s3', icon: '📊', text: 'P&L', question: 'Show the profit and loss for this year', i18n: { he: { text: 'רווח והפסד', question: 'הצג רווח והפסד לשנה' } } },
+  ] }, { by: 'Settings page' });
+  r = await call(client, 'get_welcome_screen', { client: 'הסטוק' });
+  ok(!r.error && r.body.categories.map(c => `${c.id}:${c.questions.map(q => q.id).join('+')}`).join() === 'inventory:q-s1,customers:q-s2,general:q-s3',
+    'saved tiles without tabs: grouped by their words, ids kept (found by the Hebrew name)', r.error || JSON.stringify(r.body.categories?.map(c => c.id)));
+  r = await call(client, 'rename_category', { client: 'thestock', id: 'general', title: L('Finance', 'כספים'), version: r.body.version });
+  ok(!r.error && r.body.categories.find(c => c.id === 'general').title.he === 'כספים' && r.body.categories.length === 3, 'and the first change there saves them under those tabs', r.error);
+  await client.close();
+}
+
 // ── offline: real routes, fake storage ──────────────────────────────────────
 
 function stub(rel, exportsValue) {
@@ -302,6 +377,7 @@ async function offline() {
   const app = express();
   app.use(express.json());
   app.use('/intelligence', require('../insights/routes/chat-editor-mcp.routes'));
+  app.use('/chat-mcp', require('../insights/routes/chat-editor-mcp.routes').allClients);
   const config = require('../insights/services/intelligence-config.service');
   const chatWelcome = require('../insights/services/chat-welcome.service');
   const tokens = require('../insights/services/chat-editor-token.service');
@@ -335,10 +411,13 @@ async function offline() {
     ok(/The one rule about questions/.test(g) && /Itzik/.test(g), 'the guide names the person and states that the chat never sees the category');
     ok((await fetch(link, { headers: { accept: 'text/event-stream' } })).status === 405, 'an SSE GET gets 405 (stateless server)');
 
-    // ── before the screen is started, nothing can change
+    // ── a screen nobody edited yet: shown as it is today, with ids that hold between reads
     let client = await connect(link);
     let r = await call(client, 'get_welcome_screen');
-    ok(r.error && /not been moved to editable categories/.test(r.error), 'a client without categories cannot be edited, with a sentence', r.error);
+    ok(!r.error && r.body.version === 0 && /Nobody has edited/.test(r.body.notice || '') && r.body.categories.map(c => `${c.id}:${c.questions.length}`).join() === 'sales:6,customers:1,general:1',
+      'a screen nobody edited shows as it is today (Bigud: 6/1/1), version 0, and says so', r.error || r.body.notice);
+    const again = await call(client, 'get_welcome_screen');
+    ok(JSON.stringify(again.body.categories) === JSON.stringify(r.body.categories), 'its ids are the same on every read');
 
     // ── start it the way the admin page does: today's screen, saved with tabs
     const seed = {
@@ -414,6 +493,7 @@ async function offline() {
     ok(other.chatCategories.length === 0 && other.quickQuestionsMeta.rev === 0, 'a client nobody edited has no tabs stored (its screen works as before)');
 
     await edgeCases(client, { config, chatWelcome, link });
+    await allClients({ base, config, chatWelcome, tokens, urlFor });
     await client.close();
   } finally {
     server.close();
