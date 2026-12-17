@@ -13,6 +13,8 @@
  *                              and cost fewer calls — the text runs far ahead of the voice.
  *   speaker({ page, onAudio }) .say(text) per piece (calls run up to 2 at a time,
  *                              audio is handed out in order), .done() → waits for all.
+ *                              format: 'mp3' (the browser plays it) or 'pcm' (16-bit 24 kHz
+ *                              mono, for the live face — avatar.js).
  *   allowance.take(page, visitor)  the per-visitor daily cap on spoken answers.
  *
  * The page config (config.js) holds the voice: page.speech = { voiceId, model, dailyAnswers }.
@@ -22,6 +24,10 @@ const config = require('./config');
 
 const ELEVEN = 'https://api.elevenlabs.io';
 const FORMAT = 'mp3_44100_96';
+const FORMATS = {
+  mp3: { query: FORMAT, mime: 'audio/mpeg' },
+  pcm: { query: 'pcm_24000', mime: 'audio/L16;rate=24000' },
+};
 const MIN_FIRST = 12;            // a first "sentence" shorter than this waits for more
 const MAX_PIECE = 320;           // a piece longer than this is cut at a comma / space
 const TTS_TIMEOUT_MS = 20000;
@@ -159,7 +165,7 @@ class SpeechError extends Error {
 }
 
 /** One piece → mp3 bytes. */
-async function tts(speech, text, { signal } = {}) {
+async function tts(speech, text, { signal, format = 'mp3' } = {}) {
   const key = config.keyOf('elevenlabs');
   if (!key) throw new SpeechError('ELEVENLABS_API_KEY is not set', 503);
   const ctrl = new AbortController();
@@ -167,17 +173,17 @@ async function tts(speech, text, { signal } = {}) {
   const onAbort = () => ctrl.abort();
   if (signal) { if (signal.aborted) ctrl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
   try {
-    return await ttsCall(key, speech, text, ctrl.signal);
+    return await ttsCall(key, speech, text, ctrl.signal, FORMATS[format] || FORMATS.mp3);
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
 }
 
-async function ttsCall(key, speech, text, signal) {
-  const res = await fetch(`${ELEVEN}/v1/text-to-speech/${encodeURIComponent(speech.voiceId)}?output_format=${FORMAT}`, {
+async function ttsCall(key, speech, text, signal, fmt) {
+  const res = await fetch(`${ELEVEN}/v1/text-to-speech/${encodeURIComponent(speech.voiceId)}?output_format=${fmt.query}`, {
     method: 'POST',
-    headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+    headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: fmt.query === FORMAT ? 'audio/mpeg' : '*/*' },
     body: JSON.stringify({ text: voiceText(text, speech), model_id: speech.model, language_code: speech.language }),
     signal,
   });
@@ -195,7 +201,8 @@ async function ttsCall(key, speech, text, signal) {
  * onAudio({ seq, mime, data(Buffer), text }) — one per piece; a piece that
  * fails is skipped (onError(err, seq)) and the rest still play.
  */
-function speaker({ speech, onAudio, onError = () => {}, signal, synth = tts }) {
+function speaker({ speech, onAudio, onError = () => {}, signal, synth = tts, format = 'mp3' }) {
+  const mime = (FORMATS[format] || FORMATS.mp3).mime;
   const jobs = [];          // { seq, text, promise }
   let next = 0;             // the next seq to hand out
   let running = 0;
@@ -206,7 +213,7 @@ function speaker({ speech, onAudio, onError = () => {}, signal, synth = tts }) {
     while (running < IN_FLIGHT && started < jobs.length) {
       const job = jobs[started++];
       running++;
-      job.promise = synth(speech, job.text, { signal })
+      job.promise = synth(speech, job.text, { signal, format })
         .then(data => { job.data = data; }, err => { job.err = err; })
         .finally(() => { running--; job.ready = true; flush(); pump(); });
     }
@@ -216,7 +223,7 @@ function speaker({ speech, onAudio, onError = () => {}, signal, synth = tts }) {
       const job = jobs[next++];
       if (signal && signal.aborted) continue;
       if (job.err) { if (!(signal && signal.aborted)) onError(job.err, job.seq); continue; }
-      onAudio({ seq: job.seq, mime: 'audio/mpeg', data: job.data, text: job.text });
+      onAudio({ seq: job.seq, mime, data: job.data, text: job.text });
     }
     if (waiting && next >= jobs.length) { const w = waiting; waiting = null; w(); }
   };
@@ -252,4 +259,4 @@ const allowance = {
   reset() { this.used.clear(); this.day = null; },
 };
 
-module.exports = { forSpeech, sayable, pronounce, voiceText, Splitter, tts, speaker, allowance, SpeechError, FORMAT, MAX_PIECE };
+module.exports = { forSpeech, sayable, pronounce, voiceText, Splitter, tts, speaker, allowance, SpeechError, FORMAT, FORMATS, MAX_PIECE };

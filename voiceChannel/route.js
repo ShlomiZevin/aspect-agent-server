@@ -14,6 +14,10 @@
  *   POST /speak              public: { page, visitorId, messageId } → one of the agent's saved replies to this
  *                            visitor, SPOKEN (audio events) — never any other text; counts in the daily cap
  *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
+ *   POST /face/start         public: { page, visitorId } → a live face (avatar.js): the room to watch + a ticket;
+ *                            /chat and /speak given { face: ticket } send the spoken answer to the face instead
+ *   POST /face/interrupt     public: { page, visitorId, face } → the face stops talking now
+ *   POST /face/stop          public: { page, visitorId, face } → ends the face's session (JSON or a text/plain beacon)
  *   POST /session            public: { page, visitorId } → credentials for the browser
  *   POST /session/stop       public: { page, sessionId } → ends a LiveAvatar session
  *
@@ -28,6 +32,7 @@ const conversation = require('./conversation');
 const turn = require('./turn');
 const providers = require('./providers');
 const speech = require('./speech');
+const avatar = require('./avatar');
 const multer = require('multer');
 const { _internals: { oneAtATime } } = require('../whatsappWebhook/agentTurn');
 
@@ -165,7 +170,7 @@ router.post('/llm/k/:key/v1/chat/completions', completions);
 // ── the page ───────────────────────────────────────────────────────────
 router.get('/pages/:page', (req, res) => {
   const page = config.enabled() ? config.page(req.params.page) : null;
-  res.json({ chat: !!page, voice: !!(page && page.provider), provider: page ? page.provider : null, speech: !!config.speechOf(page) });
+  res.json({ chat: !!page, voice: !!(page && page.provider), provider: page ? page.provider : null, speech: !!config.speechOf(page), face: !!config.faceOf(page) });
 });
 
 const MAX_TEXT = 2000;
@@ -201,17 +206,27 @@ async function hear(file) {
  * The spoken side of one answer: text pieces in → audio events out, in order.
  * A refused key / no credit stops the voice for the rest of the answer (the
  * text goes on); any other failed piece is skipped.
+ * With a live face (avatar.js): the audio goes to the face, and the page gets
+ * only { type:'face', seq, ms } per piece (it hears her through the face's room).
+ * The face lost mid-answer → { type:'face', lost:true } and the rest is written only.
  */
-function startVoice(voiceConf, { page, send, signal, timing, started }) {
+function startVoice(voiceConf, { page, send, signal, timing, started, face = null }) {
   const splitter = new speech.Splitter();
   let broken = false;
+  if (face && signal) signal.addEventListener('abort', () => face.interrupt(), { once: true });
   const voice = speech.speaker({
     speech: voiceConf,
     signal,
+    format: face ? 'pcm' : 'mp3',
     onAudio: a => {
+      if (broken) return;
+      if (face) {
+        if (!face.speak(a.data)) { broken = true; send({ type: 'face', lost: true }); return; }
+      }
       if (timing.firstAudioMs === undefined) timing.firstAudioMs = Date.now() - started;
       timing.played = (timing.played || 0) + 1;
-      send({ type: 'audio', seq: a.seq, mime: a.mime, data: a.data.toString('base64') });
+      if (face) send({ type: 'face', seq: a.seq, ms: avatar.msOf(a.data) });
+      else send({ type: 'audio', seq: a.seq, mime: a.mime, data: a.data.toString('base64') });
     },
     onError: err => {
       if (!broken) record(err, { page: page.name, step: 'speech', status: err.status });
@@ -221,7 +236,7 @@ function startVoice(voiceConf, { page, send, signal, timing, started }) {
   const say = pieces => { for (const p of pieces) if (!broken) voice.say(p); };
   return {
     push: piece => say(splitter.push(piece)),
-    end: async () => { say(splitter.end()); await voice.done(); timing.pieces = voice.count(); },
+    end: async () => { say(splitter.end()); await voice.done(); timing.pieces = voice.count(); if (face && !broken) face.end(); },
   };
 }
 
@@ -233,9 +248,12 @@ function startVoice(voiceConf, { page, send, signal, timing, started }) {
  *            and the answer is also SPOKEN when the page has `speech` (speech.js).
  * SSE:
  *   { type:'heard', text }                  (spoken) the words we heard
- *   { type:'speech', on, reason? }          (spoken) will audio follow? reason: 'off' | 'limit'
+ *   { type:'speech', on, reason?, face? }   (spoken) will audio follow? reason: 'off' | 'limit';
+ *                                           face: true = through the live face, false = its ticket is dead (audio here)
  *   { type:'text', text }                   the answer, as it is written
  *   { type:'audio', seq, mime, data }       (spoken) the answer's next piece, base64 mp3, in order
+ *   { type:'face', seq, ms }                (spoken, with { face: ticket }) the next piece went to the live face
+ *                                           (instead of 'audio'); { type:'face', lost:true } the face is gone
  *   { type:'saved', messageId }             the answer is saved: its id (for /speak — "play it again")
  *   { type:'done', conversationId, messageId, timing } after the last text AND audio
  *   { type:'error', message }
@@ -244,7 +262,7 @@ function startVoice(voiceConf, { page, send, signal, timing, started }) {
  */
 router.post('/chat', readAudio, async (req, res) => {
   if (!config.enabled()) return off(res);
-  const { page: pageName, visitorId, text } = req.body || {};
+  const { page: pageName, visitorId, text, face: faceTicket } = req.body || {};
   const page = config.page(pageName);
   if (!page) return res.status(404).json({ error: 'No chat on this page.' });
   const visitor = conversation.cleanVisitorId(visitorId);
@@ -293,8 +311,10 @@ router.post('/chat', readAudio, async (req, res) => {
     let voice = null;
     if (spoken) {
       const on = !!voiceConf && speech.allowance.take(page.name, visitor, voiceConf.dailyAnswers);
-      send({ type: 'speech', on, ...(on ? {} : { reason: voiceConf ? 'limit' : 'off' }) });
-      if (on) voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started });
+      const face = on ? await openFace(page, visitor, faceTicket) : undefined;
+      if (gone.signal.aborted) return;
+      send({ type: 'speech', on, ...(on ? {} : { reason: voiceConf ? 'limit' : 'off' }), ...(face === undefined ? {} : { face: !!face }) });
+      if (on) voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started, face });
     }
 
     const opened = await conversation.open({ page: page.name, slug: page.slug, visitorId: visitor });
@@ -331,10 +351,11 @@ router.post('/chat', readAudio, async (req, res) => {
  *   400 bad input · 404 no such reply for this visitor · 409 no voice on this page
  *   429 { reason:'limit' } the visitor's spoken answers for today are used up
  * Otherwise SSE: { type:'audio', seq, mime, data } … { type:'done', pieces }.
+ * With { face: ticket }: { type:'speech', on:true, face }, then 'face' events instead of 'audio' (see /chat).
  */
 router.post('/speak', async (req, res) => {
   if (!config.enabled()) return off(res);
-  const { page: pageName, visitorId, messageId } = req.body || {};
+  const { page: pageName, visitorId, messageId, face: faceTicket } = req.body || {};
   const page = config.page(pageName);
   if (!page) return res.status(404).json({ error: 'No chat on this page.' });
   const voiceConf = config.speechOf(page);
@@ -366,7 +387,9 @@ router.post('/speak', async (req, res) => {
   const send = ev => { if (!gone.signal.aborted) { res.write(`data: ${JSON.stringify(ev)}\n\n`); if (res.flush) res.flush(); } };
   res.write(':ok\n\n');
   try {
-    const voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started });
+    const face = await openFace(page, visitor, faceTicket);
+    if (face !== undefined) send({ type: 'speech', on: true, face: !!face });
+    const voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started, face });
     voice.push(text);
     await voice.end();
     send({ type: 'done', pieces: timing.played || 0, firstAudioMs: timing.firstAudioMs });
@@ -390,6 +413,61 @@ router.get('/chat/history', async (req, res) => {
   } catch (err) {
     console.error('[voice] history failed:', err.message);
     res.status(500).json({ error: 'Could not read the conversation.' });
+  }
+});
+
+// ── the live face (avatar.js) ──────────────────────────────────────────
+/** A speaker into the visitor's live face, null if the ticket is dead, undefined if none was given / no face here. */
+async function openFace(page, visitor, ticket) {
+  if (!ticket || !config.faceOf(page)) return undefined;
+  try { return await avatar.open(String(ticket), { page: page.name, visitor }); } catch (err) {
+    record(err, { page: page.name, step: 'face' });
+    return null;
+  }
+}
+
+/** The face routes' common checks → { page, visitor } or an answer already sent. */
+function faceRequest(req, res) {
+  if (!config.enabled()) { off(res); return null; }
+  let body = req.body || {};
+  if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }   // a text/plain beacon
+  const page = config.page(body.page);
+  if (!page) { res.status(404).json({ error: 'No chat on this page.' }); return null; }
+  if (!config.faceOf(page)) { res.status(409).json({ error: 'There is no face on this page.', reason: 'off' }); return null; }
+  const visitor = conversation.cleanVisitorId(body.visitorId);
+  if (!visitor) { res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' }); return null; }
+  return { page, visitor, ticket: typeof body.face === 'string' ? body.face : null };
+}
+
+router.post('/face/start', async (req, res) => {
+  const r = faceRequest(req, res);
+  if (!r) return;
+  if (!avatar.starts.take(r.page.name, r.visitor, r.page.face.dailyStarts)) return res.status(429).json({ error: 'The face is resting for today.', reason: 'limit' });
+  try {
+    res.json({ ok: true, ...(await avatar.start({ page: r.page, visitor: r.visitor })) });
+  } catch (err) {
+    console.error('[voice] face start failed:', err.message);
+    record(err, { page: r.page.name, step: 'face' });
+    res.status(err.status === 409 ? 409 : 502).json({ error: 'The face is not available right now.' });
+  }
+});
+
+router.post('/face/interrupt', async (req, res) => {
+  const r = faceRequest(req, res);
+  if (!r) return;
+  if (!r.ticket) return res.status(400).json({ error: 'face: the ticket from /face/start' });
+  res.json({ ok: await avatar.interrupt(r.ticket, { page: r.page.name, visitor: r.visitor }).catch(() => false) });
+});
+
+router.post('/face/stop', express.text({ type: 'text/plain', limit: '16kb' }), async (req, res) => {
+  const r = faceRequest(req, res);
+  if (!r) return;
+  if (!r.ticket) return res.status(400).json({ error: 'face: the ticket from /face/start' });
+  try {
+    res.json({ ok: await avatar.stop(r.ticket, { page: r.page.name, visitor: r.visitor }) });
+  } catch (err) {
+    console.error('[voice] face stop failed:', err.message);
+    res.status(502).json({ error: 'Could not stop the face.' });
   }
 });
 

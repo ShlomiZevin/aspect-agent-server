@@ -14,6 +14,9 @@
  *         "provider": "liveavatar" | "elevenlabs" | null,  // who draws / plays the voice (null: text chat only)
  *         "elevenAgentId": "agent_...",             // the ElevenLabs Agent (its LLM = our /llm)
  *         "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 },
+ *         "face": {                                 // a live face (avatar.js): LiveAvatar LITE lip-syncs OUR spoken answers
+ *           "avatarId": "uuid", "sandbox": false, "maxSeconds": 600, "quality": "high", "dailyStarts": 20
+ *         },
  *         "speech": {                               // spoken answers on the page's own chat (speech.js)
  *           "voiceId": "s0T0DT6EAPeX57MQpn3I",      // ElevenLabs voice (Danit)
  *           "model": "eleven_v4_turbo",             // ElevenLabs TTS model (must speak `language`)
@@ -24,12 +27,15 @@
  *       }
  *     }
  *   No "speech" (or no ELEVENLABS_API_KEY) = answers are written only.
+ *   "face" needs "speech" (it shows the same voice) and LIVEAVATAR_API_KEY.
  *   A page is a public name (it is in the page's own code); everything that
  *   costs money or names a key stays here.
  */
 
 const PROVIDERS = ['elevenlabs', 'liveavatar'];
 const DEFAULT_DAILY_ANSWERS = 30;
+const FACE_QUALITY = ['very_high', 'high', 'medium', 'low'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function secret() {
   const s = process.env.VOICE_LLM_SECRET;
@@ -75,10 +81,24 @@ function pages() {
         say,
       };
     }
+    let face = null;
+    if (p.face !== undefined && p.face !== null) {
+      const f = p.face;
+      if (!f || typeof f !== 'object' || !UUID.test(f.avatarId || '')) { problems.push(`page "${name}": face.avatarId is missing or not an avatar id`); continue; }
+      if (!speech) { problems.push(`page "${name}": face needs speech (it shows the same voice)`); continue; }
+      face = {
+        avatarId: f.avatarId,
+        sandbox: f.sandbox === true,
+        maxSeconds: Number.isInteger(f.maxSeconds) && f.maxSeconds >= 30 ? f.maxSeconds : 600,
+        quality: FACE_QUALITY.includes(f.quality) ? f.quality : 'high',
+        dailyStarts: Number.isInteger(f.dailyStarts) && f.dailyStarts > 0 ? f.dailyStarts : 20,
+      };
+    }
     out[name] = {
       name,
       slug: p.slug,
       speech,
+      face,
       provider,
       elevenAgentId: provider ? p.elevenAgentId : null,
       liveAvatar: provider === 'liveavatar'
@@ -103,4 +123,9 @@ function speechOf(page) {
   return page && page.speech && keyOf('elevenlabs') ? page.speech : null;
 }
 
-module.exports = { PROVIDERS, DEFAULT_DAILY_ANSWERS, secret, enabled, pages, page, keyOf, speechOf };
+/** The page's live face, when it can run: page.face, its spoken answers and the LiveAvatar key. */
+function faceOf(page) {
+  return page && page.face && speechOf(page) && keyOf('liveavatar') ? page.face : null;
+}
+
+module.exports = { PROVIDERS, DEFAULT_DAILY_ANSWERS, secret, enabled, pages, page, keyOf, speechOf, faceOf };

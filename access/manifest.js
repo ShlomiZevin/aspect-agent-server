@@ -113,6 +113,9 @@ const RULES = [
   ['POST', '/api/voice/chat', 'public'],
   ['GET', '/api/voice/chat/history', 'public'],
   ['POST', '/api/voice/speak', 'public'],
+  ['POST', '/api/voice/face/start', 'public'],
+  ['POST', '/api/voice/face/interrupt', 'public'],
+  ['POST', '/api/voice/face/stop', 'public'],
   ['POST', '/api/voice/session', 'public'],
   ['POST', '/api/voice/session/stop', 'public'],
 

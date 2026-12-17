@@ -22,6 +22,10 @@
  *    to end (stubbed speech-to-text + ElevenLabs), the key never reaches the page
  * J  "play this answer" (/speak): only a saved reply of THIS visitor, by id — never
  *    arbitrary text; the same voice and cleaning; the same daily cap; /chat tells the id
+ * K  the live face (avatar.js, LiveAvatar LITE): /face/start (token+start shapes, the ticket
+ *    hides the control address, bound to page+visitor), our PCM to the face over its control
+ *    socket (fake WebSocket) from /chat and /speak, interrupt, stop (JSON and beacon), the
+ *    daily cap on new sessions, a dead ticket falls back to audio for the page
  */
 const path = require('path');
 const http = require('http');
@@ -69,6 +73,9 @@ process.env.VOICE_PAGES = JSON.stringify({
   'Bad Name': { slug: 'x', elevenAgentId: 'y' },
   noslug: { elevenAgentId: 'y' },
   noavatar: { slug: 'x', provider: 'liveavatar', elevenAgentId: 'y' },
+  faced: { slug: 'faced-agent', speech: SPEECH, face: { avatarId: '0b3c2d1e-1111-4222-8333-944455556666', sandbox: true, maxSeconds: 120, dailyStarts: 3 } },
+  facenospeech: { slug: 'x', face: { avatarId: '0b3c2d1e-1111-4222-8333-944455556666' } },
+  facebadid: { slug: 'x', speech: SPEECH, face: { avatarId: 'not-a-uuid' } },
 });
 
 const sessionToken = require(path.join(ROOT, 'voiceChannel/sessionToken'));
@@ -176,9 +183,13 @@ const talkerTurn = tokens => [
 
     section('B  page config');
     const { pages, problems } = config.pages();
-    ok(Object.keys(pages).sort().join(',') === 'capped,ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
+    ok(Object.keys(pages).sort().join(',') === 'capped,faced,ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
     ok(pages.textonly.provider === null && pages.textonly.elevenAgentId === null, 'a page without a provider is text chat only');
-    ok(problems.length === 4 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(problems.length === 6 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(problems.some(p => /facenospeech.*needs speech/.test(p)) && problems.some(p => /facebadid.*face\.avatarId/.test(p)), 'a face without speech, or with a bad avatar id, is named');
+    ok(pages.faced.face && pages.faced.face.sandbox === true && pages.faced.face.maxSeconds === 120 && pages.faced.face.quality === 'high' && pages.faced.face.dailyStarts === 3 && pages.ido.face === null, 'face settings read (defaults: quality high); no face = null');
+    ok(config.faceOf(pages.faced) && config.faceOf(pages.ido) === null, 'faceOf: on with a face, speech and the key');
+    { const k = process.env.LIVEAVATAR_API_KEY; delete process.env.LIVEAVATAR_API_KEY; ok(config.faceOf(config.page('faced')) === null, 'faceOf: off without LIVEAVATAR_API_KEY'); process.env.LIVEAVATAR_API_KEY = k; }
     ok(pages.ido.speech && pages.ido.speech.model === 'eleven_v4_turbo' && pages.ido.speech.dailyAnswers === 5 && pages.ido.speech.say['עידו'] === 'אידו', 'speech settings read (voice, model, cap, pronunciation)');
     ok(pages.textonly.speech === null && pages.capped.speech.language === 'he', 'no speech = written answers only; language defaults to he');
     ok(config.speechOf(pages.ido) && config.speechOf(pages.textonly) === null, 'speechOf: on with a voice and the key');
@@ -545,9 +556,152 @@ const talkerTurn = tokens => [
     ok(pl.status === 200 && !pl.evs.some(e => e.type === 'audio') && pl.evs[pl.evs.length - 1].type === 'done' && pl.evs[pl.evs.length - 1].pieces === 0, 'no credit at ElevenLabs: the stream ends with done, 0 pieces');
     global.fetch = realFetch;
 
+    section('K  the live face (avatar.js + /face/*)');
+    const avatar = require(path.join(ROOT, 'voiceChannel/avatar'));
+    class FakeWS {
+      constructor(url) { this.url = url; this.sent = []; this.l = {}; FakeWS.all.push(this);
+        setTimeout(() => (FakeWS.refuse ? this.emit('close', {}) : this.emit('message', { data: JSON.stringify({ type: 'session.state_updated', state: 'connected' }) })), 3); }
+      addEventListener(t, f) { (this.l[t] = this.l[t] || []).push(f); }
+      send(x) { if (FakeWS.failSend) throw new Error('socket gone'); this.sent.push(JSON.parse(x)); }
+      close() { this.closed = true; this.emit('close', {}); }
+      emit(t, e) { (this.l[t] || []).forEach(f => f(e)); }
+    }
+    FakeWS.all = [];
+    avatar._WebSocket = FakeWS;
+    const CTRL = 'wss://webrtc-signaling.heygen.io/v2/live?control_token=CTRL-SECRET-123';
+    const laK = []; const ttsK = [];
+    const PCM_BYTES = 72000;   // 1.5 s of 24 kHz 16-bit mono per piece
+    global.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.startsWith('http://127.0.0.1')) return realFetch(url, init);
+      if (u.startsWith('https://api.liveavatar.com')) {
+        laK.push({ url: u, headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+        if (laK.refuse) return new Response(JSON.stringify({ code: 4002, message: 'Insufficient credits' }), { status: 402 });
+        if (u.endsWith('/v1/sessions/token')) return new Response(JSON.stringify({ code: 1000, data: { session_id: 'sess-9', session_token: 'st-9' } }), { status: 200 });
+        if (u.endsWith('/v1/sessions/start')) return new Response(JSON.stringify({ code: 1000, data: { session_id: 'sess-9', livekit_url: 'wss://room.livekit.cloud', livekit_client_token: 'lk-client-9', livekit_agent_token: 'lk-agent-9', max_session_duration: 120, ws_url: CTRL } }), { status: 201 });
+        return new Response(JSON.stringify({ code: 1000, data: null }), { status: 200 });
+      }
+      const body = JSON.parse(init.body);
+      ttsK.push({ url: u, body });
+      return new Response(Buffer.alloc(u.includes('pcm_24000') ? PCM_BYTES : 10, 1), { status: 200 });
+    };
+    const post = async (route, body, headers = { 'Content-Type': 'application/json' }) => {
+      const res = await realFetch(`http://127.0.0.1:${port}/api/voice${route}`, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+      const raw = await res.text();
+      let json = null; try { json = JSON.parse(raw); } catch { /* SSE */ }
+      return { status: res.status, raw, json, evs: raw.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5))) };
+    };
+    const spokenWithFace = async (visitorId, face, pageName = 'faced') => {
+      const form = new FormData();
+      form.append('page', pageName); form.append('visitorId', visitorId); if (face) form.append('face', face);
+      form.append('audio', new Blob(['fake-webm'], { type: 'audio/webm' }), 'rec.webm');
+      const res = await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', body: form });
+      const raw = await res.text();
+      return { status: res.status, raw, evs: raw.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5))) };
+    };
+    const V = 'visitor-face-0001';
+
+    j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/faced`)).json();
+    ok(j.face === true && j.speech === true, '/pages/faced: the face is on');
+    j = await (await realFetch(`http://127.0.0.1:${port}/api/voice/pages/ido`)).json();
+    ok(j.face === false, '/pages/ido (no face block): the face is off');
+
+    avatar.starts.reset();
+    let fs1 = await post('/face/start', { page: 'faced', visitorId: V });
+    const ticket = fs1.json && fs1.json.face;
+    ok(fs1.status === 200 && ticket && fs1.json.livekitUrl === 'wss://room.livekit.cloud' && fs1.json.livekitClientToken === 'lk-client-9' && fs1.json.maxSeconds === 120, '/face/start → the room to watch, a ticket, the session length', fs1.raw.slice(0, 200));
+    ok(laK[0].url === 'https://api.liveavatar.com/v1/sessions/token' && laK[0].headers['X-API-KEY'] === process.env.LIVEAVATAR_API_KEY, 'token: LiveAvatar key on the server call');
+    ok(laK[0].body.mode === 'LITE' && laK[0].body.avatar_id === '0b3c2d1e-1111-4222-8333-944455556666' && laK[0].body.is_sandbox === true && laK[0].body.max_session_duration === 120 && laK[0].body.video_settings.quality === 'high', 'token: LITE, the page\'s avatar, sandbox, length, quality', JSON.stringify(laK[0].body));
+    ok(!laK[0].body.elevenlabs_agent_config && !laK[0].body.livekit_config, 'no ElevenLabs agent, no connector: LiveAvatar only draws');
+    ok(laK[1].url === 'https://api.liveavatar.com/v1/sessions/start' && laK[1].headers.Authorization === 'Bearer st-9', 'start: with the session token');
+    ok(!/CTRL-SECRET|control_token|lk-agent|TEST-KEY|sess-9/.test(fs1.raw), 'the page never gets the control address, the agent token, the session id or a key', fs1.raw);
+    ok(avatar._unseal(ticket, { page: 'faced', visitor: V }).s === 'sess-9', 'the ticket opens for its own page + visitor');
+    ok(avatar._unseal(ticket, { page: 'faced', visitor: 'visitor-face-0002' }) === null && avatar._unseal(ticket, { page: 'ido', visitor: V }) === null, '… and for no other visitor or page');
+    ok(avatar._unseal(ticket.slice(0, -3) + (ticket.endsWith('A') ? 'BBB' : 'AAA'), { page: 'faced', visitor: V }) === null && avatar._unseal('x'.repeat(60), { page: 'faced', visitor: V }) === null, 'a tampered or made-up ticket is refused');
+    fs1 = await post('/face/start', { page: 'ido', visitorId: V });
+    ok(fs1.status === 409 && fs1.json.reason === 'off', 'a page without a face: 409 off');
+    ok((await post('/face/start', { page: 'faced', visitorId: 'x' })).status === 400, 'a bad visitor id is 400');
+
+    // a spoken answer goes to the face
+    speech.allowance.reset(); ttsK.length = 0; FakeWS.all.length = 0;
+    runtime.script = talkerTurn(['היי עידו, ', 'הנה התשובה. ', 'ועוד משפט קצר.']);
+    let fc = await spokenWithFace(V, ticket);
+    const sp1 = fc.evs.find(e => e.type === 'speech');
+    const faceEvs = fc.evs.filter(e => e.type === 'face');
+    ok(sp1 && sp1.on === true && sp1.face === true, '/chat with the ticket: speech on, through the face', JSON.stringify(sp1));
+    ok(faceEvs.length >= 1 && faceEvs.every((e, i) => e.seq === i && e.ms === 1500) && !fc.evs.some(e => e.type === 'audio'), 'the page gets face events (seq, ms) and no audio', JSON.stringify(faceEvs));
+    ok(ttsK.length === faceEvs.length && ttsK.every(t => t.url.endsWith('?output_format=pcm_24000') && t.body.model_id === 'eleven_v4_turbo' && t.body.text.startsWith('...')), 'our voice, as PCM 24 kHz, with the same lead + table', JSON.stringify(ttsK.map(t => t.url)));
+    const ws1 = FakeWS.all[0];
+    const speaks = ws1 ? ws1.sent.filter(e => e.type === 'agent.speak') : [];
+    ok(ws1 && ws1.url === CTRL && FakeWS.all.length === 1, 'the server opened the session\'s control socket (once)');
+    ok(speaks.length === faceEvs.length * 2 && speaks.every(e => Buffer.from(e.audio, 'base64').length <= avatar.CHUNK_BYTES), 'audio goes in ≤1 s chunks (agent.speak)', speaks.map(e => Buffer.from(e.audio, 'base64').length).join(','));
+    ok(speaks.reduce((n, e) => n + Buffer.from(e.audio, 'base64').length, 0) === PCM_BYTES * faceEvs.length, 'every byte of the answer reaches the face');
+    ok(typeof speaks[0].event_id === 'string' && speaks.slice(1).every(e => !e.event_id), 'one utterance per answer (its first chunk names it)');
+    ok(ws1.sent[ws1.sent.length - 1].type === 'agent.speak_end', 'the answer ends with agent.speak_end');
+    ok(fc.evs[fc.evs.length - 1].type === 'done' && fc.evs[fc.evs.length - 1].timing.played === faceEvs.length, 'done counts the pieces said');
+
+    // /speak through the face (the socket is reused)
+    ws1.sent.length = 0; ttsK.length = 0;
+    let ps = await post('/speak', { page: 'faced', visitorId: 'visitor-abc-123', messageId: 77, face: ticket });
+    ok(ps.status === 200 && ps.evs.some(e => e.type === 'speech' && e.face === false) && ps.evs.some(e => e.type === 'audio'), '/speak with someone else\'s ticket: no face (speech face:false), the page gets audio');
+    const t2 = (await post('/face/start', { page: 'faced', visitorId: 'visitor-abc-123' })).json.face;
+    ttsK.length = 0;
+    ps = await post('/speak', { page: 'faced', visitorId: 'visitor-abc-123', messageId: 77, face: t2 });
+    ok(ps.status === 200 && ps.evs[0].type === 'speech' && ps.evs[0].face === true && ps.evs.some(e => e.type === 'face') && !ps.evs.some(e => e.type === 'audio'), '/speak with the visitor\'s own ticket: the saved answer goes to the face', ps.raw.slice(0, 200));
+    ok(ttsK.length && ttsK.every(t => t.url.includes('pcm_24000')), '… as PCM');
+    ps = await post('/speak', { page: 'faced', visitorId: 'visitor-abc-123', text: 'תגידי משהו אחר', face: t2 });
+    ok(ps.status === 400, 'still no "speak any text" with a face');
+
+    // interrupt, a dead ticket, a lost socket
+    speech.allowance.reset();
+    const socketsBefore = FakeWS.all.length;
+    let rk = await post('/face/interrupt', { page: 'faced', visitorId: V, face: ticket });
+    ok(rk.status === 200 && rk.json.ok === true && FakeWS.all[0].sent.some(e => e.type === 'agent.interrupt') && FakeWS.all.length === socketsBefore, '/face/interrupt: agent.interrupt on the open socket');
+    ok((await post('/face/interrupt', { page: 'faced', visitorId: V })).status === 400, '/face/interrupt without a ticket is 400');
+    ttsK.length = 0;
+    fc = await spokenWithFace(V, 'garbage-ticket-'.repeat(4));
+    ok(fc.evs.find(e => e.type === 'speech').face === false && fc.evs.some(e => e.type === 'audio') && ttsK.every(t => t.url.includes('mp3')), 'a dead ticket: speech face:false, and the answer plays on the page (mp3)');
+    fc = await spokenWithFace(V, null);
+    ok(!('face' in fc.evs.find(e => e.type === 'speech')) && fc.evs.some(e => e.type === 'audio'), 'no ticket: exactly as before (no face field, audio)');
+    FakeWS.failSend = true;
+    fc = await spokenWithFace(V, ticket);
+    FakeWS.failSend = false;
+    ok(fc.evs.filter(e => e.type === 'face' && e.lost).length === 1 && !fc.evs.some(e => e.type === 'face' && e.seq !== undefined) && fc.evs[fc.evs.length - 1].type === 'done', 'the face lost mid-answer: one "lost" event, the text still ends with done', fc.raw.slice(0, 300));
+    FakeWS.all.forEach(w => w.close()); FakeWS.all.length = 0;
+    FakeWS.refuse = true;
+    fc = await spokenWithFace(V, ticket);
+    FakeWS.refuse = false;
+    ok(fc.evs.find(e => e.type === 'speech').face === false && fc.evs.some(e => e.type === 'audio'), 'the session ended at LiveAvatar (socket closes): face:false, audio on the page');
+
+    // stop: JSON and a text/plain beacon
+    laK.length = 0;
+    rk = await post('/face/stop', { page: 'faced', visitorId: V, face: ticket });
+    ok(rk.status === 200 && rk.json.ok === true && laK[0].url === 'https://api.liveavatar.com/v1/sessions/stop' && laK[0].body.session_id === 'sess-9' && laK[0].headers['X-API-KEY'] === process.env.LIVEAVATAR_API_KEY, '/face/stop ends the session at LiveAvatar');
+    laK.length = 0;
+    rk = await post('/face/stop', JSON.stringify({ page: 'faced', visitorId: V, face: ticket }), { 'Content-Type': 'text/plain;charset=UTF-8' });
+    ok(rk.status === 200 && laK.length === 1 && laK[0].url.endsWith('/v1/sessions/stop'), '/face/stop as a text/plain beacon (page hide) works too');
+    laK.length = 0;
+    rk = await post('/face/stop', { page: 'faced', visitorId: 'visitor-face-0002', face: ticket });
+    ok(rk.status === 200 && rk.json.ok === false && laK.length === 0, 'another visitor cannot stop this face');
+
+    // the daily cap on new sessions, and a refusal at LiveAvatar
+    avatar.starts.reset();
+    const S = 'visitor-face-cap1';
+    for (let i = 0; i < 3; i++) await post('/face/start', { page: 'faced', visitorId: S });
+    rk = await post('/face/start', { page: 'faced', visitorId: S });
+    ok(rk.status === 429 && rk.json.reason === 'limit', 'dailyStarts 3: the fourth session today is refused (429 limit)');
+    ok((await post('/face/start', { page: 'faced', visitorId: 'visitor-face-cap2' })).status === 200, '… per visitor');
+    laK.refuse = true;
+    rk = await post('/face/start', { page: 'faced', visitorId: 'visitor-face-cap3' });
+    delete laK.refuse;
+    ok(rk.status === 502 && !/TEST-KEY|Insufficient/.test(rk.raw), 'LiveAvatar refuses (no credits): 502, nothing of theirs reaches the page');
+    avatar.starts.reset(); speech.allowance.reset();
+    avatar._WebSocket = null;
+    global.fetch = realFetch;
+
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');
-    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']"]) {
+    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']", "['POST', '/api/voice/face/start', 'public']", "['POST', '/api/voice/face/interrupt', 'public']", "['POST', '/api/voice/face/stop', 'public']"]) {
       ok(manifest.includes(rule), `door: ${rule}`);
     }
     const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');

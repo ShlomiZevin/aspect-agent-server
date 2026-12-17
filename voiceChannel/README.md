@@ -22,7 +22,8 @@ The Lybi agent is the brain: memory, Cortex and history stay in Lybi. ElevenLabs
 | `sessionToken.js` | the signed voice session: which agent and which conversation a call belongs to |
 | `providers.js` | ElevenLabs alone (WebRTC token) or HeyGen LiveAvatar LITE + its ElevenLabs connector (LiveKit room). Swapped in config |
 | `config.js` | everything from env (below) |
-| `speech.js` | spoken answers on the page's own chat (turn by turn, no live session): what may be read aloud, cutting the stream into pieces, ElevenLabs text-to-speech, audio in order, the per-visitor daily cap |
+| `speech.js` | spoken answers on the page's own chat (turn by turn, no live session): what may be read aloud, cutting the stream into pieces, ElevenLabs text-to-speech (mp3, or PCM for the face), audio in order, the per-visitor daily cap |
+| `avatar.js` | the live face: HeyGen LiveAvatar LITE lip-syncs OUR spoken answers (session start/stop, the sealed ticket, PCM to its control socket) |
 
 Doors: `access/manifest.js` (all public; the lock is the secret plus the signed session). Mounted in `server.js` after the JSON parser.
 Battery (offline): `node scripts/test-voice-channel.js`.
@@ -70,6 +71,32 @@ POST /api/voice/speak  JSON { page, visitorId, messageId }    "play this answer"
 - **Daily cap.** `dailyAnswers` spoken answers per visitor per UTC day, counted in memory per server instance. Every `/speak` counts too. It's a safety net against a loop, nothing more. Over the cap the answer is still written.
 - **Failures.** A refused key or no credit stops the voice for the rest of that answer, while the text goes on. Other failed pieces are skipped. Typed messages are not spoken unless the visitor presses play (`/speak`).
 - **Models.** Only `eleven_v3` and `eleven_v4_turbo` accept Hebrew. `eleven_v4_turbo` takes ~1.2 s per sentence; v3 takes ~5 s and misread more in our tests.
+
+## The live face (`face`, `avatar.js`)
+
+HeyGen LiveAvatar in LITE mode with no agent ("broadcast"): it only draws and lip-syncs audio **we** send. The spoken answers above stay exactly as they are (our transcription, our agent, our ElevenLabs voice and pronunciation table); only the destination of the audio changes. No ElevenLabs agent, no LiveAvatar secret, no connector.
+
+```
+POST /api/voice/face/start { page, visitorId }      → { face: ticket, livekitUrl, livekitClientToken, maxSeconds }
+     LiveAvatar: POST /v1/sessions/token { mode:'LITE', avatar_id, is_sandbox, max_session_duration, video_settings }
+                 POST /v1/sessions/start → livekit_url + client token (to the page) and ws_url (kept in the ticket)
+     the page joins the LiveKit room only to watch and listen (`avatar` video, `avatar-audio`)
+POST /api/voice/chat  … + face: ticket   (multipart field)   or   /speak { … , face: ticket }
+     → { type:'speech', on, face:true }; ElevenLabs as PCM 16-bit 24 kHz (output_format=pcm_24000)
+     → each piece → the session's control socket: agent.speak (≤1 s chunks, base64), then agent.speak_end
+     → the page gets { type:'face', seq, ms } instead of 'audio' (it hears her through the room)
+     → face:false on 'speech' = the ticket is dead (ended / another visitor's): the audio comes to the page as usual
+     → { type:'face', lost:true } = the face went away mid-answer: the rest of that answer is written only
+POST /api/voice/face/interrupt { page, visitorId, face } → agent.interrupt (the page's stop button)
+POST /api/voice/face/stop      { page, visitorId, face } → POST /v1/sessions/stop (JSON, or a text/plain beacon on page hide)
+```
+
+- **Config.** `"face": { "avatarId": "<uuid>", "sandbox": false, "maxSeconds": 600, "quality": "high", "dailyStarts": 20 }` on the page, next to `speech` (which it needs), plus `LIVEAVATAR_API_KEY`. `/pages/:page` says `face: true`.
+- **The ticket.** AES-256-GCM with a key derived from `VOICE_LLM_SECRET`: the session id + control address, bound to the page and visitor, expiring with the session. The page never sees the control address, the agent token or the session id. Any server instance can open it: LiveAvatar keeps one control socket per session, and a new one replaces the old.
+- **Cost.** Billed per session minute (LITE = 1 credit a minute). The page starts a session only when the visitor starts recording or presses play, and ends it after 90 s of quiet, on page hide, and at `maxSeconds`. `dailyStarts` caps new sessions per visitor per day (in memory, like `dailyAnswers`). LiveAvatar's own idle timeout (5 min without activity) is the last backstop.
+- **Sandbox.** `"sandbox": true` costs nothing but works only with the avatar "Wayne" (`dd73ea75-1218-4ef3-92ce-606d5f7fbc0a`), one session at a time, ~1 minute each.
+- **Plans (2026-12-17).** Free: 10 credits a month, 2-minute sessions, a watermark, no custom avatars. Essential ($99/month): 1,100 credits, 20-minute sessions, no watermark, 1 custom avatar at 720p. A photo avatar: `POST /v1-alpha/avatars/image` (16:9 or 9:16, short side ≥ 1080 px), poll `GET /v1/avatars/{id}` until `ACTIVE`.
+- **The page.** `aspect-react-client/public/lybi-site/ido/heygen.js` (`/lybi/for-ido?face=heygen`), with `vendor/livekit-client.umd.js`.
 
 ## Setting up the ElevenLabs Agent (once, in its dashboard)
 
