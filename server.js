@@ -236,6 +236,10 @@ app.use('/api/aspect-finance', require('./agents/aspect/finance.routes'));
 // people paste this URL; per-client signed token, gated on module
 // `ai-builder`. See docs/features/ai-builder.md.
 app.use('/intelligence', require('./otto/routes/mcp.routes'));
+// The chat welcome screen editor (task #127): a named person's own AI edits the
+// Data Chat tabs and quick questions. Same shape as the door above, own module
+// `chat-editor`. See insights/routes/chat-editor-mcp.routes.js.
+app.use('/intelligence', require('./insights/routes/chat-editor-mcp.routes'));
 app.use('/intelligence', require('./otto/routes/mcp.routes').errorHandler);
 
 // Readable, keyless data-file URLs: /<client>/intelligence/data/<name>

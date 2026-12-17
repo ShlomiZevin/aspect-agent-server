@@ -25,6 +25,7 @@ const googleAuth = require('./google-auth/module');
 const otto = require('./otto/module');
 const suggestedReports = require('./suggested-reports/module');
 const aiBuilder = require('./ai-builder/module');
+const chatEditor = require('./chat-editor/module');
 const { PLANNED_APPS } = require('./_planned/apps');
 
 // The stub exists to test the framework, not to serve anyone. Keeping it out
@@ -40,6 +41,7 @@ const DESCRIPTORS = [
   otto,
   suggestedReports,
   aiBuilder,
+  chatEditor,
 ];
 
 /**

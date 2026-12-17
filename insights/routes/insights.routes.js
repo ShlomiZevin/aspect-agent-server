@@ -39,6 +39,7 @@ const router = express.Router();
 const investigationService = require('../services/investigation.service');
 const registry = require('../datasets/registry');
 const intelligenceConfigService = require('../services/intelligence-config.service');
+const chatWelcome = require('../services/chat-welcome.service');
 
 function toSummary(insight) {
   const { id, category, categoryLabel, tag, confidence, confidenceLabel, foundAgo, headline,
@@ -159,7 +160,14 @@ router.get('/:datasetId/quick-questions', async (req, res) => {
   try {
     await requireEnabled(req.params.datasetId);
     const config = await intelligenceConfigService.getConfig(req.params.datasetId);
-    res.json({ quickQuestions: config.quickQuestions || [] });
+    // chatCategories (task #127): the client's own welcome-screen tabs, in
+    // order; empty = tabs guessed from each tile's words, as before. `version`
+    // is what an editor sends back so it cannot overwrite a newer save.
+    res.json({
+      quickQuestions: config.quickQuestions || [],
+      chatCategories: config.chatCategories || [],
+      version: config.quickQuestionsMeta?.rev || 0,
+    });
   } catch (err) {
     handleError(res, err, 'quick-questions');
   }
@@ -178,7 +186,7 @@ router.get('/:datasetId/quick-questions', async (req, res) => {
 router.put('/:datasetId/quick-questions', async (req, res) => {
   try {
     await requireEnabled(req.params.datasetId);
-    const { quickQuestions } = req.body;
+    const { quickQuestions, version } = req.body;
     if (!Array.isArray(quickQuestions)) {
       const err = new Error('quickQuestions must be an array');
       err.status = 400;
@@ -186,30 +194,17 @@ router.put('/:datasetId/quick-questions', async (req, res) => {
     }
     // `text`/`question` are the English base; `i18n.<lang>` holds a per-language
     // version (Hebrew today) that the tile shows when the UI is in that
-    // language. A tile is a single string otherwise, so an English UI would
-    // show whatever language it was typed in.
-    const clean = quickQuestions
-      .filter(q => q && typeof q === 'object' && String(q.text || '').trim() && String(q.question || '').trim())
-      .map(q => {
-        const out = { icon: String(q.icon || '').slice(0, 8), text: String(q.text).trim().slice(0, 60), question: String(q.question).trim().slice(0, 300) };
-        // `group` is the topic the tile sits under on the welcome screen
-        // ("Sales", "Inventory"). Optional: a list where nobody carries one
-        // renders as the single grid it always was.
-        const group = String(q.group || '').trim().slice(0, 40);
-        if (group) out.group = group;
-        const i18n = {};
-        for (const [lang, v] of Object.entries(q.i18n && typeof q.i18n === 'object' ? q.i18n : {})) {
-          if (!/^[a-z]{2}$/.test(lang) || !v || typeof v !== 'object') continue;
-          const text = String(v.text || '').trim().slice(0, 60);
-          const question = String(v.question || '').trim().slice(0, 300);
-          const langGroup = String(v.group || '').trim().slice(0, 40);
-          if (text && question) i18n[lang] = { text, question, ...(langGroup ? { group: langGroup } : {}) };
-        }
-        if (Object.keys(i18n).length) out.i18n = i18n;
-        return out;
-      });
-    const config = await intelligenceConfigService.setConfig(req.params.datasetId, { quickQuestions: clean });
-    res.json({ quickQuestions: config.quickQuestions });
+    // language. `group` is the topic heading inside a tab. The tabs themselves
+    // (chatCategories, task #127) are not edited from this page; each tile
+    // keeps the tab it is in — the shared rules below make sure of that.
+    const current = await intelligenceConfigService.getConfig(req.params.datasetId);
+    const clean = chatWelcome.normalize(quickQuestions, current.chatCategories);
+    const config = await intelligenceConfigService.setConfig(req.params.datasetId, clean, {
+      by: 'Settings page',
+      // Pinned when the page sends what it read; an older page without it keeps its old behaviour.
+      expectedRev: Number.isInteger(version) ? version : undefined,
+    });
+    res.json({ quickQuestions: config.quickQuestions, chatCategories: config.chatCategories, version: config.quickQuestionsMeta.rev });
   } catch (err) {
     handleError(res, err, 'quick-questions update');
   }

@@ -13,6 +13,7 @@
  *   GET  /api/admin/intelligence/datasets/:id/versions/:section     — version history for one section ('config' | 'prompts'), newest first — see intelligence-config.service.js
  *   POST /api/admin/intelligence/datasets/:id/versions/:section/:savedAt/restore — restores a past version of that section (itself snapshotted first, so undoable)
  *   DELETE /api/admin/intelligence/datasets/:id/versions/:section/:savedAt — removes one version entry (doesn't touch the live config)
+ *   POST /api/admin/intelligence/datasets/:id/chat-editor-link       — a named person's link to edit the chat welcome screen with their own AI (task #127)
  *   POST /api/admin/intelligence/datasets/:id/generate-description — introspects the real DB schema and drafts a plain-language dataModelDescription (not saved — caller reviews then PUTs it)
  *   POST /api/admin/intelligence/datasets/:id/generate-example-prompt — proposes one new example/hero-chip prompt, distinct from the ones already listed (not saved — caller reviews then adds it)
  *   GET  /api/admin/intelligence/datasets/:id/insights             — full generated-insight list for monitoring/cleanup, across every user session
@@ -34,6 +35,9 @@ const db = require('../../services/db.pg');
 const { agents } = require('../../db/schema');
 const registry = require('../datasets/registry');
 const intelligenceConfigService = require('../services/intelligence-config.service');
+const chatWelcome = require('../services/chat-welcome.service');
+const chatEditorTokens = require('../services/chat-editor-token.service');
+const chatEditorRoutes = require('./chat-editor-mcp.routes');
 const investigationService = require('../services/investigation.service');
 const datasetActivityService = require('../services/dataset-activity.service');
 const schemaDescriptorService = require('../../services/schema-descriptor.service');
@@ -183,11 +187,41 @@ router.get('/datasets/:id/apps', async (req, res) => {
 
 router.put('/datasets/:id', async (req, res) => {
   try {
-    const updated = await intelligenceConfigService.setConfig(req.params.id, req.body || {});
+    const { expectedRev, ...patch } = req.body || {};
+    // The chat welcome screen (task #127) saves through the same rules as its
+    // other two editors, so a tile saved here keeps its tab.
+    if (Array.isArray(patch.quickQuestions) || Array.isArray(patch.chatCategories)) {
+      const current = await intelligenceConfigService.getConfig(req.params.id);
+      if (!current) return res.status(404).json({ error: `Unknown dataset: ${req.params.id}` });
+      Object.assign(patch, chatWelcome.normalize(
+        Array.isArray(patch.quickQuestions) ? patch.quickQuestions : current.quickQuestions,
+        Array.isArray(patch.chatCategories) ? patch.chatCategories : current.chatCategories,
+      ));
+    }
+    const updated = await intelligenceConfigService.setConfig(req.params.id, patch, { by: 'Admin page', expectedRev });
     if (!updated) return res.status(404).json({ error: `Unknown dataset: ${req.params.id}` });
     res.json({ id: req.params.id, config: updated });
   } catch (err) {
     handleError(res, err, 'update config');
+  }
+});
+
+/**
+ * A personal link to edit the chat welcome screen with one's own AI (task
+ * #127) — issued here, by us, to a named person; their changes are recorded
+ * under that name. The link is on the public site (Hosting proxies it), never
+ * the backend's address.
+ */
+router.post('/datasets/:id/chat-editor-link', async (req, res) => {
+  try {
+    if (!registry.get(req.params.id)) return res.status(404).json({ error: `Unknown dataset: ${req.params.id}` });
+    if (!await chatEditorTokens.isOpen(req.params.id)) {
+      return res.status(403).json({ error: 'Switch on the module "Chat questions with your own AI" for this client first.' });
+    }
+    const token = await chatEditorTokens.issue(req.params.id, req.body?.person);
+    res.json({ url: chatEditorRoutes.linkFor(req, req.params.id, token) });
+  } catch (err) {
+    handleError(res, err, 'chat editor link');
   }
 });
 
@@ -200,7 +234,7 @@ router.get('/datasets/:id/versions/:section', async (req, res) => {
 router.post('/datasets/:id/versions/:section/:savedAt/restore', async (req, res) => {
   try {
     const savedAt = Number(req.params.savedAt);
-    const updated = await intelligenceConfigService.restoreVersion(req.params.id, req.params.section, savedAt);
+    const updated = await intelligenceConfigService.restoreVersion(req.params.id, req.params.section, savedAt, { by: 'Admin page', note: 'Restored an earlier version' });
     if (!updated) return res.status(404).json({ error: 'Unknown dataset, section, or version' });
     res.json({ id: req.params.id, config: updated });
   } catch (err) {
