@@ -200,6 +200,7 @@ const AREAS = {
   simulation: { label: 'Simulation', phrase: 'A simulation', part: 'סימולציה' },
   'live-data': { label: 'Live data', phrase: 'A live data source', part: 'מידע חי', background: true },
   whatsapp: { label: 'WhatsApp', phrase: 'The WhatsApp webhook', part: 'וואטסאפ', background: true },
+  voice: { label: 'Live voice', phrase: 'A live voice conversation', part: 'שיחה קולית' },
   server: { label: 'Server', phrase: 'The server', part: 'השרת' },
 };
 
@@ -262,6 +263,8 @@ const CODES = {
   whatsapp_agent_failed: { about: 'The agent connected to a WhatsApp number could not answer a message — the default reply went out instead', reason: 'הסוכן לא ענה בוואטסאפ' },
   // whatsappWebhook/replier.js + voice.js: a voice note could not be downloaded from Meta or transcribed; the person was asked to write.
   whatsapp_voice_failed: { about: 'A WhatsApp voice message could not be downloaded or transcribed — the person was asked to write instead', reason: 'הודעה קולית בוואטסאפ לא תומללה' },
+  // voiceChannel/route.js: a live voice turn or a voice session on a web page failed.
+  voice_failed: { about: 'A live voice conversation on a web page failed (the agent turn or the voice session)', reason: 'שיחה קולית חיה נכשלה' },
 
   // Simulations — builder/services/simulationJobs.js (also http_<status>, below)
   job_failed: { about: 'A simulated conversation failed around its turn' },

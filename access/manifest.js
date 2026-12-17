@@ -105,6 +105,13 @@ const RULES = [
   ['GET', '/api/whatsapp/webhook', 'public'],
   ['POST', '/api/whatsapp/webhook', 'public'],
   ['GET', '/api/whatsapp/events', 'staff'],
+  // Live voice (voiceChannel/): ElevenLabs' Custom LLM calls /llm (locked in the
+  // route by VOICE_LLM_SECRET); the page asks for its session (per-page config,
+  // a signed voice session binds the conversation).
+  ['POST', '/api/voice/llm/**', 'public'],
+  ['GET', '/api/voice/pages/:x', 'public'],
+  ['POST', '/api/voice/session', 'public'],
+  ['POST', '/api/voice/session/stop', 'public'],
 
   // ── The clock and the scheduler (Cloud Scheduler) ─────────────────
   ['POST', '/api/admin/triggers/tick', 'service'],

@@ -136,6 +136,8 @@ app.use('/api/whatsapp', require('./whatsappWebhook/route'));
 
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
+// Live voice with a Builder agent (ElevenLabs Custom LLM + the page's session) — voiceChannel/README.md.
+app.use('/api/voice', require('./voiceChannel/route'));
 // With the lock: the V1 chats stay open, and never reach a Builder conversation.
 if (access.settings.enabled()) app.use(access.v1Guard);
 app.use(express.static('public'));
