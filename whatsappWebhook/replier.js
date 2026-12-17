@@ -21,10 +21,13 @@ const numbers = require('./numbers');
 const meta = require('./meta');
 const agentTurn = require('./agentTurn');
 const voice = require('./voice');
+const team = require('./team');
 const { splitMessage } = require('../whatsapp/message-utils');
 const errorCenter = require('../builder/services/errorCenter');
 
 const DEFAULT_REPLY = 'Hi, this is Lybi 👋 We got your message and will get back to you soon.';
+// To our team only, after #reset (never written by the agent).
+const RESET_REPLY = '🔄 Fresh start — your next message opens a new conversation.';
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 // Message types that are not a customer writing to us.
 const NOT_ANSWERED = new Set(['reaction', 'system', 'unsupported', 'request_welcome', 'ephemeral', 'unknown']);
@@ -79,9 +82,22 @@ async function voiceReply(row, agentId, heard) {
   return { handledBy: 'voice-reply', sent: true, wamid, voice: failed ? 'failed' : 'too-long' };
 }
 
+/** The team's hidden reset command (team.js): a fresh conversation, a short confirmation, no agent turn. */
+async function resetReply(row, agentId) {
+  seen(row);
+  const { conversationId } = await agentTurn.reset({
+    agentId, phone: row.from_phone, phoneNumberId: row.phone_number_id, contactName: row.contact_name,
+  });
+  const wamid = await send(row, RESET_REPLY, { handledBy: 'team-reset', agentId, conversationId });
+  await events.markHandled(row.id, { handledBy: 'team-reset', agentId, conversationId });
+  return { handledBy: 'team-reset', sent: true, wamid, conversationId };
+}
+
 async function agentReply(row, agentId) {
   const isVoice = row.msg_type === 'audio';
   const text = String(row.text || '').trim();
+  // Only from a team phone; from anyone else it is an ordinary message.
+  if (team.isResetCommand(text) && await team.isTeam(row.from_phone)) return resetReply(row, agentId);
   if (!text && !isVoice) {
     seen(row);
     return defaultReply(row, { agentId, error: `No words for the agent to read (a ${row.msg_type} message).` });
@@ -160,4 +176,4 @@ async function handleNew(rows) {
   return results;
 }
 
-module.exports = { DEFAULT_REPLY, NOT_ANSWERED, skipReason, handleNew, _typing: TYPING };
+module.exports = { DEFAULT_REPLY, RESET_REPLY, NOT_ANSWERED, skipReason, handleNew, _typing: TYPING };

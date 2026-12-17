@@ -1123,6 +1123,16 @@ duplicating an agent never carries it.
 | See the numbers and who answers each | \`GET ${base}/whatsapp\` |
 | Connect a number to an agent (or switch it) | \`POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>", "confirm"? }\` |
 | Disconnect it (back to the default reply) | \`POST ${base}/whatsapp/<phoneNumberId>/disconnect { "confirm"? }\` |
+| Set our team's phones (the whole list) | \`POST ${base}/whatsapp/team { "phones": ["+972 50-123-4567", ...] }\` |
+
+A WhatsApp conversation starts as a REAL customer's (so the agent's
+triggers reach it); switch one to test from the tag in the Builder chat
+header. A trigger message on a WhatsApp conversation is also sent to the
+phone — only within 24 hours of the person's last message (Meta's rule);
+otherwise it is not sent and the errors page says so. Our team's phones
+may send \`#reset\` to start a fresh conversation with the number's agent;
+from any other phone it is an ordinary message. The agent never sees it —
+never put it in a prompt.
 
 **How long this environment keeps data — the automatic deletion**
 
@@ -1688,8 +1698,9 @@ router.post('/agents/:slug/live-data/:key/delete', async (req, res) => {
 // (whatsappWebhook/numbers.js).
 
 const waNumbers = require('../../whatsappWebhook/numbers');
+const waTeam = require('../../whatsappWebhook/team');
 
-function waText(base, view) {
+function waText(base, view, team = null) {
   const lines = ['# WhatsApp numbers', ''];
   if (view.metaError) lines.push(`⚠ Meta could not be read just now (${view.metaError}) — showing the numbers we know.`, '');
   if (!view.numbers.length) lines.push('No WhatsApp numbers in this environment\'s Meta account.');
@@ -1706,7 +1717,13 @@ function waText(base, view) {
     const name = a => (a ? a.name : 'default reply');
     lines.push(`- ${c.changedAt} · ${c.displayPhone || c.phoneNumberId}: ${name(c.from)} → ${name(c.to)} · by ${c.changedBy || '—'} (${c.via})`);
   }
-  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {}`);
+  lines.push('', '## Our team\'s phones', '');
+  if (team) {
+    lines.push(team.phones.length ? team.phones.map(p => `- +${p}`).join('\n') : 'None yet.');
+    lines.push('', `From these phones only, "${team.command}" starts a fresh conversation with the number's agent (the agent never sees it).`);
+    if (team.updatedAt) lines.push(`Last changed ${team.updatedAt} by ${team.updatedBy || '—'}.`);
+  } else lines.push('Could not be read just now.');
+  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {} · Team phones: POST ${base}/whatsapp/team { "phones": [...] }`);
   return lines.join('\n');
 }
 
@@ -1725,7 +1742,20 @@ function waDone(r) {
 }
 
 router.get('/whatsapp', async (req, res) => {
-  try { sendText(res, waText(urls(req).base, await waNumbers.listNumbers())); } catch (err) { waFail(res, err, 'read the WhatsApp numbers'); }
+  try {
+    const [view, team] = await Promise.all([waNumbers.listNumbers(), waTeam.getTeam({ fresh: true }).catch(() => null)]);
+    sendText(res, waText(urls(req).base, view, team));
+  } catch (err) { waFail(res, err, 'read the WhatsApp numbers'); }
+});
+
+router.post('/whatsapp/team', async (req, res) => {
+  try {
+    const team = await waTeam.setTeam((req.body || {}).phones, { actor: liveActor(req) });
+    sendText(res, `Done: our team's phones are now ${team.phones.length ? team.phones.map(p => `+${p}`).join(', ') : 'none'}. From these only, "${team.command}" starts a fresh conversation.`);
+  } catch (err) {
+    if (err instanceof waTeam.TeamError) return res.status(err.status).type('text/plain').send(`Not saved — ${err.message}`);
+    liveFail(res, err, 'save the team phones');
+  }
 });
 
 router.post('/whatsapp/:phoneNumberId/connect', async (req, res) => {

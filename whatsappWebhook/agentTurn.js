@@ -24,6 +24,7 @@ const db = require('../services/db.pg');
 const { users, conversations } = require('../db/schema');
 const internal = require('../access/internal');
 const { mergeMetadata } = require('../builder/runtime/conversationMeta');
+const { REAL } = require('../builder/runtime/conversationAudience');
 
 const TURN_TIMEOUT_MS = 3 * 60 * 1000;
 const BY = 'whatsapp';
@@ -55,10 +56,14 @@ async function userFor(phone, contactName) {
   return again;
 }
 
-/** This person's ongoing WhatsApp conversation with this agent, or a new one. */
-async function conversationFor({ user, phone, phoneNumberId, slug }) {
+/**
+ * This person's ongoing WhatsApp conversation with this agent, or a new one.
+ * `fresh` always starts a new one (the team's reset command): the newest
+ * conversation is the ongoing one, so every later message goes there.
+ */
+async function conversationFor({ user, phone, phoneNumberId, slug, fresh = false }) {
   const d = db.getDrizzle();
-  const [existing] = await d.select({ id: conversations.id }).from(conversations)
+  const [existing] = fresh ? [] : await d.select({ id: conversations.id }).from(conversations)
     .where(and(
       eq(conversations.userId, user.id),
       eq(conversations.channel, 'whatsapp'),
@@ -77,9 +82,12 @@ async function conversationFor({ user, phone, phoneNumberId, slug }) {
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.conversationId) throw new Error(body.error || `could not start the conversation (${res.status})`);
+  // A real person on a real phone is a customer: the conversation is born
+  // REAL, so the agent's triggers reach it (#1086). Our team switches one to
+  // Test from the tag in the Builder chat header.
   await d.update(conversations).set({
     channel: 'whatsapp',
-    metadata: mergeMetadata({ whatsapp: { phone, phoneNumberId: String(phoneNumberId) } }),
+    metadata: mergeMetadata({ whatsapp: { phone, phoneNumberId: String(phoneNumberId) }, audience: REAL }),
   }).where(eq(conversations.id, body.conversationId));
   return { id: body.conversationId, created: true };
 }
@@ -188,4 +196,18 @@ function answer({ agentId, phone, phoneNumberId, contactName, text, onReply = as
   });
 }
 
-module.exports = { answer, _internals: { userFor, conversationFor, runTurn, oneAtATime, readEvents } };
+/**
+ * The team's reset command: a fresh conversation for this phone with the
+ * number's agent, in the phone's turn order. No agent turn runs.
+ * → { conversationId }
+ */
+function reset({ agentId, phone, phoneNumberId, contactName }) {
+  return oneAtATime(`wa:${phoneNumberId}:${phone}`, async () => {
+    const slug = await agentSlugOf(agentId);
+    const user = await userFor(phone, contactName);
+    const conv = await conversationFor({ user, phone, phoneNumberId, slug, fresh: true });
+    return { conversationId: conv.id };
+  });
+}
+
+module.exports = { answer, reset, _internals: { userFor, conversationFor, runTurn, oneAtATime, readEvents } };

@@ -508,6 +508,7 @@ router.get('/live-data', requireAll, async (req, res) => {
 // live in whatsappWebhook/numbers.js — the same for the Builder MCP.
 
 const waNumbers = require('../../whatsappWebhook/numbers');
+const waTeam = require('../../whatsappWebhook/team');
 
 function waFail(res, err, what) {
   if (err instanceof waNumbers.NumbersError) {
@@ -521,10 +522,22 @@ function waFail(res, err, what) {
 
 router.get('/whatsapp', requireAll, async (req, res) => {
   try {
-    const [view, agents] = await Promise.all([waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser)]);
-    res.json({ ...view, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+    const [view, agents, team] = await Promise.all([
+      waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser), waTeam.getTeam({ fresh: true }).catch(() => null),
+    ]);
+    res.json({ ...view, team, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
   } catch (err) {
     waFail(res, err, 'WhatsApp numbers');
+  }
+});
+
+// Our team's phones — the only ones whose "#reset" starts a fresh conversation (#1077).
+router.put('/whatsapp/team', requireAll, async (req, res) => {
+  try {
+    res.json(await waTeam.setTeam((req.body || {}).phones, { actor: req.manageUser.email }));
+  } catch (err) {
+    if (err instanceof waTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
+    fail(res, err, 'saving the team phones');
   }
 });
 

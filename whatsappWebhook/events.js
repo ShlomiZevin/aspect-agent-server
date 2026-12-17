@@ -112,6 +112,30 @@ async function recordSent({ phoneNumberId, displayPhone, to, text, wamid, replyT
   return id;
 }
 
+/**
+ * A trigger message's 'sent' row, written BEFORE Meta is called (outbox.js
+ * claims the trigger event with it). No wamid yet; handled_at stays empty
+ * until finishTriggerSend says how it went. → the row id
+ */
+async function claimTriggerSend({ phoneNumberId, to, text, agentId, conversationId, payload }, client = db) {
+  const id = newId();
+  await client.query(
+    `INSERT INTO whatsapp_events (id, kind, phone_number_id, to_phone, msg_type, text, occurred_at, payload,
+       handled_by, agent_id, conversation_id)
+     VALUES ($1,'sent',$2,$3,'text',$4, now(), $5,'trigger',$6,$7)`,
+    [id, phoneNumberId || null, to || null, text || null, JSON.stringify(payload || {}), agentId || null, conversationId || null]);
+  return id;
+}
+
+/** How a claimed trigger message went: its wamid (sent), or why it was not sent. */
+async function finishTriggerSend(id, { wamid = null, text = null, payload = null, error = null }) {
+  await db.query(
+    `UPDATE whatsapp_events SET wamid = COALESCE($2, wamid), text = COALESCE($3, text),
+            payload = payload || $4::jsonb, handled_at = now(), handle_error = $5
+      WHERE id = $1`,
+    [id, wamid, text, JSON.stringify(payload || {}), error ? String(error).slice(0, 2000) : null]);
+}
+
 /** Say who answered an incoming message (or why nobody could). */
 async function markHandled(eventId, { handledBy, agentId = null, conversationId = null, error = null }) {
   await db.query(
@@ -167,4 +191,4 @@ async function list({ kind = null, from = null, limit = 50, before = null } = {}
   return rows.map(out);
 }
 
-module.exports = { KINDS, eventsOf, textOf, store, recordSent, markHandled, setTranscript, lastWordsFrom, list, out };
+module.exports = { KINDS, eventsOf, textOf, store, recordSent, claimTriggerSend, finishTriggerSend, markHandled, setTranscript, lastWordsFrom, list, out };

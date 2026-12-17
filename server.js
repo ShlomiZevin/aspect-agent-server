@@ -4434,7 +4434,10 @@ app.post('/api/admin/triggers/tick', async (req, res) => {
     const triggerClock = require('./services/trigger-clock.service');
     const result = await triggerClock.runTick({ holder: 'cloud-scheduler' });
     if (result.fired) console.log(`[triggers] tick done — ${result.fired} nudge(s) from ${result.triggers} trigger(s) across ${result.agents} agent(s)`);
-    res.json(result);
+    // A wrapper, not the clock: carry trigger messages written on WhatsApp
+    // conversations to the person's phone (#1087). Never throws.
+    const whatsapp = await require('./whatsappWebhook/outbox').deliver();
+    res.json({ ...result, whatsapp });
   } catch (err) {
     console.error('❌ triggers tick error:', err.message);
     res.status(500).json({ error: err.message });

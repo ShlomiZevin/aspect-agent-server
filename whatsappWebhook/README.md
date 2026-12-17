@@ -12,9 +12,12 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 | `voice.js` | Voice notes: download from Meta, the 5-minute limit, speech-to-text, the short replies when it can't. |
 | `numbers.js` | Which agent answers each number: the list, connect, switch and disconnect, the confirm rule, the warning, the history. Used by `/api/manage/whatsapp` and the Builder MCP's `/whatsapp`. |
 | `replier.js` | Answers new messages after the 200: the connected agent, or `DEFAULT_REPLY`. |
-| `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. |
+| `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. Also `reset` (a fresh conversation). |
+| `outbox.js` | Trigger messages written on a WhatsApp conversation → the phone (#1087), after every trigger clock tick. |
+| `team.js` | Our team's phones (`provider_config` key `whatsapp`) and the hidden `#reset` command (#1077). |
 | `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql` | The tables (`run-08x-… --env <id>`). |
-| `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js` | Offline batteries. |
+| `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js`, `scripts/test-whatsapp-triggers.js` | Offline batteries. |
+| `scripts/whatsapp-profile-photo.js` | Sets a number's Business profile picture (resumable upload → `profile_picture_handle`). |
 
 ## Addresses
 
@@ -52,10 +55,20 @@ The answer goes out after the webhook has stored the delivery and sent Meta its 
     - A number with no agent: a voice note gets `DEFAULT_REPLY`, as before. No voice replies (TTS).
   - **No words** (a picture without a caption, a sticker): the agent can't read it yet, so the customer gets `DEFAULT_REPLY`, and the message keeps `handle_error` = "No words for the agent to read".
   - **A failed turn** records `whatsapp / whatsapp_agent_failed`. If nothing was sent yet, the customer gets `DEFAULT_REPLY`. If part of the answer was already sent, nothing more is sent. Either way, the message keeps the error.
-  - **Audience.** A WhatsApp conversation starts as a test conversation (`conversationAudience`): its `wa_` user is not marked "Real customer". Triggers reach only real customers, so they skip it until someone marks the user or the conversation Real.
+  - **Audience (#1086).** A WhatsApp conversation is born REAL (`metadata.audience = 'real'`, set with its channel): a real person on a real phone is a customer, so the agent's triggers reach it. Our team switches one to Test from the tag in the Builder chat header.
+  - **`#reset` (#1077).** A message that is exactly `#reset` (case and spaces ignored) from one of our team's phones starts a fresh conversation with the number's agent (`agentTurn.reset`, in the phone's turn order) and gets a fixed confirmation (`RESET_REPLY`); no agent turn runs, and the message gets `handled_by = 'team-reset'`. From any other phone, or inside a sentence, it is an ordinary message. The agent knows nothing about it, so it has nothing to reveal: never put it in a prompt. The team's phones are set on the management center's WhatsApp page ("מספרי הצוות", `PUT /api/manage/whatsapp/team { phones }`) or the Builder MCP (`POST /whatsapp/team`); stored as digits with the country code, `050-…` becomes `97250…`.
 - **Formatting.** Models write Markdown, and WhatsApp would show it raw. `meta.sendText` converts it first (`format.js`): `**bold**` → `*bold*`, `*italic*` → `_italic_`, `~~x~~` → `~x~`, bullets → `•`, `# heading` → a bold line, `[text](url)` → `text: url`, tables → plain lines, rules and HTML tags dropped. Code, numbered lists and `>` quotes stay. Like the RTL mark, it applies to the text sent, not the stored `text`.
 - **Hebrew goes out right-to-left.** WhatsApp sets each line's direction from its first strong character, so a Hebrew line that opens with "Lybi" would show left-to-right. `meta.sendText` puts U+200F (RLM) at the start of every line that holds Hebrew letters; English-only lines are untouched. It runs on every text we send (agents and the default reply) after splitting, so every part gets it. The `sent` row's `text` is stored without the mark (the words as written); `payload.request` holds exactly what Meta got.
 - **If Meta refuses**, the message gets `handle_error`, and the error center records `whatsapp / whatsapp_reply_failed`.
+
+## Trigger messages (#1087)
+
+The trigger engine knows nothing about channels: a trigger that speaks saves its message in the conversation. `outbox.deliver()` runs after every trigger clock tick (`POST /api/admin/triggers/tick`, its result under `whatsapp`) and reads what the engine recorded: `trigger_events` with outcome `spoke` and a `message_id`, on a conversation with `channel = 'whatsapp'`, matched in the last 30 minutes (nothing older is ever sent). A "Run now" on a trigger card is carried by the next tick.
+
+- **Once per trigger event.** The event is claimed by a `sent` row (`handled_by = 'trigger'`, `payload.triggerEventId`, `messageId`) inside a transaction holding an advisory lock on the event, before Meta is called. A crash between the two loses that message rather than sending it twice. Long messages are split; every part is a `sent` row tied to the event.
+- **Inside Meta's 24-hour window** (the person's last message to that number): sent as normal text.
+- **Outside it**, or when the number is no longer connected to the agent that spoke: not sent. The row's `handle_error` says why, and the error center gets one `whatsapp / whatsapp_trigger_not_sent` with the agent and the conversation. No templates yet (#1094).
+- **Meta refuses**: `whatsapp / whatsapp_trigger_failed`, and the row keeps the error.
 
 ## Environment
 

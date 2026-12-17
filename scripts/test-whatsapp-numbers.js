@@ -42,6 +42,7 @@ let numbersTable = [];
 let changes = [];
 let events = [];
 let tablesMissing = false;
+const config = new Map();   // provider_config (team phones, #1077)
 
 function query(sql, params = []) {
   if (tablesMissing && /whatsapp_numbers|whatsapp_number_changes/.test(sql)) {
@@ -100,6 +101,8 @@ function query(sql, params = []) {
     const hit = [...events].reverse().find(x => x.kind === 'message' && x.from_phone === params[0] && x.phone_number_id === params[1] && x.text);
     return { rows: hit ? [{ text: hit.text }] : [] };
   }
+  if (s.startsWith('SELECT value FROM provider_config WHERE key = $1')) return { rows: config.has(params[0]) ? [{ value: config.get(params[0]) }] : [] };
+  if (s.startsWith('INSERT INTO provider_config')) { config.set(params[0], params[1]); return { rows: [], rowCount: 1 }; }
   throw new Error(`unexpected query: ${s.slice(0, 90)}`);
 }
 const fakeDb = {
@@ -677,6 +680,14 @@ async function manageDoors() {
     check('manage: disconnect with confirm → 200, default reply', r.status === 200 && r.body.to === null);
     r = await call('POST', '/api/manage/whatsapp/numbers/999/connect', 'all', { agentId: 'ag1' });
     check('manage: an unknown number → 404 number_not_found', r.status === 404 && r.body.code === 'number_not_found');
+    r = await call('GET', '/api/manage/whatsapp', 'all');
+    check('manage: GET carries the team phones (none yet) and the command', r.status === 200 && Array.isArray(r.body.team.phones) && r.body.team.phones.length === 0 && r.body.team.command === '#reset');
+    r = await call('PUT', '/api/manage/whatsapp/team', 'all', { phones: ['+972 50-123-4567', '0521234567', '972501234567'] });
+    check('manage: PUT team phones → normalized, deduped, by the signed-in person', r.status === 200 && JSON.stringify(r.body.phones) === JSON.stringify(['972501234567', '972521234567']) && r.body.updatedBy === 'noa@lybi.ai');
+    r = await call('PUT', '/api/manage/whatsapp/team', 'all', { phones: ['972501234567', 'call me'] });
+    check('manage: a line that can\'t be a phone → 400 bad_phone, nothing saved', r.status === 400 && r.body.code === 'bad_phone' && JSON.parse(config.get('whatsapp')).teamPhones.length === 2);
+    r = await call('PUT', '/api/manage/whatsapp/team', 'one', { phones: [] });
+    check('manage: a one-agent grant can\'t set team phones', r.status === 403);
   } finally {
     server.close();
   }
