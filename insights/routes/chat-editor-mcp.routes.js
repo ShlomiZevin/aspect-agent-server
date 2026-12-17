@@ -106,6 +106,8 @@ next page load.
 - A question has an icon (one emoji), a label (the short text on the tile) and
   the question text the chat receives — each in English and Hebrew.
 - A category with no questions is not shown in the chat.
+- Two tiles in one category cannot share a label. The last question on the
+  screen cannot be deleted: with none, the chat shows its built-in questions.
 - Limits: at most ${LIMITS.categories} categories, ${LIMITS.perCategory} questions per category,
   category title ${LIMITS.title} characters, label ${LIMITS.label}, question ${LIMITS.question}.
 

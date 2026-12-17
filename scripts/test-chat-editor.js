@@ -145,6 +145,108 @@ async function scenario(client, { offline }) {
   return { v, start };
 }
 
+// ── offline: the corners (review of 2026-12-17) ─────────────────────────────
+
+async function edgeCases(client, { config, chatWelcome, link }) {
+  const tick = () => new Promise(res => setImmediate(res));
+  // A known screen: two tabs, and one tile typed on the Settings page in English only.
+  const seed = chatWelcome.normalize([
+    { id: 'q-a1', icon: '💰', text: 'Sales this year', question: 'What are total sales this year?', category: 'ca', i18n: { he: { text: 'מכירות השנה', question: 'מה סך המכירות השנה?' } } },
+    { id: 'q-a2', icon: '🧾', text: 'Legacy tile', question: 'How many receipts this year?', category: 'ca' },
+    { id: 'q-b1', icon: '👥', text: 'Club', question: 'What share of sales this year came from club members?', category: 'cb', i18n: { he: { text: 'מועדון', question: 'איזה חלק מהמכירות השנה הגיע מחברי מועדון?' } } },
+  ], [
+    { id: 'ca', title: 'Sales', i18n: { he: { title: 'מכירות' } } },
+    { id: 'cb', title: 'Customers', i18n: { he: { title: 'לקוחות' } } },
+  ]);
+  await config.setConfig('bigud', seed, { by: 'battery', note: 'edge-case seed' });
+  let v = (await call(client, 'get_welcome_screen')).body.version;
+  let r;
+  // Each step reads the version afresh, so one failing step cannot cascade into the next.
+  const cur = async () => (await call(client, 'get_welcome_screen')).body.version;
+
+  // An English-only tile cannot silently lose the Hebrew it is given.
+  r = await call(client, 'update_question', { id: 'q-a2', label: L('Receipts', 'קבלות'), version: await cur() });
+  ok(r.error && /no Hebrew question/.test(r.error), 'a Hebrew label on a tile with no Hebrew question is refused, not dropped', r.error || r.body);
+  r = await call(client, 'update_question', { id: 'q-a2', label: L('Receipts', 'קבלות'), question: L('How many receipts this year?', 'כמה קבלות היו השנה?'), version: await cur() });
+  const a2 = r.body?.categories?.[0]?.questions?.find(q => q.id === 'q-a2');
+  ok(!r.error && a2?.label.he === 'קבלות' && a2?.question.he === 'כמה קבלות היו השנה?', 'label and question together give it Hebrew', r.error);
+  v = r.body.version;
+
+  // Labels are one line on a tile.
+  r = await call(client, 'create_question', { category: 'ca', icon: '🛒', label: L('  Average \n basket  ', ' סל \n ממוצע '), question: L('What was the average\n  basket this month?', 'מה היה הסל\n הממוצע החודש?'), version: await cur() });
+  const created = r.body?.categories?.[0]?.questions?.find(q => q.id === r.body.createdId);
+  ok(!r.error && created?.label.en === 'Average basket' && created?.label.he === 'סל ממוצע' && created?.question.en === 'What was the average basket this month?', 'line breaks and runs of spaces are folded to one space', r.error || created);
+  const basket = r.body.createdId; v = r.body.version;
+
+  // The tile order in storage follows the tabs (the Settings page lists it as stored).
+  const stored = (await config.getConfig('bigud')).quickQuestions.map(q => q.category);
+  ok(stored.join() === [...stored].sort((x, y) => ['ca', 'cb'].indexOf(x) - ['ca', 'cb'].indexOf(y)).join(), 'stored tiles stay grouped in tab order after an MCP edit', stored);
+
+  // Icons: one emoji, whatever its length in code units; never words.
+  for (const [icon, good] of [['abc', false], ['💰💰', false], ['7', false], ['👨‍👩‍👧‍👦', true], ['↩', true], ['🇮🇱', true], ['✦', true]]) {
+    r = await call(client, 'update_question', { id: basket, icon, version: await cur() });
+    ok(good ? !r.error : /one emoji/.test(r.error || ''), `icon ${JSON.stringify(icon)} is ${good ? 'accepted' : 'refused'}`, r.error);
+    if (!r.error) v = r.body.version;
+  }
+  ok(chatWelcome.normalize([{ icon: '👨‍👩‍👧‍👦', text: 'x', question: 'y' }], []).quickQuestions[0].icon === '👨‍👩‍👧‍👦', 'a page save never cuts an emoji in half');
+
+  // The languages in the right fields.
+  r = await call(client, 'create_category', { title: L('מבצעים', 'מבצעים'), version: await cur() });
+  ok(r.error && /English/.test(r.error), 'Hebrew in the English field is refused', r.error);
+  r = await call(client, 'create_question', { category: 'cb', label: L('Churn', 'נטישה'), question: L('How many club members left this year?', 'How many club members left this year?'), version: await cur() });
+  ok(r.error && /Hebrew/.test(r.error), 'an untranslated Hebrew question is refused', r.error);
+
+  // The same tile twice in one tab.
+  r = await call(client, 'create_question', { category: 'ca', label: L('sales THIS year', 'משהו'), question: L('Sales?', 'מכירות?'), version: await cur() });
+  ok(r.error && /already has a tile/.test(r.error), 'a second tile with the same label in a tab is refused', r.error);
+  r = await call(client, 'create_question', { category: 'cb', label: L('Sales this year', 'מכירות השנה'), question: L('What are total sales of club members this year?', 'מה סך המכירות לחברי מועדון השנה?'), version: await cur() });
+  ok(!r.error, 'the same label in another tab is fine', r.error);
+  v = r.body.version;
+  const dupInB = r.body.createdId;
+
+  // A change that changes nothing says so and makes no version.
+  r = await call(client, 'rename_category', { id: 'ca', title: L('Sales', 'מכירות'), version: await cur() });
+  ok(!r.error && r.body.version === v && /Nothing changed/.test(r.body.done), 'a rename to the same title: "nothing changed", same version', r.error || r.body.done);
+  r = await call(client, 'restore_version', { restore: v, version: await cur() });
+  ok(r.error && /as it is now/.test(r.error), 'restoring the current version says it is the screen as it is now', r.error);
+
+  // A save on a version the screen has not reached yet.
+  r = await call(client, 'rename_category', { id: 'ca', title: L('Sales 2', 'מכירות 2'), version: v + 5 });
+  ok(r.error && new RegExp(`now version ${v}`).test(r.error) && !/changed by someone else/.test(r.error), 'a version from the future is named as such, with the real one', r.error);
+
+  // Another field of the config saved at the same moment is not "someone changed the questions".
+  let spurious = 0;
+  for (let k = 0; k < 6; k++) {
+    const op = chatWelcome.ops.renameCategory('bigud', 'battery', { id: 'cb', title: L(`Customers ${k}`, `לקוחות ${k}`), version: await cur() });
+    for (let i = 0; i < k; i++) await tick();
+    await config.setConfig('bigud', { brandLabel: `brand ${k}` });
+    try { v = (await op).version; } catch (e) { if (e.status === 409) spurious++; else throw e; v = (await config.getConfig('bigud')).quickQuestionsMeta.rev; }
+  }
+  ok(spurious === 0, 'a pinned save racing an unrelated config save is retried, not refused', `${spurious} refused`);
+
+  // The last tile on the screen: with none, the chat would show the agent's built-in tiles instead.
+  for (const id of ['q-a2', basket, dupInB, 'q-b1']) {
+    r = await call(client, 'delete_question', { id, version: await cur() });
+    ok(!r.error, `delete ${id}`, r.error); v = r.body.version;
+  }
+  r = await call(client, 'delete_question', { id: 'q-a1', version: await cur() });
+  ok(r.error && /last question/.test(r.error), 'the last question on the screen cannot be deleted', r.error);
+
+  // ... nor brought back by restoring an empty screen (the Settings page can save one).
+  await config.setConfig('bigud', { quickQuestions: [] }, { by: 'Settings page' });
+  const emptyRev = (await config.getConfig('bigud')).quickQuestionsMeta.rev;
+  await config.setConfig('bigud', seed, { by: 'battery' });
+  r = await call(client, 'list_versions');
+  ok(r.body.earlier.find(e => e.version === emptyRev)?.restorable === false, 'an empty screen is listed as not restorable');
+  v = r.body.current.version;
+  r = await call(client, 'restore_version', { restore: emptyRev, version: await cur() });
+  ok(r.error && /no questions/.test(r.error), 'restoring an empty screen is refused', r.error);
+
+  // Malformed MCP traffic is a 4xx, never a crash.
+  const raw = await fetch(link, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: '{"foo":1}' });
+  ok(raw.status >= 400 && raw.status < 500, `a body that is not JSON-RPC: ${raw.status}`);
+}
+
 // ── offline: real routes, fake storage ──────────────────────────────────────
 
 function stub(rel, exportsValue) {
@@ -310,6 +412,8 @@ async function offline() {
     // ── other clients: untouched
     const other = await config.getConfig('zolstock');
     ok(other.chatCategories.length === 0 && other.quickQuestionsMeta.rev === 0, 'a client nobody edited has no tabs stored (its screen works as before)');
+
+    await edgeCases(client, { config, chatWelcome, link });
     await client.close();
   } finally {
     server.close();

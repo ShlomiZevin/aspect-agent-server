@@ -53,12 +53,24 @@ and the two web pages cannot silently overwrite each other.
 ## Rules
 
 - Title, label and question in **both** English and Hebrew (the AI translates if given one).
-- Limits: 6 tabs, 12 tiles per tab; title 40, label 60, question 300 characters; icon = one emoji.
-- Tab titles unique (English case-insensitive, Hebrew exact).
+  An English field that is mostly Hebrew is refused as a swap; a Hebrew question must contain
+  Hebrew (a short Hebrew label/title may be Latin, e.g. "VIP").
+- Every text is one line: line breaks and runs of spaces fold to one space (all three editors).
+- Limits: 6 tabs, 12 tiles per tab; title 40, label 60, question 300 characters; icon = one emoji
+  (one grapheme, any length up to 16 code units — a family emoji is 11; never letters or digits).
+- Tab titles unique (English case-insensitive, Hebrew exact); tile labels unique within a tab.
 - A tab with tiles cannot be deleted (the error names them); the last tab cannot be deleted.
+- The last tile on the screen cannot be deleted, and a version with no tiles cannot be restored:
+  with no tiles saved the chat falls back to the agent's built-in ones.
+- An English-only tile (typed on the Settings page) gets Hebrew only as a pair — label and
+  question together; half a pair is refused rather than silently dropped.
 - An empty tab is kept but not shown in the chat (the reply says so).
+- A write that changes nothing makes no version and says "Nothing changed".
+- Tiles are stored grouped in tab order, so the Settings page lists them tab by tab.
 - History: 30 versions, each with who / when / what. `restore_version` saves an old version as
   the newest (undoable). A version from before the tabs existed cannot be restored here.
+- A pinned write that races a save of another config field (prompts, brand label) is retried,
+  not refused; only a change to the tiles/tabs themselves is a 409.
 
 ## Testing
 

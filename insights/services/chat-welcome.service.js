@@ -23,7 +23,8 @@
 const crypto = require('crypto');
 const intelligenceConfigService = require('./intelligence-config.service');
 
-const LIMITS = { categories: 6, perCategory: 12, title: 40, label: 60, question: 300, icon: 8, group: 40 };
+// `icon` is in UTF-16 units: one emoji can take 11 (a family) — see needIcon.
+const LIMITS = { categories: 6, perCategory: 12, title: 40, label: 60, question: 300, icon: 16, group: 40 };
 
 function fail(status, message) {
   const err = new Error(message);
@@ -31,9 +32,23 @@ function fail(status, message) {
   return err;
 }
 
-const str = v => (typeof v === 'string' ? v.trim() : '');
+// Every text here is one line on a tile or a tab, so line breaks and runs of
+// spaces fold to one space.
+const str = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 const newId = prefix => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+
+const graphemes = v => [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(v)].map(s => s.segment);
+
+/** Whole characters only, up to `max` code units — slicing a string can cut an emoji in half. */
+function clip(v, max) {
+  let out = '';
+  for (const g of graphemes(v)) {
+    if (out.length + g.length > max) break;
+    out += g;
+  }
+  return out;
+}
 
 // ── shared normalisation (every editor) ─────────────────────────────────────
 
@@ -56,7 +71,7 @@ function cleanQuestion(q) {
   if (!text || !question) return null;
   const out = {
     id: ID_RE.test(str(q.id)) ? str(q.id) : newId('q'),
-    icon: str(q.icon).slice(0, LIMITS.icon),
+    icon: clip(str(q.icon), LIMITS.icon),
     text,
     question,
   };
@@ -81,7 +96,9 @@ function cleanQuestion(q) {
  * What every editor's save goes through: drops blank rows, gives every tile and
  * tab a stable id, keeps ids unique, and — when the client has tabs — puts any
  * tile whose tab is missing or unknown into the first tab, so no tile can fall
- * off the screen. Without tabs the category field means nothing and is dropped.
+ * off the screen, and stores the tiles grouped in tab order (the Settings page
+ * lists them as stored). Without tabs the category field means nothing and is
+ * dropped.
  */
 function normalize(quickQuestions, chatCategories) {
   const seen = new Set();
@@ -99,6 +116,9 @@ function normalize(quickQuestions, chatCategories) {
       if (!categories.length) { const { category, ...rest } = q; return rest; }
       return catIds.has(q.category) ? q : { ...q, category: categories[0].id };
     });
+  const tabIndex = new Map(categories.map((c, i) => [c.id, i]));
+  // Array.prototype.sort is stable: the order inside each tab is kept.
+  if (categories.length) questions.sort((a, b) => tabIndex.get(a.category) - tabIndex.get(b.category));
   return { quickQuestions: questions, chatCategories: categories };
 }
 
@@ -118,11 +138,14 @@ function view(config) {
       question: bilingual(q.question, q.i18n?.he?.question),
     })),
   }));
+  const empty = !(config.quickQuestions || []).length;
   return {
     version: meta.rev || 0,
     lastChange: meta.changedAt ? { at: meta.changedAt, by: meta.by, what: meta.note } : null,
     categories,
     shownInChat: categories.filter(c => c.questions.length).map(c => c.id),
+    // Saved empty from the Settings page: the chat then shows its built-in tiles, not these tabs.
+    ...(empty ? { notice: 'No questions are saved, so the chat shows its built-in questions instead of these categories. Adding a question brings the categories back.' } : {}),
     limits: { categories: LIMITS.categories, questionsPerCategory: LIMITS.perCategory, categoryTitle: LIMITS.title, label: LIMITS.label, question: LIMITS.question },
   };
 }
@@ -145,20 +168,52 @@ function needVersion(version) {
   return version;
 }
 
-function needBilingual(value, field, max) {
+const count = (v, re) => (v.match(re) || []).length;
+const HEBREW = /[א-ת]/g;
+const LATIN = /[A-Za-z]/g;
+
+/**
+ * Both languages, each in its own field. An English field that is mostly
+ * Hebrew is a swap (a Hebrew store name inside an English question is fine),
+ * and a Hebrew question with no Hebrew in it was never translated. A short
+ * Hebrew label or title may be Latin only ("VIP"), so only questions are held
+ * to that.
+ */
+function needBilingual(value, field, max, { hebrewRequired = false } = {}) {
   const en = str(value?.en);
   const he = str(value?.he);
   if (!en || !he) throw fail(400, `${field} needs both English (en) and Hebrew (he).`);
   for (const [lang, v] of [['en', en], ['he', he]]) {
     if (v.length > max) throw fail(400, `${field}.${lang} is ${v.length} characters; the most is ${max}. Shorten it.`);
   }
+  if (count(en, HEBREW) > count(en, LATIN)) {
+    throw fail(400, `${field}.en is written in Hebrew. Put the English wording in ${field}.en and the Hebrew in ${field}.he.`);
+  }
+  if (hebrewRequired && !count(he, HEBREW)) {
+    throw fail(400, `${field}.he has no Hebrew in it. Translate it into Hebrew, as a store manager would say it.`);
+  }
   return { en, he };
 }
 
 function needIcon(icon) {
   const v = str(icon);
-  if (v.length > LIMITS.icon) throw fail(400, `icon must be one emoji (at most ${LIMITS.icon} characters); got "${v}".`);
+  if (!v) return v;
+  // One character as a person sees it, never a word or a number (a keycap 7️⃣ is an emoji).
+  if (graphemes(v).length !== 1 || v.length > LIMITS.icon || (/[\p{L}\p{N}]/u.test(v) && !v.includes('⃣'))) {
+    throw fail(400, `icon must be one emoji, like 📈; got "${v}".`);
+  }
   return v;
+}
+
+/** No two tiles in one tab with the same label, in either language. */
+function uniqueLabel(config, categoryId, label, exceptId) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const twin = config.quickQuestions.find(q => q.category === categoryId && q.id !== exceptId
+    && (same(q.text, label.en) || same(q.i18n?.he?.text || '', label.he)));
+  if (twin) {
+    const tab = config.chatCategories.find(c => c.id === categoryId);
+    throw fail(400, `Category "${tab?.title}" already has a tile "${twin.text}" / "${twin.i18n?.he?.text || ''}" (${twin.id}). Give this one a different label, or edit that one.`);
+  }
 }
 
 function findCategory(config, id) {
@@ -200,7 +255,9 @@ function withCategoryOrder(questions, categoryId, ordered) {
 async function save(datasetId, config, next, { by, note, version }) {
   const { quickQuestions, chatCategories } = normalize(next.quickQuestions, next.chatCategories);
   const saved = await intelligenceConfigService.setConfig(datasetId, { quickQuestions, chatCategories }, { by, note, expectedRev: version });
-  return { done: note, ...view({ ...saved }) };
+  // The config service makes no version when nothing differs; say so rather than "done".
+  const changed = saved.quickQuestionsMeta.rev !== version;
+  return { done: changed ? note : 'Nothing changed: the screen already looks like that.', ...view({ ...saved }) };
 }
 
 const ops = {
@@ -267,11 +324,12 @@ const ops = {
     needVersion(version);
     const c = findCategory(config, category);
     const l = needBilingual(label, 'label', LIMITS.label);
-    const q = needBilingual(question, 'question', LIMITS.question);
+    const q = needBilingual(question, 'question', LIMITS.question, { hebrewRequired: true });
     const inside = config.quickQuestions.filter(x => x.category === category);
     if (inside.length >= LIMITS.perCategory) {
       throw fail(400, `Category "${c.title}" already has ${LIMITS.perCategory} questions, the most allowed. Delete or move one first.`);
     }
+    uniqueLabel(config, category, l);
     const tile = { id: newId('q'), icon: needIcon(icon), text: l.en, question: q.en, category, i18n: { he: { text: l.he, question: q.he } } };
     inside.splice(indexFor(position, inside.length), 0, tile);
     const result = await save(datasetId, config, { quickQuestions: withCategoryOrder(config.quickQuestions, category, inside), chatCategories: config.chatCategories },
@@ -288,10 +346,19 @@ const ops = {
     }
     const he = { ...(old.i18n?.he || {}) };
     const next = { ...old };
-    if (label !== undefined) { const l = needBilingual(label, 'label', LIMITS.label); next.text = l.en; he.text = l.he; }
-    if (question !== undefined) { const q = needBilingual(question, 'question', LIMITS.question); next.question = q.en; he.question = q.he; }
+    if (label !== undefined) {
+      const l = needBilingual(label, 'label', LIMITS.label);
+      uniqueLabel(config, old.category, l, id);
+      next.text = l.en; he.text = l.he;
+    }
+    if (question !== undefined) { const q = needBilingual(question, 'question', LIMITS.question, { hebrewRequired: true }); next.question = q.en; he.question = q.he; }
     if (icon !== undefined) next.icon = needIcon(icon);
-    // Hebrew is only valid as a pair; an old tile with no Hebrew gets it now or not at all.
+    // Hebrew is stored only as a pair (label + question). A tile typed in
+    // English only on the Settings page has neither, so half a pair would be
+    // dropped on save — refuse instead of reporting a change that did not land.
+    if (Boolean(he.text) !== Boolean(he.question)) {
+      throw fail(400, `This tile has no Hebrew ${he.text ? 'question' : 'label'} yet, so its Hebrew cannot be saved alone. Pass label and question together, each in English and Hebrew.`);
+    }
     next.i18n = { ...(old.i18n || {}), ...(he.text && he.question ? { he } : {}) };
     const questions = config.quickQuestions.map(x => (x.id === id ? next : x));
     return save(datasetId, config, { quickQuestions: questions, chatCategories: config.chatCategories },
@@ -308,6 +375,7 @@ const ops = {
     if (q.category !== category && inside.length >= LIMITS.perCategory) {
       throw fail(400, `Category "${target.title}" already has ${LIMITS.perCategory} questions, the most allowed.`);
     }
+    if (q.category !== category) uniqueLabel(config, category, { en: q.text, he: q.i18n?.he?.text || '' }, id);
     inside.splice(indexFor(position, inside.length), 0, { ...q, category });
     const from = config.chatCategories.find(c => c.id === q.category);
     const result = await save(datasetId, config, { quickQuestions: withCategoryOrder(rest, category, inside), chatCategories: config.chatCategories },
@@ -335,6 +403,11 @@ const ops = {
     needVersion(version);
     const q = findQuestion(config, id);
     const rest = config.quickQuestions.filter(x => x.id !== id);
+    // With no tiles saved, the chat shows the agent's built-in ones (ChatWelcome.tsx),
+    // so deleting the last one would bring back tiles nobody chose.
+    if (!rest.length) {
+      throw fail(400, `"${q.text}" is the last question on the screen. With none, the chat would show its built-in questions instead. Add another question first, then delete this one.`);
+    }
     const from = config.chatCategories.find(c => c.id === q.category);
     const result = await save(datasetId, config, { quickQuestions: rest, chatCategories: config.chatCategories },
       { by, version, note: `Deleted question "${q.text}"` });
@@ -355,7 +428,7 @@ const ops = {
         by: h.meta?.by || null,
         what: h.meta?.note || null,
         holds: summary(h.quickQuestions, h.chatCategories),
-        restorable: Number.isInteger(h.meta?.rev) && (h.chatCategories || []).length > 0,
+        restorable: Number.isInteger(h.meta?.rev) && (h.chatCategories || []).length > 0 && (h.quickQuestions || []).length > 0,
       })),
     };
   },
@@ -364,6 +437,9 @@ const ops = {
     const config = await load(datasetId);
     needVersion(version);
     if (!Number.isInteger(restore)) throw fail(400, '`restore` is the version number to bring back, from list_versions.');
+    if (restore === (config.quickQuestionsMeta?.rev || 0)) {
+      throw fail(400, `Version ${restore} is the screen as it is now; there is nothing to restore. list_versions shows the earlier ones.`);
+    }
     const history = await intelligenceConfigService.getHistory(datasetId, 'quickQuestions');
     const entry = (history || []).find(h => h.meta?.rev === restore);
     if (!entry) throw fail(404, `Version ${restore} is not in the history. list_versions shows the ones that can be restored.`);
@@ -371,6 +447,9 @@ const ops = {
     // entirely; that is a decision for Aspect, not an undo.
     if (!(entry.chatCategories || []).length) {
       throw fail(400, `Version ${restore} is from before this screen had editable categories and cannot be restored here.`);
+    }
+    if (!(entry.quickQuestions || []).length) {
+      throw fail(400, `Version ${restore} has no questions; restoring it would show the chat's built-in questions instead. Pick another version.`);
     }
     return save(datasetId, config, { quickQuestions: entry.quickQuestions, chatCategories: entry.chatCategories },
       { by, version, note: `Restored version ${restore}` });

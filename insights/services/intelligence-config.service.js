@@ -153,8 +153,10 @@ function sectionKey(c, section) {
   return JSON.stringify(SECTION_FIELDS[section].map(f => c[f]));
 }
 
-function conflict(currentRev) {
-  const err = new Error(`The questions were changed by someone else since they were read (now version ${currentRev}). Read them again and redo the change.`);
+function conflict(currentRev, expectedRev) {
+  const err = new Error(Number(expectedRev) > currentRev
+    ? `There is no version ${expectedRev} of the questions yet (they are now version ${currentRev}). Read them again and redo the change.`
+    : `The questions were changed by someone else since they were read (now version ${currentRev}). Read them again and redo the change.`);
   err.status = 409;
   err.currentRev = currentRev;
   return err;
@@ -176,7 +178,7 @@ async function setConfig(datasetId, patch, opts = {}) {
     const current = parseFull(raw, datasetId);
     if (opts.expectedRev !== undefined && opts.expectedRev !== null
       && Number(opts.expectedRev) !== current.quickQuestionsMeta.rev) {
-      throw conflict(current.quickQuestionsMeta.rev);
+      throw conflict(current.quickQuestionsMeta.rev, opts.expectedRev);
     }
     const next = {
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
@@ -212,11 +214,9 @@ async function setConfig(datasetId, patch, opts = {}) {
 
     const value = JSON.stringify({ ...next, ...histories, ...metas });
     if (await swapValue(datasetId, raw, value)) return { ...next, ...metas };
-    // Someone saved in between. A pinned version means a person decided on
-    // what they read, so they must see the change; otherwise redo on top of it.
-    if (opts.expectedRev !== undefined && opts.expectedRev !== null) {
-      throw conflict(parseFull(await getRawValue(datasetId), datasetId).quickQuestionsMeta.rev);
-    }
+    // Someone saved in between: redo on top of it. A pinned version is checked
+    // again at the top — refused if the questions moved on, retried if the
+    // write that landed was another field (the prompts, the brand label...).
     if (attempt >= 5) throw new Error('The configuration kept changing while saving; try again.');
   }
 }
