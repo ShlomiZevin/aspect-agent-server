@@ -79,10 +79,10 @@ router.post('/:id/fill', async (req, res) => {
     // The result to write in: a database table's {schema, sql}, or a file
     // query's {fileQuery} — both re-run server-side, like
     // /api/data-query/export-excel, so a big table is never POSTed back.
-    let { columns, rows, schema, sql, fileQuery: fq } = req.body || {};
+    let { columns, rows, schema, sql, sig, fileQuery: fq } = req.body || {};
     if (sql) {
       const runBiSql = req.app.get('runBiSql');
-      ({ columns, rows } = await runBiSql(schema, sql));
+      ({ columns, rows } = await runBiSql(schema, sql, sig));
     } else if (fq?.attachmentId) {
       ({ columns, rows } = await fileQuery.queryFile(fq.attachmentId, fq.spec || {}));
     }

@@ -1,6 +1,7 @@
 const db = require('./db.pg');
 const { agents, users, conversations, messages, thinkingSteps, messageFeedback } = require('../db/schema');
 const { eq, and, desc, asc } = require('drizzle-orm');
+const querySignature = require('./query-signature.service');
 // Merge-in-the-database writes for conversations.metadata (#968).
 const { mergeMetadata } = require('../builder/runtime/conversationMeta');
 
@@ -239,7 +240,8 @@ class ConversationService {
         stepType: step.stepType,
         description: step.stepDescription,
         stepOrder: step.stepOrder,
-        metadata: step.metadata
+        // A reopened table is re-run on demand, so it goes out signed like a live one.
+        metadata: step.stepType === 'data_table' ? await querySignature.signStep(step.metadata) : step.metadata
       });
     }
 

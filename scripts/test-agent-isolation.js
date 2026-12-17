@@ -84,5 +84,24 @@ for (const schema of SCHEMAS) {
   ok(others.length === 0, `${schema}: its rules name no other client`, others.join(', '));
 }
 
+// 4. an agent's crews query its own data only — the TechZone demo once carried
+//    a "zer4u" crew answering from Zer4U's real data.
+const fs = require('fs');
+const path = require('path');
+const agentsDir = path.join(__dirname, '..', 'agents');
+for (const agent of fs.readdirSync(agentsDir)) {
+  const crewDir = path.join(agentsDir, agent, 'crew');
+  if (!fs.existsSync(crewDir)) continue;
+  const reached = new Set();
+  for (const file of fs.readdirSync(crewDir).filter(f => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(crewDir, file), 'utf8');
+    for (const re of [/\bschema:\s*'([a-z0-9_]+)'/g, /queryByQuestion\(\s*[^,]+,\s*'([a-z0-9_]+)'/g, /services\/db\.([a-z0-9_]+)'/g]) {
+      for (const m of src.matchAll(re)) if (SCHEMAS.includes(m[1])) reached.add(m[1]);
+    }
+  }
+  const foreignData = [...reached].filter(s => s !== agent);
+  if (reached.size) ok(foreignData.length === 0, `agent "${agent}": its crews reach only its own data`, foreignData.join(', '));
+}
+
 console.log(`\n${failures ? `${failures} FAILED` : 'ALL PASSED'}`);
 process.exit(failures ? 1 : 0);

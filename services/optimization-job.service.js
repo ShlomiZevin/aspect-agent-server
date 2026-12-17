@@ -64,8 +64,8 @@ class OptimizationJobService {
       throw new Error('agentName, schemaName and sql are required');
     }
 
-    // Validate: only DDL allowed (CREATE INDEX / CREATE MATERIALIZED VIEW)
-    this._validateJobSQL(sql);
+    // Validate: one index / materialized view / reindex, on this client's schema only
+    this._validateJobSQL(sql, schemaName);
 
     const result = await this.pool.query(
       `INSERT INTO public.optimization_jobs
@@ -88,12 +88,38 @@ class OptimizationJobService {
 
   // ─── Private ───────────────────────────────────────────────────────────────
 
-  _validateJobSQL(sql) {
-    const upper = sql.trim().toUpperCase();
-    const allowed = ['CREATE INDEX', 'CREATE UNIQUE INDEX', 'CREATE MATERIALIZED VIEW', 'REINDEX'];
-    if (!allowed.some(kw => upper.startsWith(kw))) {
-      throw new Error(`Job SQL must start with one of: ${allowed.join(', ')}`);
+  /**
+   * A job is ONE index, materialized view or reindex, and it touches only its
+   * own client's schema. Checking the first words alone let
+   * "CREATE INDEX …; DROP SCHEMA …" through, and a materialized view could copy
+   * one client's rows into another's schema (found 2026-12-17).
+   */
+  _validateJobSQL(sql, schemaName) {
+    const schemas = require('../insights/datasets/registry').all().map(d => d.id);
+    if (!schemas.includes(schemaName)) throw new Error(`Unknown client schema: ${schemaName}`);
+    // Literals, quoted names and comments blanked, so a ';' or a name inside them proves nothing.
+    const bare = String(sql).trim().replace(/;\s*$/, '')
+      .replace(/'(?:[^']|'')*'/g, "''")
+      .replace(/"((?:[^"]|"")*)"/g, (_, name) => (/^[a-z_][a-z0-9_]*$/.test(name) ? name : '""'))
+      .replace(/--[^\n]*/g, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ');
+    if (bare.includes(';')) throw new Error('A job is one statement.');
+    const S = schemaName;
+    const shapes = [
+      new RegExp(`^CREATE\\s+(UNIQUE\\s+)?INDEX\\s+(CONCURRENTLY\\s+)?(IF\\s+NOT\\s+EXISTS\\s+)?\\w+\\s+ON\\s+(ONLY\\s+)?${S}\\.\\w+`, 'i'),
+      new RegExp(`^CREATE\\s+MATERIALIZED\\s+VIEW\\s+(IF\\s+NOT\\s+EXISTS\\s+)?${S}\\.\\w+`, 'i'),
+      new RegExp(`^REINDEX\\s+(\\([^)]*\\)\\s+)?(INDEX|TABLE)\\s+(CONCURRENTLY\\s+)?${S}\\.\\w+$`, 'i'),
+    ];
+    if (!shapes.some(re => re.test(bare))) {
+      throw new Error(`Job SQL must be CREATE [UNIQUE] INDEX … ON ${S}.<table>, CREATE MATERIALIZED VIEW ${S}.<name> or REINDEX INDEX|TABLE ${S}.<name>.`);
     }
+    // Every table read is this schema's, and no other schema is named at all.
+    for (const m of bare.matchAll(/\b(?:FROM|JOIN)\s+([^\s(,)]+)/gi)) {
+      if (!m[1].toLowerCase().startsWith(`${S}.`)) throw new Error(`Job SQL may read only ${S}.* tables (found ${m[1]}).`);
+    }
+    const others = [...schemas.filter(s => s !== S), 'public', 'pg_catalog', 'information_schema'];
+    const foreign = others.find(o => new RegExp(`\\b${o}\\s*\\.`, 'i').test(bare));
+    if (foreign) throw new Error(`Job SQL may touch only the ${S} schema (found ${foreign}).`);
   }
 
   async _executeJobAsync(jobId) {

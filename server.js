@@ -20,6 +20,7 @@ const kbService = require('./services/kb.service');
 const storageService = require('./services/storage.service');
 const thinkingService = require('./services/thinking.service');
 const tableFormatService = require('./services/table-format.service');
+const querySignature = require('./services/query-signature.service');
 const feedbackService = require('./services/feedback.service');
 const crewService = require('./crew/services/crew.service');
 const dispatcherService = require('./crew/services/dispatcher.service');
@@ -2265,7 +2266,8 @@ app.post('/api/finance-assistant/stream', async (req, res) => {
                 conversationId,
                 'data_table',
                 'Data table: ' + rowCount + ' rows',
-                { columns: r.columns, displayColumns, rowCount, sql: r.sql, question: r.question, title: r.tableTitle, schema: r.schema, ...(r.fileQuery ? { fileQuery: r.fileQuery } : {}) }
+                // Signed: the viewer / Excel / fill re-run only a query this server generated.
+                await querySignature.signStep({ columns: r.columns, displayColumns, rowCount, sql: r.sql, question: r.question, title: r.tableTitle, schema: r.schema, ...(r.fileQuery ? { fileQuery: r.fileQuery } : {}) })
               );
             }
           }
@@ -2561,7 +2563,8 @@ app.post('/api/finance-assistant/stream', async (req, res) => {
                 conversationId,
                 'data_table',
                 'Data table: ' + rowCount + ' rows',
-                { columns: r.columns, displayColumns, rowCount, sql: r.sql, question: r.question, title: r.tableTitle, schema: r.schema, ...(r.fileQuery ? { fileQuery: r.fileQuery } : {}) }
+                // Signed: the viewer / Excel / fill re-run only a query this server generated.
+                await querySignature.signStep({ columns: r.columns, displayColumns, rowCount, sql: r.sql, question: r.question, title: r.tableTitle, schema: r.schema, ...(r.fileQuery ? { fileQuery: r.fileQuery } : {}) })
               );
             }
           }
@@ -3260,10 +3263,15 @@ const RERUN_POOL_GETTERS = {
   realestate: () => require('./services/db.realestate').getPool(),
 };
 
-async function runBiSql(schema, sql) {
+async function runBiSql(schema, sql, sig) {
   const getPool = RERUN_POOL_GETTERS[schema];
   if (!getPool) throw Object.assign(new Error('Unknown or unsupported schema: ' + schema), { status: 400 });
   if (typeof sql !== 'string' || !sql.trim()) throw Object.assign(new Error('sql is required'), { status: 400 });
+  // Only a query this server generated and signed for this schema: no login
+  // guards these routes, and every client's schema shares one database.
+  if (!await querySignature.verify(schema, sql, sig)) {
+    throw Object.assign(new Error('This table can only be re-run from the chat answer that produced it. Reload the conversation and try again.'), { status: 403 });
+  }
 
   // Word-boundary match — a raw substring check would false-positive on
   // legitimate identifiers like `created_at` (contains "CREATE") or
@@ -3291,8 +3299,8 @@ app.set('runBiSql', runBiSql);
 
 app.post('/api/data-query/rerun', async (req, res) => {
   try {
-    const { schema, sql } = req.body || {};
-    const result = await runBiSql(schema, sql);
+    const { schema, sql, sig } = req.body || {};
+    const result = await runBiSql(schema, sql, sig);
     res.json(result);
   } catch (err) {
     console.error('❌ Data query rerun error:', err.message);
@@ -3323,12 +3331,12 @@ app.post('/api/data-query/rerun', async (req, res) => {
 // truncating silently.
 app.post('/api/data-query/export-excel', async (req, res) => {
   try {
-    const { schema, sql, displayColumns, title } = req.body || {};
+    const { schema, sql, sig, displayColumns, title } = req.body || {};
     if (!Array.isArray(displayColumns) || displayColumns.length === 0) {
       return res.status(400).json({ error: 'displayColumns (non-empty array) is required' });
     }
 
-    const { rows } = await runBiSql(schema, sql);
+    const { rows } = await runBiSql(schema, sql, sig);
 
     const XLSX = require('xlsx');
     const header = displayColumns.map(c => c.label);
@@ -3793,7 +3801,9 @@ app.get('/api/admin/optimization-jobs/:id', async (req, res) => {
 });
 
 // Create and execute an optimization job
-app.post('/api/admin/optimization-jobs', async (req, res) => {
+// Runs DDL on the clients' database, so only with the super-admin key (the
+// Query Optimizer page sends it once unlocked).
+app.post('/api/admin/optimization-jobs', require('./services/super-admin').requireSuperAdmin, async (req, res) => {
   try {
     const { slowQueryId, agentName, schemaName, jobType, description, sql, createdBy } = req.body;
     if (!agentName || !schemaName || !sql) {
