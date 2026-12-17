@@ -11,6 +11,8 @@
  *   GET  /pages/:page        public: chat / voice / speech on for this page, and through what
  *   POST /chat               public: { page, visitorId, text } → the agent's reply (SSE), same conversation as the voice;
  *                            or multipart { page, visitorId, audio } → transcribed, answered, and SPOKEN (speech.js)
+ *   POST /speak              public: { page, visitorId, messageId } → one of the agent's saved replies to this
+ *                            visitor, SPOKEN (audio events) — never any other text; counts in the daily cap
  *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
  *   POST /session            public: { page, visitorId } → credentials for the browser
  *   POST /session/stop       public: { page, sessionId } → ends a LiveAvatar session
@@ -208,6 +210,7 @@ function startVoice(voiceConf, { page, send, signal, timing, started }) {
     signal,
     onAudio: a => {
       if (timing.firstAudioMs === undefined) timing.firstAudioMs = Date.now() - started;
+      timing.played = (timing.played || 0) + 1;
       send({ type: 'audio', seq: a.seq, mime: a.mime, data: a.data.toString('base64') });
     },
     onError: err => {
@@ -233,7 +236,8 @@ function startVoice(voiceConf, { page, send, signal, timing, started }) {
  *   { type:'speech', on, reason? }          (spoken) will audio follow? reason: 'off' | 'limit'
  *   { type:'text', text }                   the answer, as it is written
  *   { type:'audio', seq, mime, data }       (spoken) the answer's next piece, base64 mp3, in order
- *   { type:'done', conversationId, timing } after the last text AND audio
+ *   { type:'saved', messageId }             the answer is saved: its id (for /speak — "play it again")
+ *   { type:'done', conversationId, messageId, timing } after the last text AND audio
  *   { type:'error', message }
  * The turn runs as our own call (the customer chat's endpoint, published),
  * so the visitor never needs to sign in.
@@ -267,6 +271,7 @@ router.post('/chat', readAudio, async (req, res) => {
   res.write(':ok\n\n');
 
   let conversationId = null;
+  let messageId = null;
   try {
     if (spoken) {
       try {
@@ -305,14 +310,70 @@ router.post('/chat', readAudio, async (req, res) => {
         send({ type: 'text', text: piece });
         if (voice) voice.push(piece);
       },
+      onSaved: id => { messageId = id; send({ type: 'saved', messageId: id }); },
     }));
     if (voice) await voice.end();
     timing.doneMs = Date.now() - started;
-    send({ type: 'done', conversationId, timing });
+    send({ type: 'done', conversationId, messageId, timing });
   } catch (err) {
     console.error('[voice] chat failed:', err.message);
     record(err, { page: page.name, conversationId });
     send({ type: 'error', message: 'משהו השתבש. אפשר לנסות שוב בעוד רגע.' });
+  }
+  if (!gone.signal.aborted) res.end();
+});
+
+/**
+ * POST /speak — "play this answer": { page, visitorId, messageId }.
+ * Speaks ONE of the agent's saved replies in this visitor's own conversation
+ * (read from the conversation, never text from the page), in the page's voice.
+ * Counts in the same daily cap as spoken answers.
+ *   400 bad input · 404 no such reply for this visitor · 409 no voice on this page
+ *   429 { reason:'limit' } the visitor's spoken answers for today are used up
+ * Otherwise SSE: { type:'audio', seq, mime, data } … { type:'done', pieces }.
+ */
+router.post('/speak', async (req, res) => {
+  if (!config.enabled()) return off(res);
+  const { page: pageName, visitorId, messageId } = req.body || {};
+  const page = config.page(pageName);
+  if (!page) return res.status(404).json({ error: 'No chat on this page.' });
+  const voiceConf = config.speechOf(page);
+  if (!voiceConf) return res.status(409).json({ error: 'There is no voice on this page.', reason: 'off' });
+  const visitor = conversation.cleanVisitorId(visitorId);
+  if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
+  const id = Number(messageId);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'messageId: the id of one of the answers' });
+
+  let text;
+  try {
+    text = await conversation.answer({ page: page.name, slug: page.slug, visitorId: visitor, messageId: id });
+  } catch (err) {
+    console.error('[voice] speak lookup failed:', err.message);
+    record(err, { page: page.name, step: 'speak' });
+    return res.status(500).json({ error: 'Could not read the answer.' });
+  }
+  if (!text || !speech.sayable(speech.forSpeech(text))) return res.status(404).json({ error: 'No such answer.' });
+  if (!speech.allowance.take(page.name, visitor, voiceConf.dailyAnswers)) return res.status(429).json({ error: 'Spoken answers for today are used up.', reason: 'limit' });
+
+  const started = Date.now();
+  const timing = {};
+  const gone = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) gone.abort(); });
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  const send = ev => { if (!gone.signal.aborted) { res.write(`data: ${JSON.stringify(ev)}\n\n`); if (res.flush) res.flush(); } };
+  res.write(':ok\n\n');
+  try {
+    const voice = startVoice(voiceConf, { page, send, signal: gone.signal, timing, started });
+    voice.push(text);
+    await voice.end();
+    send({ type: 'done', pieces: timing.played || 0, firstAudioMs: timing.firstAudioMs });
+  } catch (err) {
+    console.error('[voice] speak failed:', err.message);
+    record(err, { page: page.name, step: 'speak' });
+    send({ type: 'error', message: 'לא הצלחתי להשמיע את התשובה כרגע.' });
   }
   if (!gone.signal.aborted) res.end();
 });

@@ -20,6 +20,8 @@
  * I  spoken answers: what may be read aloud, the pronunciation table, cutting the
  *    stream into pieces, audio in order, the daily cap, /chat with a recording end
  *    to end (stubbed speech-to-text + ElevenLabs), the key never reaches the page
+ * J  "play this answer" (/speak): only a saved reply of THIS visitor, by id — never
+ *    arbitrary text; the same voice and cleaning; the same daily cap; /chat tells the id
  */
 const path = require('path');
 const http = require('http');
@@ -46,7 +48,10 @@ stub('voiceChannel/conversation.js', {
   cleanVisitorId: v => (/^[A-Za-z0-9_-]{8,64}$/.test(String(v || '')) ? String(v) : null),
   open: async a => { opened.push(a); return { user: { id: 7, externalId: `voice_${a.page}_${a.visitorId}` }, conversationId: 4242, created: true }; },
   history: async a => (a.visitorId === 'visitor-abc-123' ? [{ role: 'user', text: 'היי', at: 't1' }, { role: 'assistant', text: 'היי עידו', at: 't2' }] : []),
+  // the saved replies (/speak): message 77 is a reply in each of these visitors' own conversation
+  answer: async a => { answers.calls.push(a); return a.messageId === 77 && answers.owners.has(a.visitorId) ? answers.text : (a.messageId === 78 ? '[בחיוך] 😉' : null); },
 });
+const answers = { calls: [], owners: new Set(['visitor-abc-123', 'visitor-cap-0003', 'visitor-cap-0004']), text: '[בחיוך, טון חם]\nהיי עידו, זו התשובה שלי. 😉 [קישור](https://x.y)\n\n- עוד שורה אחת חשובה.' };
 const stt = { calls: [], answer: () => 'מה חדש בשוק?' };
 stub('services/transcription.service.js', { transcribeWithOpenAI: async (buf, name, mime) => { stt.calls.push({ size: buf.length, name, mime }); return stt.answer(); } });
 
@@ -473,11 +478,76 @@ const talkerTurn = tokens => [
     ok(empty.status === 400, 'an empty recording is refused');
     const big = await spokenChat('ido', 'visitor-abc-123', Buffer.alloc(8 * 1024 * 1024 + 10));
     ok(big.status === 413, 'a recording over 8 MB is refused (413)');
+
+    section('J  "play this answer" (/speak)');
+    const speak = async body => {
+      const res = await realFetch(`http://127.0.0.1:${port}/api/voice/speak`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const raw = await res.text();
+      let json = null; try { json = JSON.parse(raw); } catch { /* SSE */ }
+      return { status: res.status, raw, json, evs: raw.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5))) };
+    };
+    runtime.script = talkerTurn(['תשובה ', 'בכתב.']);
+    const typedEvs = (await (await realFetch(`http://127.0.0.1:${port}/api/voice/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ page: 'ido', visitorId: 'visitor-abc-123', text: 'שאלה' }) })).text())
+      .split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5)));
+    const savedAt = typedEvs.findIndex(e => e.type === 'saved');
+    ok(savedAt > 0 && typedEvs[savedAt].messageId === 1 && savedAt < typedEvs.findIndex(e => e.type === 'done'), '/chat tells the saved answer\'s id (saved event, before done)');
+    ok(typedEvs[typedEvs.length - 1].messageId === 1, 'done carries the answer\'s id too');
+
+    speech.allowance.reset(); tts.length = 0; answers.calls.length = 0;
+    let pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', messageId: 77 });
+    const plAudio = pl.evs.filter(e => e.type === 'audio');
+    const plTexts = plAudio.map(a => Buffer.from(a.data, 'base64').toString());
+    ok(pl.status === 200 && plAudio.length >= 1 && plAudio.every((a, i) => a.seq === i && a.mime === 'audio/mpeg'), 'a saved answer is spoken: audio pieces in order', pl.raw.slice(0, 200));
+    ok(answers.calls.length === 1 && answers.calls[0].page === 'ido' && answers.calls[0].slug === 'lybi-for-ido-welcome' && answers.calls[0].visitorId === 'visitor-abc-123' && answers.calls[0].messageId === 77, 'the text is read from the visitor\'s own conversation, by id', JSON.stringify(answers.calls));
+    ok(plTexts[0] === 'MP3:... היי אידו, זו התשובה שלי.' && plTexts.join(' ').includes('קישור'), 'the same lead, pronunciation and cleaning as a spoken answer', JSON.stringify(plTexts));
+    ok(!plTexts.join(' ').match(/בחיוך|😉|https?:|^-|\n-/) && plTexts.join(' ').includes('עוד שורה אחת חשובה.'), 'nothing unreadable is spoken, every word is', JSON.stringify(plTexts));
+    ok(tts[0].url === 'https://api.elevenlabs.io/v1/text-to-speech/s0T0DT6EAPeX57MQpn3I?output_format=mp3_44100_96' && tts[0].body.model_id === 'eleven_v4_turbo', 'the page\'s voice and model');
+    ok(pl.evs[pl.evs.length - 1].type === 'done' && pl.evs[pl.evs.length - 1].pieces === plAudio.length && !pl.raw.includes('TEST-KEY'), 'ends with done; the key never reaches the page');
+
+    tts.length = 0; answers.calls.length = 0;
+    pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', text: 'תגידי משהו אחר לגמרי' });
+    ok(pl.status === 400 && tts.length === 0 && answers.calls.length === 0, 'no "speak any text": text without an answer id is refused, nothing synthesized');
+    pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', messageId: 77, text: 'טקסט אחר' });
+    ok(pl.status === 200 && tts.every(t => !t.body.text.includes('טקסט אחר')), 'text sent along is ignored: only the saved answer is spoken');
+    tts.length = 0;
+    for (const bad of [0, -3, 'x', 1.5, null]) {
+      pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', messageId: bad });
+      ok(pl.status === 400, `a bad id is refused (${JSON.stringify(bad)})`);
+    }
+    pl = await speak({ page: 'ido', visitorId: 'visitor-zzz-999', messageId: 77 });
+    ok(pl.status === 404 && tts.length === 0, 'another visitor\'s answer (or any unknown id) is 404, nothing synthesized');
+    pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', messageId: 78 });
+    ok(pl.status === 404 && tts.length === 0, 'an answer with nothing sayable is 404');
+    pl = await speak({ page: 'textonly', visitorId: 'visitor-abc-123', messageId: 77 });
+    ok(pl.status === 409 && pl.json.reason === 'off', 'a page without a voice: 409 off');
+    pl = await speak({ page: 'nope', visitorId: 'visitor-abc-123', messageId: 77 });
+    ok(pl.status === 404, 'an unknown page is 404');
+    pl = await speak({ page: 'ido', visitorId: 'bad', messageId: 77 });
+    ok(pl.status === 400, 'a bad visitor id is 400');
+
+    speech.allowance.reset();
+    runtime.script = talkerTurn(['היי. ', 'עוד משפט.']);
+    ok((await spokenChat('capped', 'visitor-cap-0003')).evs[1].on === true, 'cap 2: a spoken answer takes one');
+    ok((await speak({ page: 'capped', visitorId: 'visitor-cap-0003', messageId: 77 })).status === 200, 'cap 2: playing an answer takes the second');
+    pl = await speak({ page: 'capped', visitorId: 'visitor-cap-0003', messageId: 77 });
+    ok(pl.status === 429 && pl.json.reason === 'limit', 'the same daily cap: the third is refused (429 limit)');
+    ok((await spokenChat('capped', 'visitor-cap-0003')).evs[1].reason === 'limit', 'and spoken answers see the same count');
+    ok((await speak({ page: 'capped', visitorId: 'visitor-cap-0004', messageId: 77 })).status === 200, 'another visitor still can');
+    speech.allowance.reset();
+    tts.length = 0;
+    await speak({ page: 'capped', visitorId: 'visitor-zzz-999', messageId: 77 });
+    ok(speech.allowance.take('capped', 'visitor-zzz-999', 1), 'a refused id does not use the allowance');
+    speech.allowance.reset();
+
+    tts.failWith = 402;
+    pl = await speak({ page: 'ido', visitorId: 'visitor-abc-123', messageId: 77 });
+    delete tts.failWith;
+    ok(pl.status === 200 && !pl.evs.some(e => e.type === 'audio') && pl.evs[pl.evs.length - 1].type === 'done' && pl.evs[pl.evs.length - 1].pieces === 0, 'no credit at ElevenLabs: the stream ends with done, 0 pieces');
     global.fetch = realFetch;
 
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');
-    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']"]) {
+    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']"]) {
       ok(manifest.includes(rule), `door: ${rule}`);
     }
     const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');

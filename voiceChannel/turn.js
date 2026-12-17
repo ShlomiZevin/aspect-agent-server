@@ -42,11 +42,13 @@ async function stop(slug, conversationId) {
 }
 
 /**
- * @param {{ slug, conversationId, ownerUserId, text, onText: (piece:string)=>void, signal?: AbortSignal }} a
- * @returns {Promise<{ text: string, blocked: boolean, stopped: boolean, firstTextMs: number|null }>}
+ * @param {{ slug, conversationId, ownerUserId, text, onText: (piece:string)=>void, onSaved?: (messageId:number)=>void, signal?: AbortSignal }} a
+ *   onSaved: the reply was saved (assistant.message) — its message id, as soon as it is known
+ *   (the turn's stream goes on a few seconds after it, for the offline add-ons).
+ * @returns {Promise<{ text: string, messageId: number|null, blocked: boolean, stopped: boolean, firstTextMs: number|null }>}
  * throws when the runtime refused the message or the turn failed before any reply.
  */
-async function run({ slug, conversationId, ownerUserId, text, onText, signal }) {
+async function run({ slug, conversationId, ownerUserId, text, onText, onSaved, signal }) {
   const started = Date.now();
   const url = selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations/${conversationId}/messages`);
   const ctrl = new AbortController();
@@ -61,6 +63,7 @@ async function run({ slug, conversationId, ownerUserId, text, onText, signal }) 
   let streamed = false;
   let blocked = false;
   let failure = null;
+  let messageId = null;
   const say = piece => {
     if (!piece) return;
     if (firstTextMs === null) firstTextMs = Date.now() - started;
@@ -88,7 +91,13 @@ async function run({ slug, conversationId, ownerUserId, text, onText, signal }) 
         // A talker finished; if another talks after it (a transition), keep the words apart.
         say(' ');
       } else if (ev.type === 'protection.blocked') { blocked = true; say(String(ev.message || '')); }
-      else if (ev.type === 'assistant.message' && !streamed && !blocked) say(String(ev.text || ''));
+      else if (ev.type === 'assistant.message') {
+        if (!streamed && !blocked) say(String(ev.text || ''));
+        if (Number.isInteger(ev.messageId) && ev.messageId > 0 && messageId === null) {
+          messageId = ev.messageId;
+          if (onSaved) onSaved(messageId);
+        }
+      }
       else if (ev.type === 'addon.error' && ev.instanceId == null) failure = (ev.error && ev.error.message) || 'the turn failed';
     });
   } catch (err) {
@@ -98,7 +107,7 @@ async function run({ slug, conversationId, ownerUserId, text, onText, signal }) 
     if (signal) signal.removeEventListener('abort', onAbort);
   }
   if (failure && !said.trim()) throw new Error(`the agent's turn failed: ${failure}`);
-  return { text: said.trim(), blocked, stopped, firstTextMs };
+  return { text: said.trim(), messageId, blocked, stopped, firstTextMs };
 }
 
 module.exports = { run, _internals: { readEvents, stop } };

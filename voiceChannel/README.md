@@ -51,7 +51,14 @@ POST /api/voice/chat  multipart { page, visitorId, audio }
   → { type:'heard', text }, { type:'speech', on }           on:false + reason 'off' | 'limit'
   → the same turn as typed text (turn.js), { type:'text' } pieces as they stream
   → each piece of the answer → ElevenLabs TTS → { type:'audio', seq, mime, data(base64 mp3) }, in order
-  → { type:'done', conversationId, timing:{ heardMs, firstTextMs, firstAudioMs, doneMs, pieces } }
+  → { type:'saved', messageId }                              as soon as the answer is saved (typed messages too)
+  → { type:'done', conversationId, messageId, timing:{ heardMs, firstTextMs, firstAudioMs, doneMs, pieces } }
+
+POST /api/voice/speak  JSON { page, visitorId, messageId }    "play this answer" — typed or spoken
+  → the text is READ from the visitor's own conversation (conversation.answer: an assistant message of
+    this visitor's conversation on this page); the page never sends text to be spoken
+  → 400 bad input · 404 no such answer for this visitor · 409 no voice on this page · 429 { reason:'limit' }
+  → SSE { type:'audio', seq, mime, data } … { type:'done', pieces }   (same pieces, cleaning, voice)
 ```
 
 - **Pieces.** The first piece is the first complete sentence, so she starts speaking while the agent is still writing. After that come whole paragraphs or up to ~320 characters, because the text runs far ahead of the voice. At most 2 voice calls run at once, and the audio is handed out in order.
@@ -60,8 +67,8 @@ POST /api/voice/chat  multipart { page, visitorId, audio }
   - Use a phrase when the bare word is ambiguous: "פיד חדשות" changes, but "יאיר לפיד" doesn't.
   - Each piece also gets a "..." lead, because `eleven_v4_turbo` often swallows the first word of an audio.
   - There is no general fix for ב/כ/פ (dagesh/rafe) on words we can't list. The model reads text without vowel marks.
-- **Daily cap.** `dailyAnswers` spoken answers per visitor per UTC day, counted in memory per server instance. It's a safety net against a loop, nothing more. Over the cap the answer is still written.
-- **Failures.** A refused key or no credit stops the voice for the rest of that answer, while the text goes on. Other failed pieces are skipped. Typed messages are never spoken.
+- **Daily cap.** `dailyAnswers` spoken answers per visitor per UTC day, counted in memory per server instance. Every `/speak` counts too. It's a safety net against a loop, nothing more. Over the cap the answer is still written.
+- **Failures.** A refused key or no credit stops the voice for the rest of that answer, while the text goes on. Other failed pieces are skipped. Typed messages are not spoken unless the visitor presses play (`/speak`).
 - **Models.** Only `eleven_v3` and `eleven_v4_turbo` accept Hebrew. `eleven_v4_turbo` takes ~1.2 s per sentence; v3 takes ~5 s and misread more in our tests.
 
 ## Setting up the ElevenLabs Agent (once, in its dashboard)

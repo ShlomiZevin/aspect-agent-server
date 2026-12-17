@@ -75,15 +75,11 @@ async function open({ page, slug, visitorId }) {
   return { user, conversationId: conv.id, created: conv.created };
 }
 
-/**
- * This visitor's conversation so far, as the customer sees it (field setup
- * applied — messageHandling.textForCustomer, like the runtime does for an
- * outsider). Nothing is created: no visitor or conversation yet → [].
- */
-async function history({ page, slug, visitorId, limit = 40 }) {
+/** This visitor's existing conversation on this page (nothing is created) → its id, or null. */
+async function existing({ page, slug, visitorId }) {
   const d = db.getDrizzle();
   const [user] = await d.select().from(users).where(eq(users.externalId, `voice_${page}_${visitorId}`)).limit(1);
-  if (!user) return [];
+  if (!user) return null;
   const [conv] = await d.select({ id: conversations.id }).from(conversations)
     .where(and(
       eq(conversations.userId, user.id),
@@ -93,16 +89,42 @@ async function history({ page, slug, visitorId, limit = 40 }) {
     ))
     .orderBy(desc(conversations.id))
     .limit(1);
-  if (!conv) return [];
+  return conv ? conv.id : null;
+}
+
+/**
+ * This visitor's conversation so far, as the customer sees it (field setup
+ * applied — messageHandling.textForCustomer, like the runtime does for an
+ * outsider). Nothing is created: no visitor or conversation yet → [].
+ */
+async function history({ page, slug, visitorId, limit = 40 }) {
+  const convId = await existing({ page, slug, visitorId });
+  if (!convId) return [];
   const { messages } = require('../db/schema');
   const messageHandling = require('../builder/runtime/messageHandling');
-  const rows = await d.select().from(messages)
-    .where(eq(messages.conversationId, conv.id))
+  const rows = await db.getDrizzle().select().from(messages)
+    .where(eq(messages.conversationId, convId))
     .orderBy(desc(messages.createdAt))
     .limit(limit);
   return rows.reverse()
     .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
-    .map(m => ({ role: m.role, text: messageHandling.textForCustomer(m), at: m.createdAt }));
+    .map(m => ({ id: m.id, role: m.role, text: messageHandling.textForCustomer(m), at: m.createdAt }));
 }
 
-module.exports = { open, history, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor } };
+/**
+ * One of the agent's replies in THIS visitor's conversation, as the customer
+ * sees it — what the page may have spoken aloud (route.js /speak). Any other
+ * message (another visitor's, the visitor's own, unknown) → null.
+ */
+async function answer({ page, slug, visitorId, messageId }) {
+  const convId = await existing({ page, slug, visitorId });
+  if (!convId) return null;
+  const { messages } = require('../db/schema');
+  const messageHandling = require('../builder/runtime/messageHandling');
+  const [m] = await db.getDrizzle().select().from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.conversationId, convId), eq(messages.role, 'assistant')))
+    .limit(1);
+  return m && m.content ? messageHandling.textForCustomer(m) : null;
+}
+
+module.exports = { open, history, answer, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor, existing } };
