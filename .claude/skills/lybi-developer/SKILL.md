@@ -339,3 +339,14 @@ server, a test that calls a model, a script, or a wording consultation. Use
   shared-working-folder advice for the server. The client still ships a folder: use a git worktree.
 - 2026-11-30 — parallel jobs never share temp file names (`/tmp/x.bak`): one job's restore overwrote
   another job's source file. Use your own folder in the scratchpad.
+- 2026-12-16 — Shlomi's laptop runs Node 18; the server image is Node 22. Node 20+ globals (`File`,
+  used by `transcription.service.js`) are missing locally, so a local "File is not defined" is not a
+  server bug: polyfill `globalThis.File = require('buffer').File` in your check script, never in the code.
+  To try a Builder agent's prompt cheaply without a local server: call the model directly with
+  `lybi-keys.js run` and the prompt text. To change a staging agent safely: mount `mcpRoute` alone over
+  staging's DB (`db.initialize()` first, TZ=UTC, dotenv stubbed) and refuse unless the live text is
+  still what you expect (#1037).
+- 2026-12-17 — Shlomi's rule: never change the engine (builder/runtime, Cortex, crews, add-ons, builderProjects,
+  services/llm.js, the conversation flow) for a channel, page or demo. Those are wrappers that call the runtime
+  over HTTP (whatsappWebhook/, voiceChannel/). If something truly needs an engine change, stop and tell the team
+  leader before writing it; it gets built as a configurable WYSIWYG feature, never a patch.
