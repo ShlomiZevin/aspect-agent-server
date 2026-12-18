@@ -315,53 +315,57 @@ function mvs(schema) {
     },
 
     // ── mv_warehouse_order_items — the report's item columns (task #128) ─────
-    // One row per item the warehouse holds or has shipped. Everything here
-    // ignores the date and the stores, as in the report: current and expected
-    // warehouse stock (units and the feed's own carton figures), purchase and
-    // customer orders, and the carton size the recommendation divides by.
-    // Items with no stock row get 0 stock, not NULL — the report sums an
-    // empty set to 0, and the recommendation then covers the full 90 days.
+    // One row per item the warehouse holds, has shipped or has orders for.
+    // Everything here ignores the date and the stores, as in the report — a
+    // plain sum over every row of the item: current and expected warehouse
+    // stock (units and the feed's own carton figures), purchase and customer
+    // orders, and the carton size the recommendation divides by.
+    //
+    // EXPECTED STOCK IS NOT A SNAPSHOT FIELD. On the 2026-12-18 load
+    // `expected_warehouse_qty` / `_cartons` sit on three row kinds: the stock
+    // snapshot (= current stock), purchase orders (+, the ordered quantity)
+    // and customer orders (−). The report's Sum([מלאי צפוי במחסן]) adds all
+    // three — current + on order from suppliers − owed to customers — so
+    // summing the snapshot alone overstates stock days wherever orders are
+    // open. Every other row kind carries NULL there (measured).
+    //
+    // Items with no row get 0, not NULL — the report sums an empty set to 0,
+    // and the recommendation then covers the full 90 days.
     {
       name: 'mv_warehouse_order_items',
       sql: `
         SELECT k.item_number,
                i.sku, i.item_name, i.category, i.subcategory, i.supplier,
                i.units_per_carton,
-               COALESCE(w.warehouse_qty, 0)                    AS warehouse_qty,
-               COALESCE(w.warehouse_qty_all_locations, 0)      AS warehouse_qty_all_locations,
-               COALESCE(w.warehouse_cartons, 0)                AS warehouse_cartons,
-               COALESCE(w.warehouse_cartons_all_locations, 0)  AS warehouse_cartons_all_locations,
-               COALESCE(w.expected_warehouse_qty, 0)           AS expected_warehouse_qty,
-               COALESCE(w.expected_warehouse_cartons, 0)       AS expected_warehouse_cartons,
-               COALESCE(o.purchase_order_qty, 0)               AS purchase_order_qty,
-               COALESCE(o.customer_order_qty, 0)               AS customer_order_qty,
-               COALESCE(o.customer_order_cartons, 0)           AS customer_order_cartons
-          FROM (SELECT DISTINCT item_number
-                  FROM ${schema}.facts
-                 WHERE record_type IN ('warehouse_inventory', 'warehouse_shipment')
-                   AND item_number IS NOT NULL) k
-          LEFT JOIN (${ITEM_DIM(schema)}) i ON i.item_number = k.item_number
-          LEFT JOIN (
+               COALESCE(k.warehouse_qty, 0)                    AS warehouse_qty,
+               COALESCE(k.warehouse_qty_all_locations, 0)      AS warehouse_qty_all_locations,
+               COALESCE(k.warehouse_cartons, 0)                AS warehouse_cartons,
+               COALESCE(k.warehouse_cartons_all_locations, 0)  AS warehouse_cartons_all_locations,
+               COALESCE(k.expected_warehouse_qty, 0)           AS expected_warehouse_qty,
+               COALESCE(k.expected_warehouse_cartons, 0)       AS expected_warehouse_cartons,
+               COALESCE(k.purchase_order_qty, 0)               AS purchase_order_qty,
+               COALESCE(k.purchase_order_cartons, 0)           AS purchase_order_cartons,
+               COALESCE(k.customer_order_qty, 0)               AS customer_order_qty,
+               COALESCE(k.customer_order_cartons, 0)           AS customer_order_cartons
+          FROM (
             SELECT item_number,
                    SUM(warehouse_qty)                   AS warehouse_qty,
                    SUM(warehouse_qty_all_locations)     AS warehouse_qty_all_locations,
                    SUM(warehouse_cartons)               AS warehouse_cartons,
                    SUM(warehouse_cartons_all_locations) AS warehouse_cartons_all_locations,
                    SUM(expected_warehouse_qty)          AS expected_warehouse_qty,
-                   SUM(expected_warehouse_cartons)      AS expected_warehouse_cartons
+                   SUM(expected_warehouse_cartons)      AS expected_warehouse_cartons,
+                   SUM(purchase_order_qty)              AS purchase_order_qty,
+                   SUM(purchase_order_cartons)          AS purchase_order_cartons,
+                   SUM(customer_order_qty)              AS customer_order_qty,
+                   SUM(customer_order_cartons)          AS customer_order_cartons
               FROM ${schema}.facts
-             WHERE record_type = 'warehouse_inventory'
+             WHERE record_type IN ('warehouse_inventory', 'warehouse_shipment',
+                                   'purchase_order', 'customer_order')
+               AND item_number IS NOT NULL
              GROUP BY item_number
-          ) w ON w.item_number = k.item_number
-          LEFT JOIN (
-            SELECT item_number,
-                   SUM(purchase_order_qty)     AS purchase_order_qty,
-                   SUM(customer_order_qty)     AS customer_order_qty,
-                   SUM(customer_order_cartons) AS customer_order_cartons
-              FROM ${schema}.facts
-             WHERE record_type IN ('purchase_order', 'customer_order')
-             GROUP BY item_number
-          ) o ON o.item_number = k.item_number`,
+          ) k
+          LEFT JOIN (${ITEM_DIM(schema)}) i ON i.item_number = k.item_number`,
       indexes: [{ name: 'uq_mv_warehouse_order_items', col: 'item_number', unique: true }],
     },
 

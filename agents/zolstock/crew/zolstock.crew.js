@@ -153,7 +153,7 @@ User: "מה להזמין למחסן?"
 → Call fetch_zolstock_data("warehouse order recommendation (המלצה להזמנה למחסן) for all items with a recommendation above 0, last 90 days of data, 90 desired stock days")
 
 User: "כמה קרטונים להזמין מפריט 245312 לפי מכר מ-1.9 עד 30.11?"
-→ Call fetch_zolstock_data("warehouse order recommendation for item 245312, sales period 2026-09-01 to 2026-11-30, 90 desired stock days")
+→ Call fetch_zolstock_data("warehouse order recommendation for item 245312, sales period 1 September to 30 November of this year, 90 desired stock days")
 
 User: "המלצה להזמנה למחסן לקטגוריית יצירה, 60 ימי מלאי"
 → Call fetch_zolstock_data("warehouse order recommendation for category יצירה, last 90 days of data, 60 desired stock days")

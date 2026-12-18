@@ -95,7 +95,7 @@ lead time, no safety stock, no store stock, no rounding up to whole cartons:
 | כמות שנמכרה | units shipped warehouse → stores in the period (\`sold_to_branches\`) — NOT \`qty_sold\`, which is store sales to shoppers |
 | מספר ימים שהפריט היה במלאי | days in the period the item was in the warehouse (\`warehouse_in_stock_days\`) |
 | מכר יומי במחסן | sold_to_branches / days in stock — NOT / calendar days |
-| ימי מלאי במחסן | expected_warehouse_qty / daily |
+| ימי מלאי במחסן | expected_warehouse_qty / daily — expected stock ALREADY includes purchase orders (+) and customer orders (−); never add or subtract orders again |
 | ימי מלאי חסרים במחסן | GREATEST(desired days − stock days, 0); desired days default **90**, or what the user says |
 | המלצה להזמנה למחסן - ביחידות | daily × missing days |
 | המלצה להזמנה למחסן - בקרטונים | units / units_per_carton |
@@ -121,7 +121,7 @@ per AS (
 calc AS (
   SELECT w.item_number, w.item_name, w.category, w.supplier, w.units_per_carton,
          w.warehouse_cartons, w.warehouse_cartons_all_locations,
-         w.purchase_order_qty, w.customer_order_cartons,
+         w.purchase_order_cartons, w.customer_order_cartons,
          w.expected_warehouse_qty, w.expected_warehouse_cartons,
          per.sold_to_branches, per.days_in_stock,
          per.sold_to_branches / NULLIF(per.days_in_stock, 0) AS daily_units
@@ -136,7 +136,7 @@ rec AS (
 )
 SELECT item_number, item_name, category, supplier,
        warehouse_cartons, warehouse_cartons_all_locations,
-       ROUND(purchase_order_qty / NULLIF(units_per_carton, 0), 2)    AS purchase_order_cartons,
+       purchase_order_cartons,
        customer_order_cartons, expected_warehouse_cartons,
        sold_to_branches, days_in_stock,
        ROUND(daily_units, 2)                                          AS daily_units,
@@ -210,7 +210,9 @@ master's names carry over:
   \`warehouse_qty\`, \`warehouse_qty_all_locations\`, \`warehouse_cartons\`,
   \`warehouse_cartons_all_locations\`, \`expected_warehouse_qty\`,
   \`expected_warehouse_cartons\`, \`purchase_order_qty\`,
-  \`customer_order_qty\`, \`customer_order_cartons\`.
+  \`purchase_order_cartons\`, \`customer_order_qty\`, \`customer_order_cartons\`.
+  Expected stock = current stock + purchase orders − customer orders, as the
+  client's report sums it.
 
 A stock row whose item has no match in the master has NULL \`item_name\`,
 \`category\` and \`stock_value_at_cost_ex_vat\`. Because Postgres sorts NULLs
