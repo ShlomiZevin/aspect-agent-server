@@ -13,6 +13,8 @@
  *                            or multipart { page, visitorId, audio } → transcribed, answered, and SPOKEN (speech.js)
  *   POST /speak              public: { page, visitorId, messageId } → one of the agent's saved replies to this
  *                            visitor, SPOKEN (audio events) — never any other text; counts in the daily cap
+ *   POST /opening            public: { page, visitorId, face? } → the agent opens the conversation (it speaks first,
+ *                            once per visitor; later presses replay that saved opening), written + SPOKEN
  *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
  *   POST /face/start         public: { page, visitorId } → a live face (avatar.js): the room to watch + a ticket;
  *                            /chat and /speak given { face: ticket } send the spoken answer to the face instead
@@ -397,6 +399,81 @@ router.post('/speak', async (req, res) => {
     console.error('[voice] speak failed:', err.message);
     record(err, { page: page.name, step: 'speak' });
     send({ type: 'error', message: 'לא הצלחתי להשמיע את התשובה כרגע.' });
+  }
+  if (!gone.signal.aborted) res.end();
+});
+
+/**
+ * POST /opening — the page's big play: { page, visitorId, face? }. The agent opens the conversation.
+ *   First time for this visitor: the agent speaks FIRST (turn.opening — the runtime's proactive turn on
+ *   its default crew, published, no brief), written and spoken as it is written, and saved.
+ *   Every later time: that SAVED opening is spoken again (no new model call), so the visitor always
+ *   hears the same opening and the conversation doesn't fill up with openings.
+ * Spoken within the same daily cap as /speak (over it: written only, speech on:false reason 'limit').
+ * SSE, as /chat: { type:'speech', on, reason?, face? } · { type:'text', text } · 'audio' | 'face' ·
+ * { type:'saved', messageId } · { type:'done', conversationId, messageId, replay, timing } · { type:'error', message }
+ */
+const OPENING_REASON = 'Page opening';
+router.post('/opening', async (req, res) => {
+  if (!config.enabled()) return off(res);
+  const { page: pageName, visitorId, face: faceTicket } = req.body || {};
+  const page = config.page(pageName);
+  if (!page) return res.status(404).json({ error: 'No chat on this page.' });
+  const visitor = conversation.cleanVisitorId(visitorId);
+  if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
+
+  const started = Date.now();
+  const timing = {};
+  const gone = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) gone.abort(); });
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  const send = ev => { if (!gone.signal.aborted) { res.write(`data: ${JSON.stringify(ev)}\n\n`); if (res.flush) res.flush(); } };
+  res.write(':ok\n\n');
+
+  let conversationId = null;
+  try {
+    const voiceConf = config.speechOf(page);
+    const on = !!voiceConf && speech.allowance.take(page.name, visitor, voiceConf.dailyAnswers);
+    const face = on ? await openFace(page, visitor, faceTicket) : undefined;
+    if (gone.signal.aborted) return;
+    send({ type: 'speech', on, ...(on ? {} : { reason: voiceConf ? 'limit' : 'off' }), ...(face === undefined ? {} : { face: !!face }) });
+    const voice = on ? startVoice(voiceConf, { page, send, signal: gone.signal, timing, started, face }) : null;
+
+    const opened = await conversation.open({ page: page.name, slug: page.slug, visitorId: visitor });
+    conversationId = opened.conversationId;
+    // One at a time per conversation (as /chat): two quick presses make ONE opening, the second replays it.
+    const result = await oneAtATime(`voice:${conversationId}`, async () => {
+      const saved = await conversation.savedOpening({ conversationId, reason: OPENING_REASON });
+      if (saved) {
+        send({ type: 'text', text: saved.text });
+        send({ type: 'saved', messageId: saved.id });
+        if (voice) voice.push(saved.text);
+        return { messageId: saved.id, replay: true };
+      }
+      const said = await turn.opening({
+        slug: page.slug,
+        conversationId,
+        user: opened.user,
+        reason: OPENING_REASON,
+        onText: piece => {
+          if (timing.firstTextMs === undefined) timing.firstTextMs = Date.now() - started;
+          send({ type: 'text', text: piece });
+          if (voice) voice.push(piece);
+        },
+        onSaved: id => send({ type: 'saved', messageId: id }),
+      });
+      return { messageId: said.messageId, replay: false };
+    });
+    if (voice) await voice.end();
+    timing.doneMs = Date.now() - started;
+    send({ type: 'done', conversationId, messageId: result.messageId, replay: result.replay, timing });
+  } catch (err) {
+    console.error('[voice] opening failed:', err.message);
+    record(err, { page: page.name, conversationId, step: 'opening' });
+    send({ type: 'error', message: 'משהו השתבש. אפשר לנסות שוב בעוד רגע.' });
   }
   if (!gone.signal.aborted) res.end();
 });

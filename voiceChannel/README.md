@@ -72,6 +72,27 @@ POST /api/voice/speak  JSON { page, visitorId, messageId }    "play this answer"
 - **Failures.** A refused key or no credit stops the voice for the rest of that answer, while the text goes on. Other failed pieces are skipped. Typed messages are not spoken unless the visitor presses play (`/speak`).
 - **Models.** Only `eleven_v3` and `eleven_v4_turbo` accept Hebrew. `eleven_v4_turbo` takes ~1.2 s per sentence; v3 takes ~5 s and misread more in our tests.
 
+## The opening (`/opening`, the page's big play)
+
+The agent opens the conversation, nobody having written (board #1089).
+
+```
+POST /api/voice/opening  JSON { page, visitorId, face? }
+  first time for this visitor → turn.opening: the runtime's PROACTIVE turn (runProactive — the one triggers and
+    "Run it now" use) on the agent's DEFAULT crew, published version, no brief. Nothing is saved as a user
+    message; the reply is saved as an assistant message with metadata { proactive: true, reason: 'Page opening' }
+    (the Builder chat shows it with that badge).
+  every later time → conversation.savedOpening finds that message (by its reason) and it is spoken again:
+    no new model call, the conversation doesn't fill up with openings
+  → SSE as /chat: { type:'speech', on, reason?, face? } · { type:'text' } · 'audio' | 'face' · { type:'saved', messageId }
+    · { type:'done', conversationId, messageId, replay, timing } · { type:'error', message }
+```
+
+- **What she says** is the default crew's own prompt on that conversation's history: Hila and Noa change it in the Builder. Nothing in the page or the env says it.
+- **The same rules as the rest:** one at a time per conversation (two quick presses = one opening, the second replays it), the same `dailyAnswers` cap (over it: written only), the same voice, cleaning and face. The page never sends text to be spoken.
+- **A silent crew** (the proactive turn chose not to speak) → `error`, nothing saved; the next press tries again.
+- **Errors** are filed under the agent and conversation in the trigger lane (a proactive turn), detail `voice.opening`.
+
 ## The live face (`face`, `avatar.js`)
 
 HeyGen LiveAvatar in LITE mode with no agent ("broadcast"): it only draws and lip-syncs audio **we** send. The spoken answers above stay exactly as they are (our transcription, our agent, our ElevenLabs voice and pronunciation table); only the destination of the audio changes. No ElevenLabs agent, no LiveAvatar secret, no connector.

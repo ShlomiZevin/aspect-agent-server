@@ -127,4 +127,23 @@ async function answer({ page, slug, visitorId, messageId }) {
   return m && m.content ? messageHandling.textForCustomer(m) : null;
 }
 
-module.exports = { open, history, answer, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor, existing } };
+/**
+ * The page's saved opening in this conversation: the agent's FIRST message that spoke first
+ * with `reason` (turn.opening saves it so: metadata.proactive + metadata.reason) → { id, text }
+ * as the customer sees it, or null (no opening yet).
+ */
+async function savedOpening({ conversationId, reason }) {
+  const { messages } = require('../db/schema');
+  const messageHandling = require('../builder/runtime/messageHandling');
+  const [m] = await db.getDrizzle().select().from(messages)
+    .where(and(
+      eq(messages.conversationId, conversationId),
+      eq(messages.role, 'assistant'),
+      sql`${messages.metadata}->>'reason' = ${reason}`,
+    ))
+    .orderBy(messages.id)
+    .limit(1);
+  return m && m.content ? { id: m.id, text: messageHandling.textForCustomer(m) } : null;
+}
+
+module.exports = { open, history, answer, savedOpening, cleanVisitorId, selfUrl, BY, _internals: { userFor, conversationFor, existing } };

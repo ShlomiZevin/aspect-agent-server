@@ -42,6 +42,40 @@ async function stop(slug, conversationId) {
 }
 
 /**
+ * The reply as the runtime's events write it — the same reading for a user turn (run) and for the
+ * agent speaking first (opening): talker tokens as they stream, else the saved reply's whole text.
+ */
+function replyReader({ onText, onSaved, started = Date.now() }) {
+  const talkers = new Set();
+  const r = { said: '', firstTextMs: null, streamed: false, blocked: false, failure: null, messageId: null };
+  const say = piece => {
+    if (!piece) return;
+    if (r.firstTextMs === null) r.firstTextMs = Date.now() - started;
+    r.said += piece;
+    onText(piece);
+  };
+  r.event = ev => {
+    if (ev.type === 'addon.start' && ev.pluginId === 'talker') talkers.add(ev.instanceId);
+    else if (ev.type === 'addon.token' && talkers.has(ev.instanceId) && typeof ev.token === 'string') {
+      r.streamed = true;
+      say(ev.token);
+    } else if (ev.type === 'addon.output' && talkers.has(ev.instanceId) && r.streamed && r.said && !/\s$/.test(r.said)) {
+      // A talker finished; if another talks after it (a transition), keep the words apart.
+      say(' ');
+    } else if (ev.type === 'protection.blocked') { r.blocked = true; say(String(ev.message || '')); }
+    else if (ev.type === 'assistant.message') {
+      if (!r.streamed && !r.blocked) say(String(ev.text || ''));
+      if (Number.isInteger(ev.messageId) && ev.messageId > 0 && r.messageId === null) {
+        r.messageId = ev.messageId;
+        if (onSaved) onSaved(r.messageId);
+      }
+    }
+    else if (ev.type === 'addon.error' && ev.instanceId == null) r.failure = (ev.error && ev.error.message) || 'the turn failed';
+  };
+  return r;
+}
+
+/**
  * @param {{ slug, conversationId, ownerUserId, text, onText: (piece:string)=>void, onSaved?: (messageId:number)=>void, signal?: AbortSignal }} a
  *   onSaved: the reply was saved (assistant.message) — its message id, as soon as it is known
  *   (the turn's stream goes on a few seconds after it, for the offline add-ons).
@@ -57,19 +91,7 @@ async function run({ slug, conversationId, ownerUserId, text, onText, onSaved, s
   const onAbort = () => { stopped = true; ctrl.abort(); stop(slug, conversationId); };
   if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
 
-  const talkers = new Set();
-  let said = '';
-  let firstTextMs = null;
-  let streamed = false;
-  let blocked = false;
-  let failure = null;
-  let messageId = null;
-  const say = piece => {
-    if (!piece) return;
-    if (firstTextMs === null) firstTextMs = Date.now() - started;
-    said += piece;
-    onText(piece);
-  };
+  const reply = replyReader({ onText, onSaved, started });
 
   try {
     const res = await fetch(url, {
@@ -82,32 +104,48 @@ async function run({ slug, conversationId, ownerUserId, text, onText, onSaved, s
       const body = await res.text().catch(() => '');
       throw new Error(`the agent did not accept the message (${res.status}) ${body.slice(0, 200)}`);
     }
-    await readEvents(res.body, ev => {
-      if (ev.type === 'addon.start' && ev.pluginId === 'talker') talkers.add(ev.instanceId);
-      else if (ev.type === 'addon.token' && talkers.has(ev.instanceId) && typeof ev.token === 'string') {
-        streamed = true;
-        say(ev.token);
-      } else if (ev.type === 'addon.output' && talkers.has(ev.instanceId) && streamed && said && !/\s$/.test(said)) {
-        // A talker finished; if another talks after it (a transition), keep the words apart.
-        say(' ');
-      } else if (ev.type === 'protection.blocked') { blocked = true; say(String(ev.message || '')); }
-      else if (ev.type === 'assistant.message') {
-        if (!streamed && !blocked) say(String(ev.text || ''));
-        if (Number.isInteger(ev.messageId) && ev.messageId > 0 && messageId === null) {
-          messageId = ev.messageId;
-          if (onSaved) onSaved(messageId);
-        }
-      }
-      else if (ev.type === 'addon.error' && ev.instanceId == null) failure = (ev.error && ev.error.message) || 'the turn failed';
-    });
+    await readEvents(res.body, reply.event);
   } catch (err) {
     if (!stopped) throw err;
   } finally {
     clearTimeout(timer);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
-  if (failure && !said.trim()) throw new Error(`the agent's turn failed: ${failure}`);
-  return { text: said.trim(), messageId, blocked, stopped, firstTextMs };
+  if (reply.failure && !reply.said.trim()) throw new Error(`the agent's turn failed: ${reply.failure}`);
+  return { text: reply.said.trim(), messageId: reply.messageId, blocked: reply.blocked, stopped, firstTextMs: reply.firstTextMs };
 }
 
-module.exports = { run, _internals: { readEvents, stop } };
+/**
+ * The agent speaks FIRST, nobody having written: the runtime's own proactive turn (the one triggers
+ * and "Run it now" use) on the agent's DEFAULT crew, published version, with no brief — the crew's
+ * prompt decides what she says. Nothing is put in the visitor's mouth; the reply is saved as an
+ * assistant message whose metadata.reason is `reason` (conversation.opening finds it again).
+ * Not stoppable (as any proactive turn): a visitor who leaves mid-way finds it saved next time.
+ * @returns {Promise<{ text, messageId, firstTextMs }>} throws when the crew stayed silent or the turn failed.
+ */
+async function opening({ slug, conversationId, user, reason, onText, onSaved }) {
+  const { runProactive, resolveTurnRunnable } = require('../builder/runtime/BuilderRunner');
+  const reply = replyReader({ onText, onSaved });
+  const runnable = await resolveTurnRunnable({ agentSlug: slug, ownerUserId: user.externalId, version: 'published', currentCrewId: null });
+  const go = () => runProactive({
+    agentSlug: slug,
+    ownerUserId: user.externalId,
+    userId: user.id,
+    conversationId,
+    crewId: runnable.crew.id,
+    brief: '',
+    version: 'published',
+    reason,
+    emit: (type, payload) => reply.event({ type, ...(payload || {}) }),
+  });
+  let errorCenter = null;
+  try { errorCenter = require('../builder/services/errorCenter'); } catch { /* optional in tests */ }
+  const result = errorCenter
+    ? await errorCenter.withContext({ agentSlug: slug, conversationId, lane: 'trigger', detail: { voice: { opening: reason } } }, go)
+    : await go();
+  if (result.outcome !== 'spoke' || !reply.said.trim()) throw new Error(reply.failure ? `the opening failed: ${reply.failure}` : 'the agent stayed silent');
+  if (reply.messageId === null && result.assistantMessageId) { reply.messageId = result.assistantMessageId; if (onSaved) onSaved(reply.messageId); }
+  return { text: reply.said.trim(), messageId: reply.messageId, firstTextMs: reply.firstTextMs };
+}
+
+module.exports = { run, opening, _internals: { readEvents, stop, replyReader } };

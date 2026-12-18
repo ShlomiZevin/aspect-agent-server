@@ -26,6 +26,9 @@
  *    hides the control address, bound to page+visitor), our PCM to the face over its control
  *    socket (fake WebSocket) from /chat and /speak, interrupt, stop (JSON and beacon), the
  *    daily cap on new sessions, a dead ticket falls back to audio for the page
+ * L  the opening (/opening): the agent speaks first through the runtime's proactive turn (default
+ *    crew, published, no brief, no user message), written + spoken; later presses replay the saved
+ *    one with no new model turn; the daily cap; a silent crew; never text from the page
  */
 const path = require('path');
 const http = require('http');
@@ -43,7 +46,24 @@ function stub(rel, exports) {
 }
 stub('services/db.pg.js', new Proxy({}, { get: () => { throw new Error('the battery must not touch the database'); } }));
 stub('access/internal.js', { headersFor: async () => ({}), verify: async () => null, ours: () => true });
-stub('builder/services/errorCenter.js', { record: () => {}, wasRecorded: () => false });
+stub('builder/services/errorCenter.js', { record: () => {}, wasRecorded: () => false, withContext: (facts, fn) => { proactive.contexts.push(facts); return fn(); } });
+// the runtime's proactive turn (the opening): a fake that streams like a talker and saves message 555
+const proactive = { calls: [], resolved: [], contexts: [], tokens: ['היי עידו, ', 'אני ליבי. ', 'מה מעניין אותך?'], outcome: 'spoke' };
+stub('builder/runtime/BuilderRunner.js', {
+  resolveTurnRunnable: async a => { proactive.resolved.push(a); return { agent: { body: { defaultCrewId: 'crew-default' } }, crew: { id: 'crew-default' } }; },
+  runProactive: async a => {
+    proactive.calls.push(a);
+    if (proactive.outcome !== 'spoke') return { outcome: 'silent', assistantMessageId: null };
+    a.emit('addon.start', { instanceId: 't1', pluginId: 'talker' });
+    for (const t of proactive.tokens) a.emit('addon.token', { instanceId: 't1', token: t });
+    a.emit('addon.output', { instanceId: 't1' });
+    a.emit('assistant.message', { messageId: 555, text: proactive.tokens.join('') });
+    proactive.saved.set(a.conversationId, { id: 555, text: proactive.tokens.join('') });
+    return { outcome: 'spoke', assistantMessageId: 555 };
+  },
+});
+proactive.saved = new Map();
+proactive.lookups = [];
 stub('whatsappWebhook/agentTurn.js', { _internals: { oneAtATime: (k, fn) => fn() } });
 const opened = [];
 stub('voiceChannel/conversation.js', {
@@ -54,6 +74,8 @@ stub('voiceChannel/conversation.js', {
   history: async a => (a.visitorId === 'visitor-abc-123' ? [{ role: 'user', text: 'היי', at: 't1' }, { role: 'assistant', text: 'היי עידו', at: 't2' }] : []),
   // the saved replies (/speak): message 77 is a reply in each of these visitors' own conversation
   answer: async a => { answers.calls.push(a); return a.messageId === 77 && answers.owners.has(a.visitorId) ? answers.text : (a.messageId === 78 ? '[בחיוך] 😉' : null); },
+  // the saved opening (/opening): whatever the fake proactive turn saved, found by its reason
+  savedOpening: async a => { proactive.lookups.push(a); return proactive.saved.get(a.conversationId) || null; },
 });
 const answers = { calls: [], owners: new Set(['visitor-abc-123', 'visitor-cap-0003', 'visitor-cap-0004']), text: '[בחיוך, טון חם]\nהיי עידו, זו התשובה שלי. 😉 [קישור](https://x.y)\n\n- עוד שורה אחת חשובה.' };
 const stt = { calls: [], answer: () => 'מה חדש בשוק?' };
@@ -699,9 +721,65 @@ const talkerTurn = tokens => [
     avatar._WebSocket = null;
     global.fetch = realFetch;
 
+    section('L  the opening (/opening: the agent speaks first, then replays it)');
+    const ttsL = [];
+    global.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.startsWith('http://127.0.0.1')) return realFetch(url, init);
+      const body = JSON.parse(init.body);
+      ttsL.push({ url: u, body });
+      return new Response(Buffer.from('MP3:' + body.text), { status: 200 });
+    };
+    const opening = async body => {
+      const res = await realFetch(`http://127.0.0.1:${port}/api/voice/opening`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const raw = await res.text();
+      let json = null; try { json = JSON.parse(raw); } catch { /* SSE */ }
+      return { status: res.status, raw, json, evs: raw.split('\n\n').filter(x => x.startsWith('data:')).map(x => JSON.parse(x.slice(5))) };
+    };
+    speech.allowance.reset(); proactive.saved.clear(); proactive.calls.length = 0; opened.length = 0; runtime.posts.length = 0;
+    let op = await opening({ page: 'ido', visitorId: 'visitor-open-0001' });
+    const opText = op.evs.filter(e => e.type === 'text').map(e => e.text).join('').trim();
+    const opDone = op.evs[op.evs.length - 1];
+    ok(op.status === 200 && opText === proactive.tokens.join(''), 'first press: the agent\'s opening streams as it is written', op.raw.slice(0, 200));
+    ok(proactive.calls.length === 1 && runtime.posts.length === 0, 'it is a proactive turn: nothing is posted as a user message');
+    const pc = proactive.calls[0] || {};
+    ok(pc.agentSlug === 'lybi-for-ido-welcome' && pc.crewId === 'crew-default' && pc.version === 'published' && pc.brief === '' && pc.reason === 'Page opening' && pc.conversationId === 4242 && pc.userId === 7 && pc.ownerUserId === 'voice_ido_visitor-open-0001', 'the page\'s agent, its DEFAULT crew, published, no brief, the visitor\'s own conversation', JSON.stringify({ ...pc, emit: undefined }));
+    ok(proactive.resolved[0] && proactive.resolved[0].version === 'published' && proactive.resolved[0].currentCrewId === null, 'the crew comes from the published agent\'s default (not the conversation\'s current crew)');
+    ok(proactive.contexts.some(c => c.agentSlug === 'lybi-for-ido-welcome' && c.conversationId === 4242), 'its errors are filed under the agent and conversation');
+    ok(op.evs[0].type === 'speech' && op.evs[0].on === true, 'speech on (the page has a voice)');
+    const opAudio = op.evs.filter(e => e.type === 'audio');
+    ok(opAudio.length >= 1 && opAudio.every((a, i) => a.seq === i) && ttsL.length === opAudio.length && ttsL[0].body.text === '... היי אידו, אני ליבי.', 'it is spoken in pieces, in order, with the lead + pronunciation table', JSON.stringify(ttsL.map(t => t.body.text)));
+    ok(op.evs.some(e => e.type === 'saved' && e.messageId === 555) && opDone.type === 'done' && opDone.messageId === 555 && opDone.replay === false, 'saved (its id, for the small play) and done: replay false');
+
+    ttsL.length = 0;
+    op = await opening({ page: 'ido', visitorId: 'visitor-open-0001' });
+    ok(proactive.calls.length === 1, 'second press: NO new model turn');
+    ok(op.evs.filter(e => e.type === 'text').map(e => e.text).join('') === proactive.tokens.join('') && op.evs[op.evs.length - 1].replay === true && op.evs[op.evs.length - 1].messageId === 555, 'the saved opening is shown and replayed (replay true, the same id)');
+    ok(op.evs.some(e => e.type === 'audio') && ttsL.length >= 1, '… and spoken again');
+    ok(proactive.lookups.every(l => l.reason === 'Page opening' && l.conversationId === 4242), 'found by its reason, in the visitor\'s own conversation');
+
+    // the cap, silence, bad input
+    speech.allowance.reset(); proactive.saved.clear(); proactive.calls.length = 0;
+    op = await opening({ page: 'capped', visitorId: 'visitor-open-cap1' });
+    op = await opening({ page: 'capped', visitorId: 'visitor-open-cap1' });
+    op = await opening({ page: 'capped', visitorId: 'visitor-open-cap1' });
+    ok(op.evs[0].type === 'speech' && op.evs[0].on === false && op.evs[0].reason === 'limit' && !op.evs.some(e => e.type === 'audio') && op.evs.some(e => e.type === 'text'), 'over the daily cap: written only (speech off, limit)');
+    ok(proactive.calls.length === 1, '… and still one opening only');
+    op = await opening({ page: 'textonly', visitorId: 'visitor-open-0002' });
+    ok(op.evs[0].on === false && op.evs[0].reason === 'off' && op.evs.some(e => e.type === 'text') && !op.evs.some(e => e.type === 'audio'), 'a page without a voice: the opening is written only');
+    proactive.saved.clear(); proactive.outcome = 'silent';
+    op = await opening({ page: 'ido', visitorId: 'visitor-open-0003' });
+    proactive.outcome = 'spoke';
+    ok(op.evs[op.evs.length - 1].type === 'error' && !op.evs.some(e => e.type === 'saved'), 'the crew stays silent: an error, nothing saved');
+    ok((await opening({ page: 'ido', visitorId: 'bad' })).status === 400, 'a bad visitor id is 400');
+    ok((await opening({ page: 'nope', visitorId: 'visitor-open-0004' })).status === 404, 'an unknown page is 404');
+    ok((await opening({ page: 'ido', visitorId: 'visitor-open-0005', text: 'תגידי משהו אחר' })).evs.filter(e => e.type === 'text').map(e => e.text).join('').trim() === proactive.tokens.join(''), 'text sent along is ignored: only the agent\'s own words');
+    speech.allowance.reset(); proactive.saved.clear();
+    global.fetch = realFetch;
+
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');
-    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']", "['POST', '/api/voice/face/start', 'public']", "['POST', '/api/voice/face/interrupt', 'public']", "['POST', '/api/voice/face/stop', 'public']"]) {
+    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/opening', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']", "['POST', '/api/voice/face/start', 'public']", "['POST', '/api/voice/face/interrupt', 'public']", "['POST', '/api/voice/face/stop', 'public']"]) {
       ok(manifest.includes(rule), `door: ${rule}`);
     }
     const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
