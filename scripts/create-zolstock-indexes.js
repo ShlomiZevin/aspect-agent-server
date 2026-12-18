@@ -44,6 +44,14 @@ const SCHEMA = 'zolstock';
 //   store_purchased_to_date ~462k · warehouse_inventory 10,327
 //   customer_order 7,556 · store_in_transit ~9.5k · purchase_order 522
 // ~2k rows with a 1988 placeholder date and a zero order qty land in 'unknown'.
+//
+// 2026-12 (task #128): two more kinds, which until now were misfiled — 43.5M
+// in-stock-flag rows as 'unknown' and 437k dated shipment rows as
+// 'warehouse_inventory' (they carry the warehouse name but no stock):
+//   warehouse_shipment — row_date, item_number, qty_sold_to_branches
+//   in_stock_day       — row_date, store_number, item_number,
+//                        warehouse_in_stock_flag, store_in_stock_flag (0/1)
+// Shipment is tested before warehouse_inventory for that reason.
 const RECORD_TYPE_SQL = `
   ALTER TABLE %SCHEMA%.facts
     ADD COLUMN "record_type" TEXT
@@ -52,11 +60,14 @@ const RECORD_TYPE_SQL = `
         WHEN "qty_sold" IS NOT NULL AND "item_number" IS NOT NULL       THEN 'sales'
         WHEN "store_inventory_qty" IS NOT NULL                          THEN 'store_inventory'
         WHEN "store_sold_to_date" IS NOT NULL                           THEN 'store_sold_to_date'
+        WHEN "qty_sold_to_branches" IS NOT NULL                         THEN 'warehouse_shipment'
         WHEN "warehouse" IS NOT NULL                                    THEN 'warehouse_inventory'
         WHEN "customer_order_id" IS NOT NULL                            THEN 'customer_order'
         WHEN "purchase_order_id" IS NOT NULL                            THEN 'purchase_order'
         WHEN "store_purchased_to_date" IS NOT NULL                      THEN 'store_purchased_to_date'
         WHEN "store_in_transit_qty" IS NOT NULL                         THEN 'store_in_transit'
+        WHEN "warehouse_in_stock_flag" IS NOT NULL
+          OR "store_in_stock_flag" IS NOT NULL                          THEN 'in_stock_day'
         ELSE 'unknown'
       END
     ) STORED`;

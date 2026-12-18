@@ -79,7 +79,7 @@ const ITEM_DIM = schema => `
          -- available as 'manufacturer' for anyone who genuinely wants it.
          positive_supplier AS supplier,
          supplier          AS manufacturer,
-         sku, consumer_price, cost_ex_vat, safety_stock
+         sku, consumer_price, cost_ex_vat, safety_stock, units_per_carton
     FROM ${schema}.items
    WHERE item_number IS NOT NULL
    ORDER BY item_number, consumer_price DESC NULLS LAST`;
@@ -285,6 +285,84 @@ function mvs(schema) {
          WHERE f.record_type = 'warehouse_inventory' AND f.item_number IS NOT NULL
          GROUP BY f.item_number`,
       indexes: [{ name: 'uq_mv_warehouse_inventory', col: 'item_number', unique: true }],
+    },
+
+    // ── mv_warehouse_daily — item × day, warehouse side (task #128) ──────────
+    // The two period inputs of the warehouse order recommendation report
+    // (המלצה להזמנה למחסן): units shipped from the warehouse to the stores,
+    // and whether the item was in the warehouse that day. The in-stock flag
+    // sits on ~43.5M date × store × item rows; the warehouse flag is 1 on at
+    // most one of them per item × day, so SUM over a period = days in stock.
+    // Item-days with neither a shipment nor stock are dropped — they add
+    // nothing to either sum.
+    {
+      name: 'mv_warehouse_daily',
+      sql: `
+        SELECT f.row_date,
+               f.item_number,
+               COALESCE(SUM(f.qty_sold_to_branches), 0)    AS sold_to_branches,
+               COALESCE(SUM(f.warehouse_in_stock_flag), 0) AS warehouse_in_stock_days
+          FROM ${schema}.facts f
+         WHERE f.record_type IN ('warehouse_shipment', 'in_stock_day')
+           AND f.row_date IS NOT NULL AND f.item_number IS NOT NULL
+         GROUP BY f.row_date, f.item_number
+        HAVING COALESCE(SUM(f.qty_sold_to_branches), 0) <> 0
+            OR COALESCE(SUM(f.warehouse_in_stock_flag), 0) <> 0`,
+      indexes: [
+        { name: 'uq_mv_warehouse_daily', col: 'row_date, item_number', unique: true },
+        { name: 'idx_mv_warehouse_daily_item', col: 'item_number' },
+      ],
+    },
+
+    // ── mv_warehouse_order_items — the report's item columns (task #128) ─────
+    // One row per item the warehouse holds or has shipped. Everything here
+    // ignores the date and the stores, as in the report: current and expected
+    // warehouse stock (units and the feed's own carton figures), purchase and
+    // customer orders, and the carton size the recommendation divides by.
+    // Items with no stock row get 0 stock, not NULL — the report sums an
+    // empty set to 0, and the recommendation then covers the full 90 days.
+    {
+      name: 'mv_warehouse_order_items',
+      sql: `
+        SELECT k.item_number,
+               i.sku, i.item_name, i.category, i.subcategory, i.supplier,
+               i.units_per_carton,
+               COALESCE(w.warehouse_qty, 0)                    AS warehouse_qty,
+               COALESCE(w.warehouse_qty_all_locations, 0)      AS warehouse_qty_all_locations,
+               COALESCE(w.warehouse_cartons, 0)                AS warehouse_cartons,
+               COALESCE(w.warehouse_cartons_all_locations, 0)  AS warehouse_cartons_all_locations,
+               COALESCE(w.expected_warehouse_qty, 0)           AS expected_warehouse_qty,
+               COALESCE(w.expected_warehouse_cartons, 0)       AS expected_warehouse_cartons,
+               COALESCE(o.purchase_order_qty, 0)               AS purchase_order_qty,
+               COALESCE(o.customer_order_qty, 0)               AS customer_order_qty,
+               COALESCE(o.customer_order_cartons, 0)           AS customer_order_cartons
+          FROM (SELECT DISTINCT item_number
+                  FROM ${schema}.facts
+                 WHERE record_type IN ('warehouse_inventory', 'warehouse_shipment')
+                   AND item_number IS NOT NULL) k
+          LEFT JOIN (${ITEM_DIM(schema)}) i ON i.item_number = k.item_number
+          LEFT JOIN (
+            SELECT item_number,
+                   SUM(warehouse_qty)                   AS warehouse_qty,
+                   SUM(warehouse_qty_all_locations)     AS warehouse_qty_all_locations,
+                   SUM(warehouse_cartons)               AS warehouse_cartons,
+                   SUM(warehouse_cartons_all_locations) AS warehouse_cartons_all_locations,
+                   SUM(expected_warehouse_qty)          AS expected_warehouse_qty,
+                   SUM(expected_warehouse_cartons)      AS expected_warehouse_cartons
+              FROM ${schema}.facts
+             WHERE record_type = 'warehouse_inventory'
+             GROUP BY item_number
+          ) w ON w.item_number = k.item_number
+          LEFT JOIN (
+            SELECT item_number,
+                   SUM(purchase_order_qty)     AS purchase_order_qty,
+                   SUM(customer_order_qty)     AS customer_order_qty,
+                   SUM(customer_order_cartons) AS customer_order_cartons
+              FROM ${schema}.facts
+             WHERE record_type IN ('purchase_order', 'customer_order')
+             GROUP BY item_number
+          ) o ON o.item_number = k.item_number`,
+      indexes: [{ name: 'uq_mv_warehouse_order_items', col: 'item_number', unique: true }],
     },
 
     // ── mv_open_orders — customer and purchase orders (~12k rows) ────────────

@@ -28,7 +28,8 @@ module.exports = {
     'revenue': { fidelity: 'estimate', basis: 'list price × qty ÷ 1.18 (items.consumer_price); EXCLUDES discounts and promotions — columns are named revenue_list_ex_vat on purpose', knownDelta: '+2.3% to +7.0% per complete month, +2.8% YTD above the client\'s actual-sales dashboard' },
     'profit / margin': { fidelity: 'estimate', basis: 'list price minus items.cost_ex_vat; same discount caveat as revenue' },
     'transaction count': { fidelity: 'proxy', basis: 'sales line count — there is no receipt/transaction id in the feed' },
-    'inventory (store / warehouse)': { fidelity: 'exact', basis: 'store_inventory / warehouse_inventory snapshot rows (NULL row_date — current snapshot, not dated history)' },
+    'inventory (store / warehouse)': { fidelity: 'exact', basis: 'store_inventory / warehouse_inventory snapshot rows (NULL row_date — current snapshot, not dated history); the only dated warehouse history is days-in-stock and shipments to stores (mv_warehouse_daily)' },
+    'warehouse order recommendation': { fidelity: 'exact', basis: 'the client\'s report המלצה להזמנה למחסן, same formula: shipments to stores ÷ days in warehouse stock, against expected warehouse stock and 90 desired days (mv_warehouse_daily + mv_warehouse_order_items)' },
     'customer orders / purchase orders': { fidelity: 'exact', basis: 'customer_order / purchase_order rows, dated' },
   },
 

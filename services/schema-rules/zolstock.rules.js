@@ -40,16 +40,18 @@ on \`item_number\` (joins \`items.item_number\` at 100%):
 | \`'store_sold_to_date'\` | store_number, item_number, store_sold_to_date (NO date) |
 | \`'store_purchased_to_date'\` | store_number, item_number, priority_customer_number, store_purchased_to_date (NO date) |
 | \`'store_in_transit'\` | store_number, item_number, store_in_transit_qty — goods on the way to a store (NO date) |
-| \`'warehouse_inventory'\` | item_number, warehouse, warehouse_qty, warehouse_qty_all_locations (NO date) |
+| \`'warehouse_inventory'\` | item_number, warehouse, warehouse_qty, warehouse_qty_all_locations, expected_warehouse_qty, warehouse_cartons, expected_warehouse_cartons (NO date) |
+| \`'warehouse_shipment'\` | row_date, item_number, qty_sold_to_branches — units shipped from the warehouse to the stores that day |
+| \`'in_stock_day'\` | row_date, store_number, item_number, warehouse_in_stock_flag, store_in_stock_flag (0/1) |
 | \`'customer_order'\` | priority_customer_number, item_number, store_number, row_date, customer_order_id, customer_order_qty |
 | \`'purchase_order'\` | item_number, row_date, purchase_order_id, purchase_order_qty |
 
 **ALWAYS filter \`record_type\`.** A bare \`SELECT COUNT(*) FROM ${schemaName}.facts\`
 mixes every kind and means nothing.
 
-The columns \`expected_warehouse_qty\`, \`expected_store_qty\`,
-\`expected_store_qty_positive\` and every \`*_cartons\` column on \`facts\` are
-EMPTY in this delivery — never read them as zero stock.
+The expected-stock and \`*_cartons\` columns on \`facts\` are filled on some row
+kinds and empty on others. Never sum them on \`facts\` — read the warehouse
+figures from \`mv_warehouse_order_items\`.
 
 ### THERE IS NO MONEY IN THE FACT DATA — read this before writing any revenue query
 The source file has no line total, no cost of sales, no discount and no campaign.
@@ -80,34 +82,80 @@ discounts and promotions**. They are precomputed in the materialized views as
   produced a misleading "5.3% gap" in one audited answer that was really
   −19.5% on a like-for-like basis.
 
-### Replenishment / reorder questions — THE DELIVERY TIME IS NOT IN THIS DATABASE
-"What should we order / reorder / restock", "how much to order", "when do we
-need to order", "which items are about to run out".
+### Warehouse order recommendation — the client's report "המלצה להזמנה למחסן"
+"What should we order / reorder / restock for the warehouse", "how much to
+order", "המלצה להזמנה למחסן", "כמה להזמין", "which items are about to run out".
 
-**A complete reorder recommendation cannot be produced from this data alone.**
-It requires the supplier's delivery time — how many days from placing an order
-to goods arriving — and that number exists nowhere in this database. It is
-configured per supplier by the client. The calculation also needs carton
-sizes, a safety-stock fallback, and windows anchored to the data's last date.
+Zol Stock's answer to these is its own BI report המלצה להזמנה למחסן, and the
+numbers must be IDENTICAL to it. Compute exactly this and nothing else — no
+lead time, no safety stock, no store stock, no rounding up to whole cartons:
 
-Therefore:
-- If a dedicated replenishment tool is available to you in this conversation,
-  USE IT for the numbers. SQL's legitimate role in a reorder question is
-  SCOPE RESOLUTION: turning the user's vocabulary (a department, a brand, a
-  word in the name) into concrete item codes from the catalogue, which the
-  tool then computes over. Resolve, then compute — never refuse a reorder
-  question because of its wording.
-- If no such tool is available, do NOT silently produce a recommendation
-  anyway. Answer the parts that genuinely ARE data questions — current
-  warehouse stock, open customer and purchase orders, safety stock where it is
-  set, recent sales pace — and then state in ONE sentence that a real
-  "order this much by this date" recommendation additionally needs the
-  supplier delivery time, which is not in this data.
+| report column | definition |
+|---|---|
+| כמות שנמכרה | units shipped warehouse → stores in the period (\`sold_to_branches\`) — NOT \`qty_sold\`, which is store sales to shoppers |
+| מספר ימים שהפריט היה במלאי | days in the period the item was in the warehouse (\`warehouse_in_stock_days\`) |
+| מכר יומי במחסן | sold_to_branches / days in stock — NOT / calendar days |
+| ימי מלאי במחסן | expected_warehouse_qty / daily |
+| ימי מלאי חסרים במחסן | GREATEST(desired days − stock days, 0); desired days default **90**, or what the user says |
+| המלצה להזמנה למחסן - ביחידות | daily × missing days |
+| המלצה להזמנה למחסן - בקרטונים | units / units_per_carton |
 
-A number presented as "recommended order quantity" that was computed without a
-delivery time is wrong in a way that looks right: it will be confidently
-displayed, and it will be too small or too late. That is worse than an honest
-partial answer.
+The period is the user's date range (then \`p\` holds DATE literals). If they
+give none, keep \`p\` as below — the last 90 days of the data. Stock and orders
+ignore the period and the stores. Use this query shape; change only \`p\`, the
+item/category/supplier filter and the final WHERE:
+
+\`\`\`sql
+WITH last_day AS (SELECT MAX(row_date) AS d FROM ${schemaName}.mv_warehouse_daily),
+p AS (
+  SELECT d - 89 AS date_from, d AS date_to, 90::numeric AS desired_days FROM last_day
+),
+per AS (
+  SELECT d.item_number,
+         SUM(d.sold_to_branches)        AS sold_to_branches,
+         SUM(d.warehouse_in_stock_days) AS days_in_stock
+    FROM ${schemaName}.mv_warehouse_daily d, p
+   WHERE d.row_date BETWEEN p.date_from AND p.date_to
+   GROUP BY d.item_number
+),
+calc AS (
+  SELECT w.item_number, w.item_name, w.category, w.supplier, w.units_per_carton,
+         w.warehouse_cartons, w.warehouse_cartons_all_locations,
+         w.purchase_order_qty, w.customer_order_cartons,
+         w.expected_warehouse_qty, w.expected_warehouse_cartons,
+         per.sold_to_branches, per.days_in_stock,
+         per.sold_to_branches / NULLIF(per.days_in_stock, 0) AS daily_units
+    FROM per
+    JOIN ${schemaName}.mv_warehouse_order_items w ON w.item_number = per.item_number
+),
+rec AS (
+  SELECT c.*,
+         c.expected_warehouse_qty / NULLIF(c.daily_units, 0) AS stock_days,
+         GREATEST(p.desired_days - c.expected_warehouse_qty / NULLIF(c.daily_units, 0), 0) AS missing_days
+    FROM calc c, p
+)
+SELECT item_number, item_name, category, supplier,
+       warehouse_cartons, warehouse_cartons_all_locations,
+       ROUND(purchase_order_qty / NULLIF(units_per_carton, 0), 2)    AS purchase_order_cartons,
+       customer_order_cartons, expected_warehouse_cartons,
+       sold_to_branches, days_in_stock,
+       ROUND(daily_units, 2)                                          AS daily_units,
+       ROUND(stock_days, 1)                                           AS stock_days,
+       ROUND(missing_days, 1)                                         AS missing_days,
+       ROUND(daily_units * missing_days, 2)                           AS recommended_units,
+       ROUND(daily_units * missing_days / NULLIF(units_per_carton, 0), 2) AS recommended_cartons,
+       (SELECT date_from FROM p) AS date_from, (SELECT date_to FROM p) AS date_to
+  FROM rec
+ WHERE daily_units * missing_days > 0
+ ORDER BY recommended_cartons DESC NULLS LAST
+\`\`\`
+
+- "What to order" lists only rows with a recommendation > 0 (the WHERE above);
+  for named items drop that WHERE so a 0 is shown as 0.
+- An item shipped in the period with 0 days in stock has no daily rate; the
+  report shows no recommendation for it — say so, do not invent one.
+- NEVER compute this from \`facts\` — the in-stock rows are 43M; the two views
+  answer it in about a second.
 
 **Sales velocity per item**, when genuinely asked for, comes from
 \`mv_sales_monthly_item\` (month grain) — **NEVER scan \`facts\` grouped by
@@ -127,6 +175,8 @@ facts scan). A month of \`mv_sales_monthly_item\` is an acceptable proxy for
 | \`${schemaName}.mv_sales_monthly_store_supplier\` | month × store × supplier | ~300k | sales by supplier, for one store or for all stores |
 | \`${schemaName}.mv_store_inventory\` | store × item | ~2.9M | stock on hand in stores |
 | \`${schemaName}.mv_warehouse_inventory\` | item | ~10k | central warehouse stock and its value |
+| \`${schemaName}.mv_warehouse_daily\` | day × item | ~5M | units shipped warehouse → stores, days in warehouse stock |
+| \`${schemaName}.mv_warehouse_order_items\` | item | ~15k | warehouse order recommendation inputs (see above) |
 | \`${schemaName}.mv_open_orders\` | order line | ~8k | open customer / purchase orders |
 
 Each sales view carries \`total_qty\`, \`revenue_list_ex_vat\` and
@@ -153,6 +203,14 @@ master's names carry over:
 - \`mv_open_orders\`: \`order_kind\` ('customer' | 'purchase'), \`order_id\`,
   \`row_date\`, \`item_number\`, \`sku\`, \`item_name\`, \`supplier\`,
   \`store_number\`, \`priority_customer_number\`, \`qty\`.
+- \`mv_warehouse_daily\`: \`row_date\`, \`item_number\`, \`sold_to_branches\`,
+  \`warehouse_in_stock_days\` (0/1 per day).
+- \`mv_warehouse_order_items\`: \`item_number\`, \`sku\`, \`item_name\`,
+  \`category\`, \`subcategory\`, \`supplier\`, \`units_per_carton\`,
+  \`warehouse_qty\`, \`warehouse_qty_all_locations\`, \`warehouse_cartons\`,
+  \`warehouse_cartons_all_locations\`, \`expected_warehouse_qty\`,
+  \`expected_warehouse_cartons\`, \`purchase_order_qty\`,
+  \`customer_order_qty\`, \`customer_order_cartons\`.
 
 A stock row whose item has no match in the master has NULL \`item_name\`,
 \`category\` and \`stock_value_at_cost_ex_vat\`. Because Postgres sorts NULLs
@@ -250,6 +308,8 @@ for this retailer since trade is strongly holiday-driven.
   no history, only a current snapshot.
 - Every store-inventory row carries an item key, so \`mv_store_inventory\`
   covers all store stock.
+- The daily warehouse history (shipments to stores, days in stock) is in
+  \`mv_warehouse_daily\` — that is the one dated warehouse source.
 
 ### Worked examples
 

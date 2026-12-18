@@ -114,6 +114,23 @@ instead of taking ACCESS EXCLUSIVE.
 
 ---
 
+## Warehouse order recommendation (task #128)
+
+"What to order for the warehouse" is answered with the client's own BI report
+**המלצה להזמנה למחסן**, number for number: units shipped warehouse → stores in
+the period ÷ days the item was in warehouse stock = daily rate; expected
+warehouse stock ÷ daily = stock days; max(90 − stock days, 0) × daily = units;
+÷ `items.units_per_carton` = cartons. No lead time, safety stock or store stock.
+
+Inputs (mapped since 2026-12; before that they loaded as raw Hebrew columns
+under record_type `unknown`): `warehouse_shipment` rows
+(`qty_sold_to_branches`) and `in_stock_day` rows (`warehouse_in_stock_flag`),
+summarised in `mv_warehouse_daily` (day × item) and `mv_warehouse_order_items`
+(item). The query shape and column titles live in
+`services/schema-rules/zolstock.rules.js` and `services/table-labels/zolstock.js`.
+
+---
+
 ## Modules
 
 **Smart Replenishment** is available for this dataset (`status=ready`,

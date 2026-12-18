@@ -124,6 +124,7 @@ const HE_WORD_MAP = {
 // flower chain, 2026-12-17). Keyed by the schema the crew passes in.
 const AGENT_LABELS = {
   realestate: require('./table-labels/realestate'),
+  zolstock: require('./table-labels/zolstock'),
 };
 
 // Hebrew construct-state phrases usually put the "head" noun FIRST (e.g.

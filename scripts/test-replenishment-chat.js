@@ -143,24 +143,20 @@ function fakeCrew(schema) {
     await moduleService.setEnabled(DS, MOD, true, 'd3-test');
   }
 
-  console.log('\n4 · Generated SQL is steered AWAY from the reorder arithmetic');
+  console.log('\n4 · Generated SQL follows the client\'s warehouse order report');
   {
     const rules = zolstockRules(DS);
-    // The rule must be COHERENT WHETHER OR NOT the module is live. An earlier
-    // version said "use the fetch_replenishment tool" unconditionally — and
-    // with the module off there is no such tool, so the model was left with a
-    // user's question, no alternative, and an instruction it could not
-    // follow. It duly produced confident reorder quantities computed with no
-    // delivery time at all. The rule now states the DATA truth and branches
-    // on whether a tool happens to be available.
-    ok('the rules state the data truth: no delivery time in this database',
-      /delivery time[\s\S]{0,80}exists nowhere in this database/.test(rules));
-    ok('…and tell the model to use a replenishment tool IF one is available',
-      /If a dedicated replenishment tool is available/.test(rules));
-    ok('…and what to do when there is NOT one — an honest partial answer',
-      /If no such tool is available/.test(rules) && /honest\s+partial answer/.test(rules));
-    ok('…and never to present a quantity computed without a delivery time',
-      /wrong in a way that looks right/.test(rules));
+    // Task #128: Zol Stock's reorder answer is its own report
+    // המלצה להזמנה למחסן, number for number — not the module's arithmetic and
+    // not a "needs the delivery time" refusal.
+    ok('the rules name the client\'s report as the answer',
+      /המלצה להזמנה למחסן/.test(rules) && /IDENTICAL/.test(rules));
+    ok('…daily rate = shipments to stores ÷ days in warehouse stock',
+      /sold_to_branches \/ NULLIF\(per\.days_in_stock, 0\)/.test(rules));
+    ok('…missing days against 90 desired days, never below 0',
+      /90::numeric AS desired_days/.test(rules) && /GREATEST\(p\.desired_days - /.test(rules));
+    ok('…no lead time, safety stock or store stock in the formula',
+      /no\s+lead time, no safety stock, no store stock/.test(rules));
     ok('the old "compute need from stock vs open orders" recipe is gone',
       !/need ≈ customer orders \+ safety/.test(rules));
     ok('the item-grain fact-scan ban survives',

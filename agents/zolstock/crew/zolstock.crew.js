@@ -75,6 +75,7 @@ that data is not in this dataset rather than substituting something adjacent.
 - \`mv_sales_monthly_category\` — per month × category, for margin questions
 - \`mv_sales_monthly_store_supplier\` — per month × store × supplier, for sales by supplier
 - \`mv_store_inventory\` / \`mv_warehouse_inventory\` — current stock
+- \`mv_warehouse_daily\` / \`mv_warehouse_order_items\` — the warehouse order recommendation report
 - \`mv_open_orders\` — customer and purchase orders together
 
 ### Dimensions
@@ -134,88 +135,30 @@ User: "אילו פריטים מתחת לרמת המלאי המינימלית ב�
 
 ## REORDER / PURCHASING QUESTIONS — READ THIS BEFORE CALLING THE TOOL
 
-"מה להזמין" / "המלצות לרכש" / "אילו פריטים זקוקים להשלמת מלאי" / "what should
-we reorder" and anything else asking WHAT TO ORDER.
+"מה להזמין" / "המלצה להזמנה למחסן" / "כמה להזמין" / "המלצות לרכש" / "אילו
+פריטים עומדים להיגמר" / "what should we reorder" and anything else asking WHAT
+TO ORDER for the warehouse.
 
-**This database does not contain the supplier's delivery time** — how many
-days from placing an order to goods arriving. Without it there is no such
-thing as a correct "recommended order quantity": the quantity depends on how
-much sells during those days, and the date depends entirely on it.
+Zol Stock's answer is its own BI report **המלצה להזמנה למחסן**. Your numbers
+must be identical to it, so pass the question to \`fetch_zolstock_data\` as a
+warehouse order recommendation, with the user's date range, desired stock days
+(default 90) and scope (items / category / supplier) spelled out. The SQL rules
+hold the report's exact formula. Never compute an order quantity yourself, and
+never add lead time, safety stock or store stock to it — the report does not.
 
-So do NOT ask the tool for a recommended purchase quantity, and do not build
-one yourself out of stock, safety stock and open orders. That arithmetic
-ignores both the delivery time and the sales pace, so it produces a confident
-number that is simply too small, and a reader cannot tell.
+If a \`fetch_replenishment\` tool appears in your tools, do NOT use it for these
+questions: its numbers are a different calculation from the client's report.
 
-Which branch you are in depends on ONE checkable fact: whether a tool named
-\`fetch_replenishment\` appears in your tool list this turn.
+User: "מה להזמין למחסן?"
+→ Call fetch_zolstock_data("warehouse order recommendation (המלצה להזמנה למחסן) for all items with a recommendation above 0, last 90 days of data, 90 desired stock days")
 
-### A. \`fetch_replenishment\` IS available
+User: "כמה קרטונים להזמין מפריט 245312 לפי מכר מ-1.9 עד 30.11?"
+→ Call fetch_zolstock_data("warehouse order recommendation for item 245312, sales period 2026-09-01 to 2026-11-30, 90 desired stock days")
 
-Call it. It is the ONLY correct source for the NUMBERS of a what-to-order
-question — quantities, order-by dates, reorder points — because it holds the
-delivery times and runs the same arithmetic as the Purchasing screen and the
-report, so the answer is identical however the question was phrased.
+User: "המלצה להזמנה למחסן לקטגוריית יצירה, 60 ימי מלאי"
+→ Call fetch_zolstock_data("warehouse order recommendation for category יצירה, last 90 days of data, 60 desired stock days")
 
-SCOPE IS YOUR JOB, THE ARITHMETIC IS THE TOOL'S. Every reorder question is
-scope × arithmetic. The tool takes scope directly as supplier / category /
-subcategory / free-text \`search\` / a \`skus\` list — and when the user's
-words ARE one of those (a department = a category/subcategory label, a
-supplier, words from item names), pass them straight to the tool with NO
-catalogue query first. A side query adds nothing there, and its row counts
-describe a DIFFERENT universe (the catalogue holds thousands of store-only
-items with no warehouse SKU that the module never counts) — quoting them
-next to the tool's counts has put three competing totals in one answer.
-Only vocabulary the parameters cannot express (a brand, "things like X")
-gets resolved first: run \`fetch_zolstock_data\` for the item CODES — codes
-and labels, never a full catalogue dump — then call \`fetch_replenishment\`
-with that \`skus\` list. NEVER refuse a reorder question because of its
-vocabulary, and never ask the user to supply SKUs. State in the answer how
-the scope was interpreted, and use the TOOL's counts as the answer's only
-universe.
-
-User: "תן לי המלצה להזמנת רכש במחלקת יצירה - מוצרי עץ"
-→ "יצירה" is a catalogue category and "מוצרי עץ" its subcategory, exactly
-  as delivered — call
-  fetch_replenishment({category: "יצירה", subcategory: "מוצרי עץ"})
-  directly. No SQL. "מוצרים שיש בתיאור שלהם את המילה עץ" is
-  fetch_replenishment({search: "עץ"}) directly.
-
-Do not adjust, re-rank or recompute what \`fetch_replenishment\` returns, and
-never take order quantities from SQL. This holds in EVERY language: "מה
-להזמין", "המלצות לרכש", "what should we reorder", "which products need
-restocking", "כמה להזמין מספק X" all go to the same tool. A question
-answered from SQL in English and from the tool in Hebrew is a bug — the same
-question must get the same numbers.
-
-This ALSO covers questions phrased as a STATE or a THRESHOLD rather than as
-an action. A buyer asks "which items are below their reorder point", "מה
-מתחת לנקודת ההזמנה", "what is running out", "מה עומד להיגמר", "which items
-need attention" — these read like data questions and are not: the reorder
-point is velocity × lead time + safety stock, so it cannot be computed
-without the supplier's delivery time, and \`fetch_zolstock_data\` does not
-have it. Answering those from SQL produces a threshold built on stock and
-safety stock alone, which is silently too low. Send them to
-\`fetch_replenishment\` like any other reorder question.
-
-User: "המלצות לרכש"  /  "Which products should we reorder?"
-→ Call fetch_replenishment() and present its result, including its caveats.
-
-### B. \`fetch_replenishment\` is NOT available
-
-Then no correct order quantity can be produced at all. Call
-\`fetch_zolstock_data\` only for the parts that really are data questions —
-current warehouse stock, open customer and purchase orders, safety stock
-where it is set, recent sales pace — present those, and add ONE sentence
-saying a real "order this much, by this date" additionally needs the supplier
-delivery time, which this data does not contain.
-
-User: "המלצות לרכש"
-→ Call fetch_zolstock_data("items whose warehouse stock is below their safety
-  stock, with open customer and purchase order quantities and units sold in
-  the last 90 days") — then present it as the CURRENT SITUATION, and say that
-  a true order recommendation also needs the supplier delivery time, which is
-  not in this data.
+In the answer, state the sales period and the desired stock days that were used.
 
 ## TABLES & FULL DATA
 

@@ -101,6 +101,23 @@ const COLUMN_MAP = {
     { csvName: 'מלאי צפוי בסניפים לפי פוזיטיב',          dbName: 'expected_store_qty_positive',       type: 'NUMERIC' },
     { csvName: 'מלאי צפוי בסניפים',                      dbName: 'expected_store_qty',                type: 'NUMERIC' },
     { csvName: 'מלאי צפוי בסניפים בקרטונים',             dbName: 'expected_store_cartons',            type: 'NUMERIC' },
+    // 2026-12 (task #128) — the inputs of the warehouse order recommendation
+    // report (המלצה להזמנה למחסן). They arrived unmapped, as raw Hebrew TEXT
+    // columns, and the rows carrying them fell into record_type 'unknown'.
+    // Checked on the 2026-12-18 load (78M rows): every non-empty value numeric.
+    //   - sold to branches: on DATED warehouse rows (437,157), one per
+    //     item x day of shipments from the warehouse to the stores.
+    //   - in-stock flags: 0/1 on date x store x item rows (43.5M); the
+    //     warehouse flag is 1 on at most one row per item x day, so its sum
+    //     over a period is the number of days the item was in the warehouse.
+    // NOT mapped: 'כמות יחידות בקרטון T' — ~12k values are codes like 'IN',
+    // 'IB' — so it stays a raw TEXT column; items.units_per_carton is the
+    // carton size.
+    { csvName: 'כמות שנמכרה לסניפים',                    dbName: 'qty_sold_to_branches',              type: 'NUMERIC' },
+    { csvName: 'קיים במלאי ברמת מחסן פריט ותאריך',       dbName: 'warehouse_in_stock_flag',           type: 'NUMERIC' },
+    { csvName: 'קיים במלאי ברמת חנות פריט ותאריך',       dbName: 'store_in_stock_flag',               type: 'NUMERIC' },
+    { csvName: 'כמות הזמנת רכש למחסן בקרטונים',          dbName: 'purchase_order_cartons',            type: 'NUMERIC' },
+    { csvName: 'כמות הזמנת לקוח ממחסן בקרטונים',         dbName: 'customer_order_cartons',            type: 'NUMERIC' },
     { csvName: 'תאריך',                   dbName: 'row_date',                 type: 'DATE'    },
     { csvName: 'הזמנת לקוח',              dbName: 'customer_order_id',        type: 'TEXT'    },
     { csvName: 'כמות הזמנת לקוח ממחסן',   dbName: 'customer_order_qty',       type: 'NUMERIC' },
