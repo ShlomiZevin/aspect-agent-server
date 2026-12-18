@@ -14,11 +14,16 @@
  * "Run now" on a trigger card is carried by the next tick.
  *
  * Meta's rule: a free-form message only within 24 hours of the person's last
- * message to that number. Inside the window it is sent as normal text;
- * outside it is NOT sent (no templates yet, #1094) — the event's row here
- * keeps why, and the error center gets one whatsapp_trigger_not_sent with
- * the agent and conversation. Also not sent: the number is no longer
- * connected to the agent that spoke.
+ * message to that number. Inside the window it is sent as normal text.
+ * Outside it (#1094) the trigger's text is never tried: one of the number's
+ * picked APPROVED templates goes instead (templates.js) — at most one until
+ * the person writes again (later triggers are recorded as waiting, no error),
+ * rotating between the picked ones per conversation. When they reply, the
+ * window is open again and the next trigger goes as text; the missed ones are
+ * not sent later. No template picked → not sent, one whatsapp_trigger_not_sent;
+ * picked but none approved, or Meta refusing → whatsapp_trigger_failed. Also
+ * not sent: the number is no longer connected to the agent that spoke. Every
+ * case is the trigger event's row here (handle_error says why).
  *
  * Exactly once per trigger event: the event is claimed by a 'sent' row
  * (handled_by 'trigger', payload.triggerEventId) inside a transaction holding
@@ -30,6 +35,7 @@ const db = require('../services/db.pg');
 const meta = require('./meta');
 const numbers = require('./numbers');
 const events = require('./events');
+const templates = require('./templates');
 const { splitMessage } = require('../whatsapp/message-utils');
 const errorCenter = require('../builder/services/errorCenter');
 
@@ -101,7 +107,56 @@ function notSent(ev, claimId, reason) {
   return events.finishTriggerSend(claimId, { error: reason });
 }
 
-/** Carry one claimed trigger message to the phone. → 'sent' | 'not-sent' | 'failed' */
+function templateFailed(ev, claimId, err, extra = {}) {
+  errorCenter.record(err, {
+    area: 'whatsapp', code: 'whatsapp_trigger_failed', agentSlug: ev.agent_slug || null, conversationId: ev.conversation_id,
+    detail: { triggerEventId: ev.trigger_event_id, messageId: ev.message_id, eventId: claimId, outside24h: true, ...extra },
+  });
+  return events.finishTriggerSend(claimId, { error: `Not sent to WhatsApp: ${err.message}` });
+}
+
+/**
+ * Outside the 24-hour window (#1094): one of the number's approved templates
+ * in place of the trigger text. → 'template' | 'waiting' | 'not-sent' | 'failed'
+ */
+async function deliverTemplate(ev, claimId) {
+  const since = await templates.sentSinceLastWords(ev.phone, ev.phone_number_id);
+  if (since) {
+    // Already reached out once; the next one waits for the person to write. Not an error.
+    await events.finishTriggerSend(claimId, { error: `Not sent to WhatsApp: a template already went out (${new Date(since).toISOString()}) and the person has not written since.` });
+    return 'waiting';
+  }
+  let choice;
+  try {
+    choice = await templates.pick(ev.phone_number_id, ev.conversation_id);
+  } catch (err) {
+    await templateFailed(ev, claimId, new Error(`could not read the templates from Meta (${err.message})`));
+    return 'failed';
+  }
+  if (choice.reason === 'none-picked') {
+    await notSent(ev, claimId, 'Not sent to WhatsApp: the person has not written in the last 24 hours, and no template is picked for this number (Meta allows only an approved template then).');
+    return 'not-sent';
+  }
+  if (choice.reason === 'none-approved') {
+    const list = choice.picked.map(t => `${t.name} (${t.status})`).join(', ');
+    await templateFailed(ev, claimId, new Error(`the person has not written in the last 24 hours and none of the number's templates is approved by Meta: ${list}`), { templates: choice.picked });
+    return 'failed';
+  }
+  const t = choice.template;
+  try {
+    const out = await meta.sendTemplate(ev.phone_number_id, ev.phone, t);
+    await events.finishTriggerSend(claimId, {
+      wamid: out.wamid, text: t.text || `[template ${t.name}]`,
+      payload: { template: { name: t.name, language: t.language }, request: out.request, response: out.response },
+    });
+  } catch (err) {
+    await templateFailed(ev, claimId, err, { template: { name: t.name, language: t.language } });
+    return 'failed';
+  }
+  return 'template';
+}
+
+/** Carry one claimed trigger message to the phone. → 'sent' | 'template' | 'waiting' | 'not-sent' | 'failed' */
 async function deliverOne(ev, claimId) {
   if (!ev.phone || !ev.phone_number_id) {
     await notSent(ev, claimId, 'The conversation has no WhatsApp phone on it.');
@@ -112,10 +167,7 @@ async function deliverOne(ev, claimId) {
     await notSent(ev, claimId, 'Not sent to WhatsApp: the number is no longer connected to this agent.');
     return 'not-sent';
   }
-  if (!(await windowOpen(ev.phone, ev.phone_number_id))) {
-    await notSent(ev, claimId, 'Not sent to WhatsApp: the person has not written in the last 24 hours (Meta allows only an approved template then).');
-    return 'not-sent';
-  }
+  if (!(await windowOpen(ev.phone, ev.phone_number_id))) return deliverTemplate(ev, claimId);
   const parts = splitMessage(String(ev.text || '').trim());
   const wamids = [];
   try {
@@ -143,10 +195,10 @@ async function deliverOne(ev, claimId) {
 
 /**
  * Carry every new trigger message to WhatsApp. Never throws.
- * → { sent, notSent, failed } (or { skipped } where WhatsApp isn't set up).
+ * → { sent, template, waiting, notSent, failed } (or { skipped } where WhatsApp isn't set up).
  */
 async function deliver(opts = {}) {
-  const result = { sent: 0, notSent: 0, failed: 0 };
+  const result = { sent: 0, template: 0, waiting: 0, notSent: 0, failed: 0 };
   let list;
   try {
     list = await due(opts);
@@ -160,7 +212,7 @@ async function deliver(opts = {}) {
       const claimId = await claim(ev);
       if (!claimId) continue;
       const r = await deliverOne(ev, claimId);
-      if (r === 'sent') result.sent++; else if (r === 'not-sent') result.notSent++; else result.failed++;
+      if (r === 'not-sent') result.notSent++; else if (r in result) result[r]++; else result.failed++;
       console.log(`[whatsapp] trigger ${ev.trigger_id} on #${ev.conversation_id} -> ${r}`);
     } catch (err) {
       result.failed++;
@@ -170,4 +222,4 @@ async function deliver(opts = {}) {
   return result;
 }
 
-module.exports = { deliver, FRESH_MINUTES, _internals: { due, windowOpen, claim, deliverOne } };
+module.exports = { deliver, FRESH_MINUTES, _internals: { due, windowOpen, claim, deliverOne, deliverTemplate } };

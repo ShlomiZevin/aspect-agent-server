@@ -509,6 +509,7 @@ router.get('/live-data', requireAll, async (req, res) => {
 
 const waNumbers = require('../../whatsappWebhook/numbers');
 const waTeam = require('../../whatsappWebhook/team');
+const waTemplates = require('../../whatsappWebhook/templates');
 
 function waFail(res, err, what) {
   if (err instanceof waNumbers.NumbersError) {
@@ -522,10 +523,11 @@ function waFail(res, err, what) {
 
 router.get('/whatsapp', requireAll, async (req, res) => {
   try {
-    const [view, agents, team] = await Promise.all([
+    const [view, agents, team, templates] = await Promise.all([
       waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser), waTeam.getTeam({ fresh: true }).catch(() => null),
+      waTemplates.view().catch(() => null),
     ]);
-    res.json({ ...view, team, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+    res.json({ ...view, team, templates, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
   } catch (err) {
     waFail(res, err, 'WhatsApp numbers');
   }
@@ -538,6 +540,16 @@ router.put('/whatsapp/team', requireAll, async (req, res) => {
   } catch (err) {
     if (err instanceof waTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
     fail(res, err, 'saving the team phones');
+  }
+});
+
+// The templates a number may send when the customer hasn't written for over a day (#1094).
+router.put('/whatsapp/numbers/:phoneNumberId/templates', requireAll, async (req, res) => {
+  try {
+    res.json(await waTemplates.setChoices(req.params.phoneNumberId, (req.body || {}).templates, { actor: req.manageUser.email }));
+  } catch (err) {
+    if (err instanceof waTemplates.TemplatesError) return res.status(err.status).json({ error: err.message, code: err.code });
+    fail(res, err, 'saving the WhatsApp templates');
   }
 });
 

@@ -3,6 +3,7 @@
  *
  *   listNumbers()                         the WABA's numbers (WHATSAPP_WABA_ID), live
  *   sendText(phoneNumberId, to, text)     one text message from one of our numbers
+ *   listTemplates() / sendTemplate(...)   the WABA's message templates; send one (#1094)
  *   markRead(phoneNumberId, wamid, {typing})  blue ticks on a customer's message, + "typing…"
  *   mediaInfo(mediaId) / fetchMedia(url)      a file the customer sent (a voice note)
  *
@@ -69,6 +70,54 @@ async function listNumbers(opts) {
   }));
 }
 
+const TEMPLATE_FIELDS = 'id,name,status,language,category,components,rejected_reason';
+const NEEDS_PARAMS = /\{\{\s*[\w.]+\s*\}\}/;
+
+/**
+ * The WABA's message templates as Meta has them now (#1094) — every status.
+ * `needsParams`: the template has a variable, a media header or a dynamic
+ * button, so it can't be sent as is (we send templates without parameters).
+ */
+async function listTemplates(opts) {
+  const waba = process.env.WHATSAPP_WABA_ID;
+  if (!waba) throw new MetaError('WHATSAPP_WABA_ID is not set on this server.', 503, 'whatsapp_not_configured');
+  const out = [];
+  let next = `${encodeURIComponent(waba)}/message_templates?fields=${TEMPLATE_FIELDS}&limit=100`;
+  for (let page = 0; next && page < 10; page++) {
+    const data = await graph('GET', next, null, opts);
+    for (const t of data.data || []) {
+      const comps = Array.isArray(t.components) ? t.components : [];
+      const body = comps.find(c => c.type === 'BODY');
+      const header = comps.find(c => c.type === 'HEADER');
+      const buttons = comps.filter(c => c.type === 'BUTTONS').flatMap(c => c.buttons || []);
+      out.push({
+        id: String(t.id),
+        name: t.name,
+        language: t.language || null,
+        status: t.status || null,                 // APPROVED | PENDING | REJECTED | PAUSED | DISABLED | …
+        category: t.category || null,             // MARKETING | UTILITY | AUTHENTICATION
+        text: body && body.text ? body.text : null,
+        rejectedReason: t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : null,
+        needsParams: comps.some(c => NEEDS_PARAMS.test(c.text || ''))
+          || !!(header && header.format && header.format !== 'TEXT')
+          || buttons.some(b => NEEDS_PARAMS.test(b.url || '')),
+      });
+    }
+    const after = data.paging && data.paging.cursors && data.paging.next ? data.paging.cursors.after : null;
+    next = after ? `${encodeURIComponent(waba)}/message_templates?fields=${TEMPLATE_FIELDS}&limit=100&after=${encodeURIComponent(after)}` : null;
+  }
+  return out;
+}
+
+/** Send one approved template without parameters. → { wamid, request, response } */
+async function sendTemplate(phoneNumberId, to, { name, language }, opts) {
+  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'template', template: { name, language: { code: language } } };
+  const response = await graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
+  const wamid = response.messages && response.messages[0] && response.messages[0].id;
+  if (!wamid) throw new MetaError('Meta accepted the template but returned no id.', 502, 'meta_no_id', response);
+  return { wamid, request, response };
+}
+
 const RLM = '‏';
 const HEBREW = /[֐-׿]/;
 
@@ -124,4 +173,4 @@ async function fetchMedia(url, { maxBytes = 16 * 1024 * 1024, fetchImpl = global
   return buf;
 }
 
-module.exports = { MetaError, listNumbers, sendText, markRead, mediaInfo, fetchMedia, rtl, GRAPH };
+module.exports = { MetaError, listNumbers, listTemplates, sendTemplate, sendText, markRead, mediaInfo, fetchMedia, rtl, GRAPH };

@@ -15,6 +15,7 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 | `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. Also `reset` (a fresh conversation). |
 | `outbox.js` | Trigger messages written on a WhatsApp conversation → the phone (#1087), after every trigger clock tick. |
 | `team.js` | Our team's phones (`provider_config` key `whatsapp`) and the hidden `#reset` command (#1077). |
+| `templates.js` | The templates a number sends when the customer hasn't written for over a day (#1094): Meta's live list, each number's picks (`provider_config` key `whatsapp`, `awayTemplates`), which one to send now. |
 | `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql` | The tables (`run-08x-… --env <id>`). |
 | `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js`, `scripts/test-whatsapp-triggers.js` | Offline batteries. |
 | `scripts/whatsapp-profile-photo.js` | Sets a number's Business profile picture (resumable upload → `profile_picture_handle`). |
@@ -67,8 +68,17 @@ The trigger engine knows nothing about channels: a trigger that speaks saves its
 
 - **Once per trigger event.** The event is claimed by a `sent` row (`handled_by = 'trigger'`, `payload.triggerEventId`, `messageId`) inside a transaction holding an advisory lock on the event, before Meta is called. A crash between the two loses that message rather than sending it twice. Long messages are split; every part is a `sent` row tied to the event.
 - **Inside Meta's 24-hour window** (the person's last message to that number): sent as normal text.
-- **Outside it**, or when the number is no longer connected to the agent that spoke: not sent. The row's `handle_error` says why, and the error center gets one `whatsapp / whatsapp_trigger_not_sent` with the agent and the conversation. No templates yet (#1094).
-- **Meta refuses**: `whatsapp / whatsapp_trigger_failed`, and the row keeps the error.
+- **Outside it** (#1094): the trigger's text is never tried. One of the number's picked templates goes instead (`templates.js`), and the row keeps its wamid, `payload.template` and the template's words:
+  - only templates Meta APPROVED are sent — the status is read live from Meta (cached a minute), never stored;
+  - **at most one per customer until they write again**: a later trigger while they are still silent is recorded as waiting (`handle_error` says a template already went out) — not an error;
+  - **rotation per conversation**: the Nth template this conversation gets is the picked list's (N mod count)-th approved one;
+  - when they reply the window is open again and the next trigger goes as text; missed triggers are not sent later;
+  - **nothing picked** for the number: not sent, one `whatsapp / whatsapp_trigger_not_sent` (as before #1094);
+  - **picked but none approved** (pending, rejected, deleted at Meta), Meta's template list unreachable, or Meta refusing the template: `whatsapp / whatsapp_trigger_failed` with the templates in its detail, and the row keeps why.
+- **The number is no longer connected to the agent that spoke**: not sent, `whatsapp_trigger_not_sent`.
+- **Meta refuses** a text: `whatsapp / whatsapp_trigger_failed`, and the row keeps the error.
+
+Picking the templates: the management center (WhatsApp → "כשהלקוח לא כתב יותר מיממה", `PUT /api/manage/whatsapp/numbers/:phoneNumberId/templates { templates: [{ name, language }] }`) or the Builder MCP (`POST /whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`) — the whole list each time. Each one is checked against Meta's list; a template with variables, media or a dynamic button is refused (we send templates as they are). Any status may be picked: a pending one is shown as pending and is sent once Meta approves it. The templates themselves are written and approved in Meta.
 
 ## Environment
 

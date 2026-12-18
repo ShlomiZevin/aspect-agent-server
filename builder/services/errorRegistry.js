@@ -265,8 +265,8 @@ const CODES = {
   whatsapp_voice_failed: { about: 'A WhatsApp voice message could not be downloaded or transcribed — the person was asked to write instead', reason: 'הודעה קולית בוואטסאפ לא תומללה' },
   // whatsappWebhook/outbox.js (#1087): a trigger spoke on a WhatsApp conversation but the message was not sent — the person had not written in 24 h (Meta's window), or the number left the agent.
   whatsapp_trigger_not_sent: { about: 'A trigger message on a WhatsApp conversation was not sent to the phone — the person had not written in the last 24 hours, or the number is no longer the agent\'s', reason: 'הודעת טריגר לא נשלחה לוואטסאפ' },
-  // whatsappWebhook/outbox.js (#1087): Meta refused or did not answer when a trigger message was sent.
-  whatsapp_trigger_failed: { about: 'A trigger message could not be sent on WhatsApp (Meta refused or did not answer)', reason: 'שליחת הודעת טריגר לוואטסאפ נכשלה' },
+  // whatsappWebhook/outbox.js (#1087, #1094): Meta refused or did not answer when a trigger message or its template was sent, or none of the number's picked templates is approved.
+  whatsapp_trigger_failed: { about: 'A trigger message could not be sent on WhatsApp (Meta refused or did not answer, or — outside the 24 hours — none of the number\'s picked templates is approved)', reason: 'שליחת הודעת טריגר לוואטסאפ נכשלה' },
   // voiceChannel/route.js: a live voice turn or a voice session on a web page failed.
   voice_failed: { about: 'A live voice conversation on a web page failed (the agent turn or the voice session)', reason: 'שיחה קולית חיה נכשלה' },
 

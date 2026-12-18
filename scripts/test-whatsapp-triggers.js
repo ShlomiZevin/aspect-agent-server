@@ -13,6 +13,11 @@
  *      (no agent turn); from any other phone it is an ordinary message.
  *   D  agentTurn.js — a new WhatsApp conversation is born REAL; reset makes a
  *      new one even when one exists.
+ *   E  templates.js + outbox.js (#1094) — outside 24 h one of the number's
+ *      picked APPROVED templates goes in place of the trigger text: picking is
+ *      checked against Meta's live list; pending ones are never sent (error);
+ *      one per customer until they write again; rotation per conversation;
+ *      Meta refusing → whatsapp_trigger_failed; the team phones survive.
  *
  *   node scripts/test-whatsapp-triggers.js
  */
@@ -64,7 +69,7 @@ function query(sql, params = []) {
   }
   if (s.startsWith("INSERT INTO whatsapp_events (id, kind, phone_number_id, to_phone, msg_type, text, occurred_at, payload, handled_by")) {
     const [id, pnid, to, text, payload, agentId, convId] = params;
-    waEvents.push({ id, kind: 'sent', wamid: null, phone_number_id: pnid, to_phone: to, text, payload: JSON.parse(payload), handled_by: 'trigger', agent_id: agentId, conversation_id: convId, handled_at: null, handle_error: null });
+    waEvents.push({ id, kind: 'sent', wamid: null, phone_number_id: pnid, to_phone: to, text, payload: JSON.parse(payload), handled_by: 'trigger', agent_id: agentId, conversation_id: convId, handled_at: null, handle_error: null, occurredAt: Date.now() });
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith('UPDATE whatsapp_events SET wamid = COALESCE($2, wamid)')) {
@@ -83,6 +88,14 @@ function query(sql, params = []) {
     const e = waEvents.find(x => x.id === id);
     if (e) Object.assign(e, { handled_at: new Date(), handled_by: by, agent_id: agentId, conversation_id: convId, handle_error: error });
     return { rows: [], rowCount: e ? 1 : 0 };
+  }
+  if (s.startsWith("SELECT max(occurred_at) AS at FROM whatsapp_events WHERE kind = 'sent' AND handled_by = 'trigger' AND wamid IS NOT NULL AND payload ? 'template' AND to_phone = $1 AND phone_number_id = $2")) {
+    const lastIn = Math.max(-Infinity, ...waEvents.filter(w => w.kind === 'message' && w.from_phone === params[0] && w.phone_number_id === params[1]).map(w => w.occurredAt));
+    const outs = waEvents.filter(w => w.kind === 'sent' && w.handled_by === 'trigger' && w.wamid && w.payload.template && w.to_phone === params[0] && w.phone_number_id === params[1] && w.occurredAt > lastIn);
+    return { rows: [{ at: outs.length ? new Date(Math.max(...outs.map(w => w.occurredAt))) : null }] };
+  }
+  if (s.startsWith("SELECT count(*)::int AS n FROM whatsapp_events WHERE kind = 'sent' AND handled_by = 'trigger' AND wamid IS NOT NULL AND payload ? 'template' AND conversation_id = $1")) {
+    return { rows: [{ n: waEvents.filter(w => w.kind === 'sent' && w.handled_by === 'trigger' && w.wamid && w.payload.template && w.conversation_id === params[0]).length }] };
   }
   if (s.startsWith('SELECT n.agent_id FROM whatsapp_numbers n JOIN builder_agents')) {
     return { rows: connected[params[0]] ? [{ agent_id: connected[params[0]] }] : [] };
@@ -105,18 +118,36 @@ stub('builder/services/errorCenter.js', { record: (err, ctx) => recorded.push({ 
 // ── Fake Meta ────────────────────────────────────────────────────────
 const sent = [];
 let sendFails = false;
+let templateFails = false;
+let templatesDown = false;
+const metaGets = [];
+const TEMPLATES = [
+  { id: '1097999049918817', name: 'ido_miss_you', language: 'he', status: 'PENDING', category: 'MARKETING', components: [{ type: 'BODY', text: 'היי, מתגעגעים! יש לי סקירה חדשה בשבילך.' }] },
+  { id: '2215611532662704', name: 'ido_long_time', language: 'he', status: 'PENDING', category: 'MARKETING', components: [{ type: 'BODY', text: 'הרבה זמן לא דיברנו. רוצה לשמוע מה חדש?' }] },
+  { id: '3', name: 'promo_var', language: 'he', status: 'APPROVED', category: 'MARKETING', components: [{ type: 'BODY', text: 'שלום {{1}}' }] },
+  { id: '4', name: 'hello', language: 'he', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'שלום' }] },
+  { id: '5', name: 'hello', language: 'en', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hello' }] },
+];
 globalThis.fetch = async (url, init = {}) => {
   const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
   if (/\/messages$/.test(url) && init.method === 'POST') {
     const body = JSON.parse(init.body);
     if (body.status === 'read') return json(200, { success: true });
     if (sendFails) return json(400, { error: { message: 'Re-engagement message', code: 131047 } });
-    sent.push({ url, to: body.to, text: body.text.body });
+    if (body.type === 'template' && templateFails) return json(400, { error: { message: 'Template name does not exist in the translation', code: 132001 } });
+    sent.push({ url, to: body.to, text: body.text ? body.text.body : null, template: body.template || null });
     return json(200, { messages: [{ id: `wamid.T${sent.length}` }] });
   }
+  if (/\/message_templates\?/.test(url)) {
+    metaGets.push(url);
+    if (templatesDown) return json(500, { error: { message: 'Service temporarily unavailable', code: 2 } });
+    return json(200, { data: TEMPLATES.map(t => ({ ...t })) });
+  }
+  if (/\/phone_numbers\?/.test(url)) return json(200, { data: [{ id: LYBI, display_phone_number: '+972 55-988-0607', verified_name: 'Lybi' }] });
   return json(404, { error: { message: 'unknown' } });
 };
 process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
+process.env.WHATSAPP_WABA_ID = 'waba_test';
 
 function spoke(id, { conv = 900, phone = IDO, pnid = LYBI, agent = 'agent21', text = 'בוקר טוב! הסקירה שלך מוכנה.', minutesAgo = 1 } = {}) {
   triggerEvents.push({
@@ -209,6 +240,117 @@ const team = require(path.join(ROOT, 'whatsappWebhook/team.js'));
   check('the DB can\'t be read → not ours (never a reset by accident)', (await team.isTeam(IDO)) === false);
   configFails = false;
   team._resetCache();
+
+  // ── E. Templates outside the 24 hours (#1094) ──────────────────────
+  console.log('\n── E. templates when the customer hasn\'t written for over a day (#1094)');
+  const templates = require(path.join(ROOT, 'whatsappWebhook/templates.js'));
+  const SILENT = '972507770000';
+  let refused = null;
+  const tryPick = async (items, pnid = LYBI) => { refused = null; try { return await templates.setChoices(pnid, items, { actor: 'noa@lybi.ai' }); } catch (e) { refused = e; return null; } };
+  const savedAway = () => (JSON.parse(config.get('whatsapp') || '{}').awayTemplates || {});
+
+  await tryPick(['nope']);
+  check('picking a template Meta doesn\'t have: refused (template_not_found), nothing saved', refused && refused.code === 'template_not_found' && !savedAway()[LYBI]);
+  await tryPick(['promo_var']);
+  check('one with variables: refused (template_needs_params)', refused && refused.code === 'template_needs_params');
+  await tryPick(['hello']);
+  check('a name in two languages without a language: refused (template_ambiguous)', refused && refused.code === 'template_ambiguous');
+  await tryPick(['ido_miss_you'], '999');
+  check('a number not in the account: refused (number_not_found)', refused && refused.code === 'number_not_found');
+  await tryPick('ido_miss_you');
+  check('not a list: refused (templates_required)', refused && refused.code === 'templates_required');
+
+  const picked = await tryPick(['ido_miss_you', { name: 'ido_long_time', language: 'he' }, 'ido_miss_you']);
+  check('picking two PENDING templates is allowed (kept in order, once each)', picked && picked.templates.map(t => t.name).join(',') === 'ido_miss_you,ido_long_time' && picked.templates.every(t => t.status === 'PENDING' && t.language === 'he'), JSON.stringify(picked || refused));
+  check('…stored next to the team phones, which are kept', JSON.parse(config.get('whatsapp')).teamPhones.length === 1 && savedAway()[LYBI].templates.length === 2 && savedAway()[LYBI].updatedBy === 'noa@lybi.ai');
+  await team.setTeam(['0501112222'], { actor: 'shlomi@lybi.ai' });
+  check('…and saving the team phones keeps the templates', savedAway()[LYBI] && savedAway()[LYBI].templates.length === 2);
+  const v = await templates.view();
+  check('the view: every template with Meta\'s status, and the number\'s picks with theirs', v.list.length === 5 && v.list.find(t => t.name === 'promo_var').needsParams && v.choices[LYBI].templates.every(t => t.status === 'PENDING') && !v.metaError);
+
+  // Pending at Meta: nothing goes out, the error center says why.
+  wrote(SILENT, 30);
+  spoke('tev_t_pending', { conv: 950, phone: SILENT });
+  const sentBefore = sent.length;
+  const errBefore = recorded.length;
+  r = await outbox.deliver();
+  check('outside 24 h, picked templates still PENDING: nothing sent to Meta', r.failed === 1 && sent.length === sentBefore, JSON.stringify(r));
+  const pendErr = recorded.slice(errBefore).find(x => x.ctx.code === 'whatsapp_trigger_failed');
+  check('…whatsapp_trigger_failed names the templates and their status', pendErr && pendErr.ctx.conversationId === 950 && /PENDING/.test(pendErr.err.message) && pendErr.ctx.detail.templates.length === 2);
+  check('…the row says why', /none of the number's templates is approved/.test(rowFor('tev_t_pending').handle_error || ''));
+
+  // Meta approves both.
+  TEMPLATES[0].status = 'APPROVED';
+  TEMPLATES[1].status = 'APPROVED';
+  templates._resetCache();
+  spoke('tev_t1', { conv: 950, phone: SILENT });
+  r = await outbox.deliver();
+  const out1 = sent[sent.length - 1];
+  check('approved: a template goes instead of the trigger text', r.template === 1 && sent.length === sentBefore + 1 && out1.to === SILENT && out1.template && !out1.text, JSON.stringify(r));
+  check('…the first picked one, in its language, from the number', out1.template.name === 'ido_miss_you' && out1.template.language.code === 'he' && out1.url.includes(`/${LYBI}/messages`));
+  const row1 = rowFor('tev_t1');
+  check('…its row: the wamid, which template, the template\'s words, no error', row1.wamid && row1.payload.template.name === 'ido_miss_you' && row1.text === TEMPLATES[0].components[0].text && !row1.handle_error);
+
+  const errAfterSend = recorded.length;
+  spoke('tev_t2', { conv: 950, phone: SILENT });
+  r = await outbox.deliver();
+  check('the next review while still silent: waiting — nothing sent', r.waiting === 1 && sent.length === sentBefore + 1, JSON.stringify(r));
+  check('…the row says a template already went out', /already went out/.test(rowFor('tev_t2').handle_error || ''));
+  check('…and it is not an error', recorded.length === errAfterSend);
+
+  // They wrote after the template, then went silent again for over a day → the NEXT template.
+  row1.occurredAt = NOW - 40 * 3600 * 1000;
+  wrote(SILENT, 30);
+  spoke('tev_t3', { conv: 950, phone: SILENT });
+  r = await outbox.deliver();
+  check('silent again after replying: the next picked template (rotation)', r.template === 1 && sent[sent.length - 1].template.name === 'ido_long_time', JSON.stringify(r));
+  rowFor('tev_t3').occurredAt = NOW - 39 * 3600 * 1000;
+  wrote(SILENT, 29);
+  spoke('tev_t4', { conv: 950, phone: SILENT });
+  r = await outbox.deliver();
+  check('…and round again to the first', r.template === 1 && sent[sent.length - 1].template.name === 'ido_miss_you');
+
+  wrote(SILENT, 0.5);
+  spoke('tev_t5', { conv: 950, phone: SILENT, text: 'הסקירה של הבוקר' });
+  r = await outbox.deliver();
+  check('they wrote within the day: the review goes as text, as before', r.sent === 1 && sent[sent.length - 1].text.includes('הסקירה של הבוקר') && !sent[sent.length - 1].template);
+
+  // Meta refuses the template: failed, recorded, and the next trigger may try again.
+  const OTHER = '972507771111';
+  wrote(OTHER, 50);
+  templateFails = true;
+  spoke('tev_t6', { conv: 951, phone: OTHER });
+  const sentAtRefusal = sent.length;
+  r = await outbox.deliver();
+  templateFails = false;
+  check('Meta refuses the template: failed, whatsapp_trigger_failed with the template', r.failed === 1 && sent.length === sentAtRefusal && recorded.some(x => x.ctx.code === 'whatsapp_trigger_failed' && x.ctx.conversationId === 951 && x.ctx.detail.template && x.ctx.detail.template.name === 'ido_miss_you'));
+  check('…the row keeps Meta\'s words', /does not exist in the translation/.test(rowFor('tev_t6').handle_error || ''));
+  spoke('tev_t7', { conv: 951, phone: OTHER });
+  r = await outbox.deliver();
+  check('…nothing went out, so the next trigger sends one (not "waiting")', r.template === 1 && sent[sent.length - 1].to === OTHER);
+
+  // Meta's template list can't be read.
+  const THIRD = '972507772222';
+  wrote(THIRD, 26);
+  templates._resetCache();
+  templatesDown = true;
+  spoke('tev_t8', { conv: 952, phone: THIRD });
+  r = await outbox.deliver();
+  templatesDown = false;
+  check('Meta\'s template list unreachable: failed and recorded, nothing sent', r.failed === 1 && /could not read the templates/.test(rowFor('tev_t8').handle_error || '') && recorded.some(x => x.ctx.code === 'whatsapp_trigger_failed' && x.ctx.conversationId === 952));
+
+  // A template deleted at Meta, and clearing the picks.
+  TEMPLATES.splice(0, 2);
+  templates._resetCache();
+  const gone = await templates.view();
+  check('a picked template deleted at Meta shows as MISSING', gone.choices[LYBI].templates.every(t => t.status === 'MISSING'));
+  const cleared = await tryPick([]);
+  check('an empty list clears the number\'s picks', cleared && cleared.templates.length === 0 && savedAway()[LYBI].templates.length === 0);
+  const FOURTH = '972507773333';
+  wrote(FOURTH, 30);
+  spoke('tev_t9', { conv: 953, phone: FOURTH });
+  r = await outbox.deliver();
+  check('none picked: not sent and whatsapp_trigger_not_sent, as before #1094', r.notSent === 1 && recorded.some(x => x.ctx.code === 'whatsapp_trigger_not_sent' && x.ctx.conversationId === 953) && /no template is picked/.test(rowFor('tev_t9').handle_error || ''));
 
   // ── C. "#reset" in the replier ─────────────────────────────────────
   console.log('\n── C. the reset command on WhatsApp (#1077)');
