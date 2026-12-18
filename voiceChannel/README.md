@@ -88,7 +88,8 @@ POST /api/voice/opening  JSON { page, visitorId, face? }
     · { type:'done', conversationId, messageId, replay, timing } · { type:'error', message }
 ```
 
-- **What she says** is the default crew's own prompt on that conversation's history: Hila and Noa change it in the Builder. Nothing in the page or the env says it.
+- **What she says** is the default crew's own prompt on that conversation's history: Hila and Noa change it in the Builder.
+- **`openingBrief`** (VOICE_PAGES, per page) fills the model's message slot for that turn — never saved, never shown. It is needed: with no brief the model sees an EMPTY user message and answers that ("looks like you sent me an empty message…" — what staging did on the first try). Keep it a situation, not a script: "Ido just opened his gift page and pressed play; this is the start of the conversation — open it as your instructions say."
 - **The same rules as the rest:** one at a time per conversation (two quick presses = one opening, the second replays it), the same `dailyAnswers` cap (over it: written only), the same voice, cleaning and face. The page never sends text to be spoken.
 - **A silent crew** (the proactive turn chose not to speak) → `error`, nothing saved; the next press tries again.
 - **Errors** are filed under the agent and conversation in the trigger lane (a proactive turn), detail `voice.opening`.

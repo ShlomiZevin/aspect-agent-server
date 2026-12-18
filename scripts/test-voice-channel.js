@@ -87,7 +87,8 @@ process.env.ELEVENLABS_API_KEY = 'xi-TEST-KEY-never-in-output';
 process.env.LIVEAVATAR_API_KEY = 'la-TEST-KEY-never-in-output';
 const SPEECH = { voiceId: 's0T0DT6EAPeX57MQpn3I', model: 'eleven_v4_turbo', language: 'he', dailyAnswers: 5, say: { 'עידו': 'אידו' } };
 process.env.VOICE_PAGES = JSON.stringify({
-  ido: { slug: 'lybi-for-ido-welcome', provider: 'liveavatar', elevenAgentId: 'agent_test', liveAvatar: { avatarId: 'av-1', secretId: 'sec-1', sandbox: true, maxSeconds: 300 }, speech: SPEECH },
+  badbrief: { slug: 'x', openingBrief: 42 },
+  ido: { slug: 'lybi-for-ido-welcome', openingBrief: '  עידו פתח עכשיו את דף המתנה שלו.  ', provider: 'liveavatar', elevenAgentId: 'agent_test', liveAvatar: { avatarId: 'av-1', secretId: 'sec-1', sandbox: true, maxSeconds: 300 }, speech: SPEECH },
   capped: { slug: 'capped-agent', speech: { ...SPEECH, dailyAnswers: 2 } },
   badspeech: { slug: 'x', speech: { voiceId: 'no spaces allowed', model: 'eleven_v4_turbo' } },
   plain: { slug: 'some-agent', provider: 'elevenlabs', elevenAgentId: 'agent_plain' },
@@ -207,7 +208,8 @@ const talkerTurn = tokens => [
     const { pages, problems } = config.pages();
     ok(Object.keys(pages).sort().join(',') === 'capped,faced,ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
     ok(pages.textonly.provider === null && pages.textonly.elevenAgentId === null, 'a page without a provider is text chat only');
-    ok(problems.length === 6 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(problems.length === 7 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(problems.some(p => /badbrief.*openingBrief/.test(p)) && pages.ido.openingBrief === 'עידו פתח עכשיו את דף המתנה שלו.' && pages.capped.openingBrief === null, 'openingBrief: read (trimmed); none = null; not text = named');
     ok(problems.some(p => /facenospeech.*needs speech/.test(p)) && problems.some(p => /facebadid.*face\.avatarId/.test(p)), 'a face without speech, or with a bad avatar id, is named');
     ok(pages.faced.face && pages.faced.face.sandbox === true && pages.faced.face.maxSeconds === 120 && pages.faced.face.quality === 'high' && pages.faced.face.dailyStarts === 3 && pages.ido.face === null, 'face settings read (defaults: quality high); no face = null');
     ok(config.faceOf(pages.faced) && config.faceOf(pages.ido) === null, 'faceOf: on with a face, speech and the key');
@@ -743,7 +745,7 @@ const talkerTurn = tokens => [
     ok(op.status === 200 && opText === proactive.tokens.join(''), 'first press: the agent\'s opening streams as it is written', op.raw.slice(0, 200));
     ok(proactive.calls.length === 1 && runtime.posts.length === 0, 'it is a proactive turn: nothing is posted as a user message');
     const pc = proactive.calls[0] || {};
-    ok(pc.agentSlug === 'lybi-for-ido-welcome' && pc.crewId === 'crew-default' && pc.version === 'published' && pc.brief === '' && pc.reason === 'Page opening' && pc.conversationId === 4242 && pc.userId === 7 && pc.ownerUserId === 'voice_ido_visitor-open-0001', 'the page\'s agent, its DEFAULT crew, published, no brief, the visitor\'s own conversation', JSON.stringify({ ...pc, emit: undefined }));
+    ok(pc.agentSlug === 'lybi-for-ido-welcome' && pc.crewId === 'crew-default' && pc.version === 'published' && pc.brief === 'עידו פתח עכשיו את דף המתנה שלו.' && pc.reason === 'Page opening' && pc.conversationId === 4242 && pc.userId === 7 && pc.ownerUserId === 'voice_ido_visitor-open-0001', 'the page\'s agent, its DEFAULT crew, published, the page\'s openingBrief as the brief, the visitor\'s own conversation', JSON.stringify({ ...pc, emit: undefined }));
     ok(proactive.resolved[0] && proactive.resolved[0].version === 'published' && proactive.resolved[0].currentCrewId === null, 'the crew comes from the published agent\'s default (not the conversation\'s current crew)');
     ok(proactive.contexts.some(c => c.agentSlug === 'lybi-for-ido-welcome' && c.conversationId === 4242), 'its errors are filed under the agent and conversation');
     ok(op.evs[0].type === 'speech' && op.evs[0].on === true, 'speech on (the page has a voice)');
@@ -765,6 +767,7 @@ const talkerTurn = tokens => [
     op = await opening({ page: 'capped', visitorId: 'visitor-open-cap1' });
     ok(op.evs[0].type === 'speech' && op.evs[0].on === false && op.evs[0].reason === 'limit' && !op.evs.some(e => e.type === 'audio') && op.evs.some(e => e.type === 'text'), 'over the daily cap: written only (speech off, limit)');
     ok(proactive.calls.length === 1, '… and still one opening only');
+    ok(proactive.calls[0].brief === '', 'a page without an openingBrief: no brief');
     op = await opening({ page: 'textonly', visitorId: 'visitor-open-0002' });
     ok(op.evs[0].on === false && op.evs[0].reason === 'off' && op.evs.some(e => e.type === 'text') && !op.evs.some(e => e.type === 'audio'), 'a page without a voice: the opening is written only');
     proactive.saved.clear(); proactive.outcome = 'silent';

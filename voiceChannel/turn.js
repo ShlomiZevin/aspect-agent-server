@@ -117,13 +117,14 @@ async function run({ slug, conversationId, ownerUserId, text, onText, onSaved, s
 
 /**
  * The agent speaks FIRST, nobody having written: the runtime's own proactive turn (the one triggers
- * and "Run it now" use) on the agent's DEFAULT crew, published version, with no brief — the crew's
- * prompt decides what she says. Nothing is put in the visitor's mouth; the reply is saved as an
+ * and "Run it now" use) on the agent's DEFAULT crew, published version. `brief` (the page's
+ * openingBrief) fills the model's message slot for this turn only and is never saved — without one
+ * the model sees an empty message and answers that. Nothing is put in the visitor's mouth; the reply is saved as an
  * assistant message whose metadata.reason is `reason` (conversation.opening finds it again).
  * Not stoppable (as any proactive turn): a visitor who leaves mid-way finds it saved next time.
  * @returns {Promise<{ text, messageId, firstTextMs }>} throws when the crew stayed silent or the turn failed.
  */
-async function opening({ slug, conversationId, user, reason, onText, onSaved }) {
+async function opening({ slug, conversationId, user, reason, brief = '', onText, onSaved }) {
   const { runProactive, resolveTurnRunnable } = require('../builder/runtime/BuilderRunner');
   const reply = replyReader({ onText, onSaved });
   const runnable = await resolveTurnRunnable({ agentSlug: slug, ownerUserId: user.externalId, version: 'published', currentCrewId: null });
@@ -133,7 +134,7 @@ async function opening({ slug, conversationId, user, reason, onText, onSaved }) 
     userId: user.id,
     conversationId,
     crewId: runnable.crew.id,
-    brief: '',
+    brief: brief || '',
     version: 'published',
     reason,
     emit: (type, payload) => reply.event({ type, ...(payload || {}) }),

@@ -11,6 +11,7 @@
  *     {
  *       "ido": {
  *         "slug": "lybi-for-ido-welcome",          // the Lybi agent that answers
+ *         "openingBrief": "עידו פתח עכשיו…",         // the big play (/opening): the proactive turn's brief, never saved
  *         "provider": "liveavatar" | "elevenlabs" | null,  // who draws / plays the voice (null: text chat only)
  *         "elevenAgentId": "agent_...",             // the ElevenLabs Agent (its LLM = our /llm)
  *         "liveAvatar": { "avatarId": "...", "secretId": "...", "sandbox": false, "maxSeconds": 600 },
@@ -94,9 +95,17 @@ function pages() {
         dailyStarts: Number.isInteger(f.dailyStarts) && f.dailyStarts > 0 ? f.dailyStarts : 20,
       };
     }
+    // The big play's opening (/opening): the proactive turn's brief — fills the model's message slot for
+    // that turn only, never saved. Without it the model sees an empty message and answers THAT.
+    let openingBrief = null;
+    if (p.openingBrief !== undefined && p.openingBrief !== null) {
+      if (typeof p.openingBrief !== 'string' || !p.openingBrief.trim() || p.openingBrief.length > 1000) { problems.push(`page "${name}": openingBrief is text, 1–1000 characters`); continue; }
+      openingBrief = p.openingBrief.trim();
+    }
     out[name] = {
       name,
       slug: p.slug,
+      openingBrief,
       speech,
       face,
       provider,

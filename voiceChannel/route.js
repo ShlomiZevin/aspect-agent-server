@@ -458,6 +458,7 @@ router.post('/opening', async (req, res) => {
         conversationId,
         user: opened.user,
         reason: OPENING_REASON,
+        brief: page.openingBrief || '',
         onText: piece => {
           if (timing.firstTextMs === undefined) timing.firstTextMs = Date.now() - started;
           send({ type: 'text', text: piece });
