@@ -29,6 +29,8 @@
  * L  the opening (/opening): the agent speaks first through the runtime's proactive turn (default
  *    crew, published, no brief, no user message), written + spoken; later presses replay the saved
  *    one with no new model turn; the daily cap; a silent crew; never text from the page
+ * M  notes (/note): what the visitor wrote, emailed to the page's notify.to only — config, refusals,
+ *    the per-visitor and per-page daily caps, a failed email
  */
 const path = require('path');
 const http = require('http');
@@ -78,6 +80,8 @@ stub('voiceChannel/conversation.js', {
   savedOpening: async a => { proactive.lookups.push(a); return proactive.saved.get(a.conversationId) || null; },
 });
 const answers = { calls: [], owners: new Set(['visitor-abc-123', 'visitor-cap-0003', 'visitor-cap-0004']), text: '[בחיוך, טון חם]\nהיי עידו, זו התשובה שלי. 😉 [קישור](https://x.y)\n\n- עוד שורה אחת חשובה.' };
+const mails = { calls: [], fail: false };
+stub('services/email.service.js', { sendPageNoteEmail: async a => { if (mails.fail) throw new Error('smtp down'); mails.calls.push(a); } });
 const stt = { calls: [], answer: () => 'מה חדש בשוק?' };
 stub('services/transcription.service.js', { transcribeWithOpenAI: async (buf, name, mime) => { stt.calls.push({ size: buf.length, name, mime }); return stt.answer(); } });
 
@@ -92,7 +96,8 @@ process.env.VOICE_PAGES = JSON.stringify({
   capped: { slug: 'capped-agent', speech: { ...SPEECH, dailyAnswers: 2 } },
   badspeech: { slug: 'x', speech: { voiceId: 'no spaces allowed', model: 'eleven_v4_turbo' } },
   plain: { slug: 'some-agent', provider: 'elevenlabs', elevenAgentId: 'agent_plain' },
-  textonly: { slug: 'text-agent' },
+  textonly: { slug: 'text-agent', notify: { to: [' noa@lybi.ai ', 'hila@freeda.ai'], subject: '  עידו כתב  ', dailyNotes: 2 } },
+  badnotify: { slug: 'x', notify: { to: ['not an address'] } },
   'Bad Name': { slug: 'x', elevenAgentId: 'y' },
   noslug: { elevenAgentId: 'y' },
   noavatar: { slug: 'x', provider: 'liveavatar', elevenAgentId: 'y' },
@@ -208,7 +213,7 @@ const talkerTurn = tokens => [
     const { pages, problems } = config.pages();
     ok(Object.keys(pages).sort().join(',') === 'capped,faced,ido,plain,textonly', 'only the valid pages load', Object.keys(pages).join(','));
     ok(pages.textonly.provider === null && pages.textonly.elevenAgentId === null, 'a page without a provider is text chat only');
-    ok(problems.length === 7 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
+    ok(problems.length === 8 && problems.some(p => /speech\.voiceId/.test(p)), 'each bad page is named (a bad speech voice too)', problems.join(' | '));
     ok(problems.some(p => /badbrief.*openingBrief/.test(p)) && pages.ido.openingBrief === 'עידו פתח עכשיו את דף המתנה שלו.' && pages.capped.openingBrief === null, 'openingBrief: read (trimmed); none = null; not text = named');
     ok(problems.some(p => /facenospeech.*needs speech/.test(p)) && problems.some(p => /facebadid.*face\.avatarId/.test(p)), 'a face without speech, or with a bad avatar id, is named');
     ok(pages.faced.face && pages.faced.face.sandbox === true && pages.faced.face.maxSeconds === 120 && pages.faced.face.quality === 'high' && pages.faced.face.dailyStarts === 3 && pages.ido.face === null, 'face settings read (defaults: quality high); no face = null');
@@ -780,9 +785,37 @@ const talkerTurn = tokens => [
     speech.allowance.reset(); proactive.saved.clear();
     global.fetch = realFetch;
 
+    section('M  notes (/note)');
+    const tp = config.page('textonly');
+    ok(tp.notify && tp.notify.to.join(',') === 'noa@lybi.ai,hila@freeda.ai' && tp.notify.subject === 'עידו כתב' && tp.notify.dailyNotes === 2, 'notify: addresses and subject trimmed, dailyNotes read');
+    ok(config.page('ido').notify === null && config.pages().problems.some(p => /badnotify.*notify\.to/.test(p)), 'no notify = null; a bad address is named');
+    const note = async body => { const r = await fetch(`http://127.0.0.1:${port}/api/voice/note`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
+    mails.calls.length = 0;
+    ok((await note({ page: 'ido', visitorId: 'visitor-note-0001', text: 'היי' })).status === 404 && (await note({ page: 'nope', visitorId: 'visitor-note-0001', text: 'היי' })).status === 404, 'a page without notify, or no page: 404');
+    ok((await note({ page: 'textonly', visitorId: 'bad id', text: 'היי' })).status === 400, 'a bad visitor id: 400');
+    ok((await note({ page: 'textonly', visitorId: 'visitor-note-0001', text: '   ' })).status === 400 && (await note({ page: 'textonly', visitorId: 'visitor-note-0001', text: 'x'.repeat(2001) })).status === 400, 'empty or too long text: 400');
+    ok(mails.calls.length === 0, 'nothing refused was emailed');
+    const noted = await note({ page: 'textonly', visitorId: 'visitor-note-0001', text: '  תודה ליבי!  ', to: 'evil@x.com', subject: 'spam' });
+    const m = mails.calls[0] || {};
+    ok(noted.status === 200 && noted.json && noted.json.ok === true && mails.calls.length === 1, 'a note: 200, one email');
+    ok(m.to && m.to.join(',') === 'noa@lybi.ai,hila@freeda.ai' && m.subject === 'עידו כתב' && m.text === 'תודה ליבי!' && m.page === 'textonly' && m.visitor === 'visitor-note-0001', 'emailed as written (trimmed) to the config\'s addresses and subject only — never ones from the page');
+    await note({ page: 'textonly', visitorId: 'visitor-note-0001', text: 'שנייה' });
+    const over = await note({ page: 'textonly', visitorId: 'visitor-note-0001', text: 'שלישית' });
+    ok(over.status === 429 && over.json.reason === 'limit' && mails.calls.length === 2, 'over the visitor\'s daily cap: 429, not emailed');
+    ok((await note({ page: 'textonly', visitorId: 'visitor-note-0002', text: 'אחר' })).status === 200, 'another visitor has his own cap');
+    const notes = require(path.join(ROOT, 'voiceChannel/route'))._internals.notes; // the cap's counter
+    notes.reset();
+    let pageCap = 0;
+    for (let i = 0; i < 201; i++) if ((await note({ page: 'textonly', visitorId: `visitor-flood-${String(i).padStart(4, '0')}`, text: 'x' })).status === 200) pageCap++;
+    ok(pageCap === 200, 'the page\'s daily cap holds across visitors (200)', String(pageCap));
+    notes.reset(); mails.fail = true;
+    const failed = await note({ page: 'textonly', visitorId: 'visitor-note-0003', text: 'היי' });
+    ok(failed.status === 502 && !JSON.stringify(failed.json).includes('smtp'), 'a failed email: 502, no detail to the page');
+    mails.fail = false; notes.reset();
+
     section('G  doors and mount');
     const manifest = fs.readFileSync(path.join(ROOT, 'access/manifest.js'), 'utf8');
-    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/opening', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']", "['POST', '/api/voice/face/start', 'public']", "['POST', '/api/voice/face/interrupt', 'public']", "['POST', '/api/voice/face/stop', 'public']"]) {
+    for (const rule of ["['POST', '/api/voice/chat', 'public']", "['POST', '/api/voice/note', 'public']", "['GET', '/api/voice/chat/history', 'public']", "['POST', '/api/voice/speak', 'public']", "['POST', '/api/voice/opening', 'public']", "['POST', '/api/voice/llm/**', 'public']", "['GET', '/api/voice/pages/:x', 'public']", "['POST', '/api/voice/session', 'public']", "['POST', '/api/voice/session/stop', 'public']", "['POST', '/api/voice/face/start', 'public']", "['POST', '/api/voice/face/interrupt', 'public']", "['POST', '/api/voice/face/stop', 'public']"]) {
       ok(manifest.includes(rule), `door: ${rule}`);
     }
     const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');

@@ -29,6 +29,9 @@
  *     }
  *   No "speech" (or no ELEVENLABS_API_KEY) = answers are written only.
  *   "face" needs "speech" (it shows the same voice) and LIVEAVATAR_API_KEY.
+ *   "notify": { "to": ["a@x.com"], "subject": "...", "dailyNotes": 30 }
+ *                      what the visitor writes on the page (POST /note) is emailed to `to`;
+ *                      no notify = notes are off. dailyNotes: per visitor per day.
  *   A page is a public name (it is in the page's own code); everything that
  *   costs money or names a key stays here.
  */
@@ -36,6 +39,8 @@
 const PROVIDERS = ['elevenlabs', 'liveavatar'];
 const DEFAULT_DAILY_ANSWERS = 30;
 const FACE_QUALITY = ['very_high', 'high', 'medium', 'low'];
+const EMAIL = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[A-Za-z]{2,}$/;
+const DEFAULT_DAILY_NOTES = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function secret() {
@@ -102,10 +107,23 @@ function pages() {
       if (typeof p.openingBrief !== 'string' || !p.openingBrief.trim() || p.openingBrief.length > 1000) { problems.push(`page "${name}": openingBrief is text, 1–1000 characters`); continue; }
       openingBrief = p.openingBrief.trim();
     }
+    // What the visitor writes on the page, emailed (POST /note): only to the addresses set here.
+    let notify = null;
+    if (p.notify !== undefined && p.notify !== null) {
+      const n = p.notify;
+      const to = n && Array.isArray(n.to) ? n.to.map(a => String(a || '').trim()).filter(Boolean) : [];
+      if (!to.length || to.some(a => !EMAIL.test(a))) { problems.push(`page "${name}": notify.to is a list of email addresses`); continue; }
+      notify = {
+        to,
+        subject: typeof n.subject === 'string' && n.subject.trim() ? n.subject.trim().slice(0, 150) : `A message from the "${name}" page`,
+        dailyNotes: Number.isInteger(n.dailyNotes) && n.dailyNotes > 0 ? n.dailyNotes : DEFAULT_DAILY_NOTES,
+      };
+    }
     out[name] = {
       name,
       slug: p.slug,
       openingBrief,
+      notify,
       speech,
       face,
       provider,

@@ -120,6 +120,19 @@ POST /api/voice/face/stop      { page, visitorId, face } → POST /v1/sessions/s
 - **Plans (2026-12-17).** Free: 10 credits a month, 2-minute sessions, a watermark, no custom avatars. Essential ($99/month): 1,100 credits, 20-minute sessions, no watermark, 1 custom avatar at 720p. A photo avatar: `POST /v1-alpha/avatars/image` (16:9 or 9:16, short side ≥ 1080 px), poll `GET /v1/avatars/{id}` until `ACTIVE`.
 - **The page.** `aspect-react-client/public/lybi-site/ido/heygen.js` (`/lybi/for-ido?face=heygen`), with `vendor/livekit-client.umd.js`.
 
+## Notes (`/note`, `notify`)
+
+What the visitor writes on the page is emailed as written. No agent, no reply (#1098, Ido's page since 2026-12-19).
+
+```
+POST /api/voice/note  JSON { page, visitorId, text }   → { ok: true }
+```
+
+- **Config.** `"notify": { "to": ["hila@freeda.ai", "noa@lybi.ai"], "subject": "...", "dailyNotes": 30 }` on the page. No `notify` = 404. The addresses and the subject come only from here, never from the page.
+- **Sent by** the server's Gmail (`GMAIL_USER` / `GMAIL_APP_PASSWORD`, `services/email.service.js` → `sendPageNoteEmail`), one email per sent message, with the time (Israel) and the visitor id.
+- **Caps.** `dailyNotes` per visitor and 200 per page per UTC day (in memory, per instance): over it 429, not emailed. Text 1–2000 characters.
+- **A failed email** → 502 and an Error Center entry (area voice, detail `note email`). The page says nothing to the visitor.
+
 ## Setting up the ElevenLabs Agent (once, in its dashboard)
 
 1. **LLM.** Choose Custom LLM:

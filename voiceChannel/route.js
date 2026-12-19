@@ -15,6 +15,8 @@
  *                            visitor, SPOKEN (audio events) — never any other text; counts in the daily cap
  *   POST /opening            public: { page, visitorId, face? } → the agent opens the conversation (it speaks first,
  *                            once per visitor; later presses replay that saved opening), written + SPOKEN
+ *   POST /note               public: { page, visitorId, text } → what the visitor wrote, emailed to the page's
+ *                            notify.to (no agent, no reply); per visitor and per page daily caps
  *   GET  /chat/history       public: ?page=&visitorId= → the conversation so far
  *   POST /face/start         public: { page, visitorId } → a live face (avatar.js): the room to watch + a ticket;
  *                            /chat and /speak given { face: ticket } send the spoken answer to the face instead
@@ -176,6 +178,44 @@ router.get('/pages/:page', (req, res) => {
 });
 
 const MAX_TEXT = 2000;
+
+// ── a note: what the visitor wrote, emailed to the page's notify.to (no agent) ──
+// Per visitor: notify.dailyNotes a day; per page: PAGE_NOTES a day (an open door must not flood a mailbox).
+const PAGE_NOTES = 200;
+const notes = {
+  used: new Map(),
+  day: null,
+  take(page, visitor, limit) {
+    const day = new Date().toISOString().slice(0, 10);
+    if (day !== this.day) { this.used.clear(); this.day = day; }
+    const mine = `${page}:${visitor}`, all = `${page}:*`;
+    const n = this.used.get(mine) || 0, total = this.used.get(all) || 0;
+    if (n >= limit || total >= PAGE_NOTES) return false;
+    this.used.set(mine, n + 1); this.used.set(all, total + 1);
+    return true;
+  },
+  reset() { this.used.clear(); this.day = null; },
+};
+router.post('/note', async (req, res) => {
+  const { page: pageName, visitorId, text } = req.body || {};
+  const page = config.page(pageName);
+  if (!page || !page.notify) return res.status(404).json({ error: 'No notes on this page.' });
+  const visitor = conversation.cleanVisitorId(visitorId);
+  if (!visitor) return res.status(400).json({ error: 'visitorId: 8–64 letters, digits, - or _' });
+  const words = typeof text === 'string' ? text.trim() : '';
+  if (!words) return res.status(400).json({ error: 'text is empty' });
+  if (words.length > MAX_TEXT) return res.status(400).json({ error: `text is longer than ${MAX_TEXT} characters` });
+  if (!notes.take(page.name, visitor, page.notify.dailyNotes)) return res.status(429).json({ error: 'Too many notes today.', reason: 'limit' });
+  try {
+    await require('../services/email.service').sendPageNoteEmail({ to: page.notify.to, subject: page.notify.subject, page: page.name, text: words, visitor });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[voice] note email failed:', err.message);
+    record(err, `note email (${page.name})`);
+    res.status(502).json({ error: 'Could not send the note.' });
+  }
+});
+
 const MAX_AUDIO = 8 * 1024 * 1024;          // a spoken message of a few minutes
 const NOT_HEARD = 'לא הצלחתי להבין את ההקלטה. אפשר לנסות שוב או לכתוב הודעה.';
 
@@ -584,4 +624,4 @@ router.post('/session/stop', async (req, res) => {
 });
 
 module.exports = router;
-module.exports._internals = { lastUserText, sessionFrom, sameSecret, secretFrom };
+module.exports._internals = { lastUserText, sessionFrom, sameSecret, secretFrom, notes };

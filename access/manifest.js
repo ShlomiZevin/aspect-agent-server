@@ -111,6 +111,7 @@ const RULES = [
   ['POST', '/api/voice/llm/**', 'public'],
   ['GET', '/api/voice/pages/:x', 'public'],
   ['POST', '/api/voice/chat', 'public'],
+  ['POST', '/api/voice/note', 'public'],
   ['GET', '/api/voice/chat/history', 'public'],
   ['POST', '/api/voice/speak', 'public'],
   ['POST', '/api/voice/opening', 'public'],
