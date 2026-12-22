@@ -40,8 +40,15 @@ He sends a whole package (zip). Diff its `server/src` and `web/src` against his 
 and apply only that diff here, so everything in the list above survives. His packages so far:
 7.12.2026 (the port) and 13.12.2026 — partners (sales channels) on customers, hour reports and
 profitability; a lead's next step, "✓ בוצע" and activity log; the sortable, filterable customers
-table. Each new Drizzle migration of his becomes a numbered one in `db/migrations/`, and new
-endpoints go into the guide in `mcp.js`.
+table; and 22.12.2026 (`aspect-ai-full-code.zip`) — the employee card: add and edit department,
+direct manager, weekly hours, job %, skills and hourly cost (no migration; his `deploy/` scripts are
+for his own hosting and are not used here). Each new Drizzle migration of his becomes a numbered one
+in `db/migrations/`, and new endpoints go into the guide in `mcp.js`.
+
+**His `prototype/` folder is NOT the product.** It is the old browser-only demo (data in the browser),
+kept for comparison and for exporting its data. Screens he sees only there — e.g. its "הגדרות" page
+with Excel import and customer delete — were never in his `web/` code. When he says something is
+missing, check which one he is looking at (the prototype's menu ends with "אב-טיפוס · נתוני דמו").
 
 ## Setting it up
 

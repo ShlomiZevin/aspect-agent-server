@@ -117,7 +117,8 @@ Changing (POST = new, PATCH = change some fields, DELETE = remove)
   stage: בתהליך בירור צרכים | פגישה ראשונית | הדגמת מערכת | אפיון ראשוני | הועברה הצעת מחיר | משא ומתן | זכייה | הפסד
 - POST /sales/quotations {opportunityId?, items: [{desc, qty, price, recurring}], notes?}        PATCH /sales/quotations/<id> {items?, notes?, status?: טיוטה|נשלחה|אושרה|נדחתה}
   POST /sales/quotations/<id>/version — a new version        /approve — approve it        /convert — turn the won quote into a customer + project
-- POST /admin/people {name, email, title?, systemRole?, password?} — a new person with a login; the answer holds the password ONCE
+- POST /admin/people {name, email, title?, systemRole?, password?, department?, managerId?, startDate?, hoursPerWeek?, fte? 1-100, skills?: [..], costPerHour?, billRate?} — a new person with a login; the answer holds the password ONCE. Cost and billRate need finance permission
+- PATCH /admin/employees/<employeeId> {name?, title?, department?, managerId?, startDate?, hoursPerWeek?, fte?, skills?, systemRole?, costPerHour?, billRate?} — edit a person's card; a new cost applies from today on. The email cannot change (it is the sign-in)
   systemRole: ceo | admin | dept | pm | emp | finance | sales
 - PATCH /admin/users/<id> {active?: false|true, systemRole?, extraPermissions?, deniedPermissions?}        POST /admin/users/<id>/password {password?} — a new password (shown once)
 - POST /admin/partners {name}        PATCH /admin/partners/<id> {name?, isDirect?: true = the default channel}        DELETE /admin/partners/<id> — its customers move to the default channel
