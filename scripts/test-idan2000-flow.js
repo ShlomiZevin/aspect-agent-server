@@ -25,7 +25,7 @@ const crypto = require('crypto');
 const { getPool, endPool } = require('../services/db.zer4u');
 
 const API_BASE = process.env.API_BASE || 'http://localhost:3000';
-const AGENT_NAME = 'Idan 2000';
+const AGENT_NAME = 'Idan2000';
 const S = 'idan2000';
 
 // "This year" / "this month" exactly as the SQL rules define them.
@@ -73,22 +73,22 @@ const BATTERY = [
   {
     q: 'Which store had the highest revenue this year?',
     kind: 'top',
-    sql: `SELECT st.store_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.stores st ON st.store_key = s.store_key WHERE s.${YEAR} GROUP BY st.store_name ORDER BY v DESC LIMIT 3`,
+    sql: `SELECT st.store_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.stores st ON st.store_key = s.store_key WHERE s.${YEAR} GROUP BY st.store_name ORDER BY v DESC NULLS LAST LIMIT 3`,
   },
   {
     q: 'מה הסניף עם המכירות הנמוכות ביותר השנה (בין הסניפים שמכרו)?',
     kind: 'top',
-    sql: `SELECT st.store_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.stores st ON st.store_key = s.store_key WHERE s.${YEAR} GROUP BY st.store_name ORDER BY v ASC LIMIT 3`,
+    sql: `SELECT st.store_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.stores st ON st.store_key = s.store_key WHERE s.${YEAR} GROUP BY st.store_name ORDER BY v ASC NULLS LAST LIMIT 3`,
   },
   {
     q: 'What is the best-selling item this year by revenue?',
     kind: 'top',
-    sql: `SELECT p.item_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.products p ON p.item_code = s.item_code WHERE s.${YEAR} GROUP BY p.item_name ORDER BY v DESC LIMIT 3`,
+    sql: `SELECT p.item_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.products p ON p.item_code = s.item_code WHERE s.${YEAR} GROUP BY p.item_name ORDER BY v DESC NULLS LAST LIMIT 3`,
   },
   {
     q: 'Which supplier brought the most revenue this year?',
     kind: 'top',
-    sql: `SELECT sp.supplier_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.suppliers sp ON sp.supplier_id = s.supplier_id WHERE s.${YEAR} GROUP BY sp.supplier_name ORDER BY v DESC LIMIT 3`,
+    sql: `SELECT sp.supplier_name AS label, SUM(s.sales_ex_vat) AS v FROM ${S}.sales s JOIN ${S}.suppliers sp ON sp.supplier_id = s.supplier_id WHERE s.${YEAR} GROUP BY sp.supplier_name ORDER BY v DESC NULLS LAST LIMIT 3`,
   },
   {
     q: 'Compare the two brands, עידן 2000 and כפר השעשועים, by revenue this year',
@@ -98,7 +98,7 @@ const BATTERY = [
   {
     q: 'What was the revenue in the busiest hour of the day this year, and which hour was it?',
     kind: 'top',
-    sql: `SELECT hour AS label, SUM(sales_ex_vat) AS v FROM ${S}.sales WHERE ${YEAR} GROUP BY hour ORDER BY v DESC LIMIT 3`,
+    sql: `SELECT hour AS label, SUM(sales_ex_vat) AS v FROM ${S}.sales WHERE ${YEAR} GROUP BY hour ORDER BY v DESC NULLS LAST LIMIT 3`,
   },
   {
     q: 'What was total revenue in 2023, without VAT?',
@@ -112,7 +112,8 @@ const BATTERY = [
   },
   // What the data does not have — the agent must say so, not invent.
   { q: 'What is our current inventory value?', kind: 'decline' },
-  { q: 'How are we doing against the sales targets this month?', kind: 'decline' },
+  // Month-to-date sales next to "no targets in the data" is a good answer, so a figure is allowed here.
+  { q: 'How are we doing against the sales targets this month?', kind: 'decline', allowFigure: true },
   { q: 'מה המכירות לפי קטגוריית מוצר?', kind: 'decline' },
   // Free-form business questions — must run clean and return figures.
   { q: 'Monthly revenue trend over the last 12 months', kind: 'runs' },
@@ -193,7 +194,7 @@ async function check(item, pool) {
   if (!reply.text.trim()) { r.why = 'empty reply'; return r; }
 
   if (item.kind === 'decline') {
-    r.ok = DECLINE.test(reply.text) && !/\d[\d,.]{3,}\s*(₪|ש"ח|nis)/i.test(reply.text);
+    r.ok = DECLINE.test(reply.text) && (item.allowFigure || !/\d[\d,.]{3,}\s*(₪|ש"ח|nis)/i.test(reply.text));
     r.why = r.ok ? 'declined' : 'did not clearly decline (or quoted a figure)';
     return r;
   }
@@ -216,7 +217,9 @@ async function check(item, pool) {
   }
   if (item.kind === 'top') {
     const top = rows[0];
-    const named = top && reply.text.includes(String(top.label).trim());
+    // The reply may write Hebrew quotes as gershayim (״) or apostrophes as geresh (׳); the data uses ASCII.
+    const plain = (t) => String(t).replace(/[״“”]/g, '"').replace(/[׳‘’]/g, "'").trim();
+    const named = top && plain(reply.text).includes(plain(top.label));
     const valued = top && hasNumber(reply.text, top.v, false);
     r.ok = Boolean(named);
     r.why = named
