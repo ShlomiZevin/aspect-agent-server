@@ -78,7 +78,9 @@ Dates are YYYY-MM-DD, months YYYY-MM. Text values are Hebrew and must be sent ex
 
 Reading (GET)
 - /me — who I am and my permissions
-- /dashboard/cockpit — management dashboard (KPIs, risks)        /portal — my own page (my tasks, hours, notifications)
+- /dashboard/cockpit?dept=<department name>&emp=<employee id> — management dashboard: header counts, hours this week / last week / month per person (dept/emp narrow the hours part),
+  active projects with budget burn and next milestone, the next 14 days, late tasks, money (finance), over-budget projects and hour banks, insights, sales reminders (sales)
+- /portal — my own page: all my open tasks most urgent first, alerts (late / due soon / missing hours / over estimate), my projects, my hours, what waits for my approval
 - /customers, /customers/<id>        /projects, /projects/<id>        /partners — the sales channels (who a customer came through)
 - /tasks?view=open|mine|team|late|critical|waiting_customer|waiting_management|unassigned|stale|done|all&customerId=&projectId=&ownerId=&priority=&status=&q=<text>
 - /tasks/<id> — with comments and history

@@ -15,49 +15,141 @@ const ACTIVE = (st) => !['הושלם', 'בוטל', 'מוקפא'].includes(st);
 const taskView = (snap, t) => ({ ...t, customer: snap.byId.cust.get(t.customerId ?? '')?.name, project: snap.byId.proj.get(t.projectId ?? '')?.name, owner: snap.byId.emp.get(t.ownerId ?? '')?.name, actualHours: m.r1(m.taskActual(snap, t.id)), late: m.isLate(t), lateDays: m.isLate(t) ? m.daysBetween(t.dueDate, m.today()) : 0 });
 const ops = Router();
 /* ---------- CEO cockpit (spec §9) ---------- */
+/** ?dept=<department name>&emp=<employee id> narrows the "שעות עובדים" section (KPIs, charts, table); the rest is company-wide. */
 ops.get('/dashboard/cockpit', h(async (req) => {
     const u = req.user;
     assert(can(u, 'ops.read.all'), 'דשבורד הנהלה');
     const { snap, sc, fin } = await ctx(u);
-    const open = sc.tasks().filter(m.isOpen), projects = sc.projects().filter(p => ACTIVE(p.status));
+    const sales = can(u, 'sales'), today = m.today();
+    const name = (id) => snap.byId.emp.get(id ?? '')?.name ?? null;
+    const open = sc.tasks().filter(m.isOpen), late = open.filter(m.isLate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1));
+    const projects = sc.projects().filter(p => ACTIVE(p.status)).sort((a, b) => ((a.endDate || '9') < (b.endDate || '9') ? -1 : 1));
     const months = m.lastMonths(4);
     const comp = m.compliance(snap, snap.employees);
     const prevM = months[months.length - 2];
+    /* ---- employee hours: company → department → employee ---- */
+    const ws = m.weekStart(today), lws = m.addDays(ws, -7), curM = today.slice(0, 7);
+    const staff = sc.employees().filter(e => e.active !== false);
+    const depts = [...new Set(staff.map(e => e.department).filter(Boolean))];
+    const emp = staff.find(e => e.id === String(req.query.emp ?? '')) ?? null;
+    const dept = emp ? (emp.department ?? '') : (depts.includes(String(req.query.dept ?? '')) ? String(req.query.dept) : '');
+    const lwComp = new Map(m.compliance(snap, staff, lws).map(c => [c.employeeId, c]));
+    const soFar = Math.min(5, m.workdays(ws, today));
+    const rowsAll = staff.map(e => {
+        const lw = lwComp.get(e.id);
+        return { employeeId: e.id, name: e.name, title: e.title, department: e.department,
+            week: m.r1(m.sum(snap.time.filter(t => t.employeeId === e.id && t.date >= ws && t.date <= m.addDays(ws, 6)), t => t.hours)), weekExpected: m.r1(e.hoursPerWeek * soFar / 5),
+            lastWeek: { complete: lw.complete, hours: m.r1(lw.hours), expected: lw.expected }, month: m.employeeMonth(snap, e, curM),
+            open: open.filter(t => t.ownerId === e.id).length, late: late.filter(t => t.ownerId === e.id).length, nextWeek: m.employeeLoad(snap, e, 2)[1] };
+    });
+    const missing = rowsAll.filter(r => !r.lastWeek.complete);
+    const pending = sc.timeEntries().filter(e => e.status === 'pending');
+    const rows = rowsAll.filter(r => (!dept || r.department === dept) && (!emp || r.employeeId === emp.id));
+    const ids = new Set(rows.map(r => r.employeeId));
+    const mine = snap.time.filter(t => ids.has(t.employeeId)), monthEnts = mine.filter(t => t.date.startsWith(curM));
+    const pendSel = pending.filter(t => ids.has(t.employeeId)), missSel = rows.filter(r => !r.lastWeek.complete);
+    const third = emp ? { kind: 'project', rows: m.hoursBy(monthEnts, t => (t.projectId ? snap.byId.proj.get(t.projectId)?.name ?? '—' : 'פעילות פנימית')) }
+        : dept ? { kind: 'employee', rows: rows.map(r => ({ label: r.name, hours: m.r1(r.month.hours), employeeId: r.employeeId })).sort((a, b) => b.hours - a.hours) }
+            : { kind: 'department', rows: depts.map(d => ({ label: d, hours: m.r1(m.sum(rows.filter(r => r.department === d), r => r.month.hours)), department: d })).sort((a, b) => b.hours - a.hours) };
+    const hours = {
+        week: [ws, m.addDays(ws, 6)], lastWeek: [lws, m.addDays(lws, 4)], month: curM, dept, emp: emp?.id ?? '', empName: emp?.name ?? null,
+        departments: depts, employees: staff.map(e => ({ id: e.id, name: e.name, department: e.department })),
+        kpis: { weekHours: m.r1(m.sum(rows, r => r.week)), weekExpected: m.r1(m.sum(rows, r => r.weekExpected)), lastWeekComplete: rows.length - missSel.length, lastWeekTotal: rows.length, lastWeekMissing: missSel.map(r => r.name.split(' ')[0]),
+            monthHours: m.r1(m.sum(rows, r => r.month.hours)), monthCapacity: m.r1(m.sum(rows, r => r.month.capacity)), monthBillable: m.r1(m.sum(rows, r => r.month.billable)), pending: pendSel.length, pendingHours: m.r1(m.sum(pendSel, t => t.hours)) },
+        weekly: Array.from({ length: 8 }, (_, i) => m.addDays(ws, -7 * (7 - i))).map(w => { const es = mine.filter(t => t.date >= w && t.date <= m.addDays(w, 6)); return { weekStart: w, billable: m.r1(m.sum(es.filter(t => t.billable), t => t.hours)), internal: m.r1(m.sum(es.filter(t => !t.billable), t => t.hours)) }; }),
+        byCustomer: m.hoursBy(monthEnts, t => snap.byId.cust.get(t.customerId)?.name ?? '—'), byType: m.hoursBy(monthEnts, t => t.activityType, 6), third, rows,
+        tasks: emp ? open.filter(t => t.ownerId === emp.id).map(t => taskView(snap, t)) : null,
+    };
+    /* ---- sales reminders (rows as GET /sales/leads, /sales/opportunities, /sales/quotations return them, for their dialogs) ---- */
+    let salesBox = null, opps;
+    if (sales) {
+        const [ls, acts, os, qs] = await Promise.all([db.select().from(s.leads), db.select().from(s.salesActivities), db.select().from(s.opportunities), db.select().from(s.quotations)]);
+        opps = os;
+        const OFF = ['זכייה', 'הפסד', 'מוקפא'], weekEnd = m.addDays(today, 7);
+        const leadReminders = ls.filter(l => !OFF.includes(l.status) && l.nextActionDue && l.nextActionDue <= weekEnd).sort((a, b) => (a.nextActionDue < b.nextActionDue ? -1 : 1))
+            .map(l => ({ ...l, activities: acts.filter(a => a.leadId === l.id).sort((a, b) => +a.at - +b.at), ownerName: name(l.ownerId) }));
+        const stalled = m.stalledOpps(os).map(o => ({ ...o, stalled: true }));
+        const quotesFollowUp = qs.filter(q => q.status === 'נשלחה' && q.date && m.daysBetween(q.date, today) >= 7).map(q => ({ ...q, sentDays: m.daysBetween(q.date, today), opportunity: os.find(o => o.id === q.opportunityId)?.name ?? null }));
+        salesBox = { weekEnd, leadReminders, noNextAction: ls.filter(l => !OFF.includes(l.status) && !l.nextAction && !l.nextActionType).map(l => ({ id: l.id, company: l.company })), stalled, quotesFollowUp,
+            reminders: leadReminders.filter(l => l.nextActionDue <= today).length + stalled.length + quotesFollowUp.length };
+    }
+    /* ---- money (finance only): gross profit on customer work ---- */
+    let finance = null;
+    if (fin) {
+        const internal = new Set(snap.customers.filter(c => c.isInternal).map(c => c.id));
+        const revenue = m.sum(snap.revenue, r => r.amount), cost = m.sum(snap.time.filter(t => !internal.has(t.customerId)), t => t.hours * (snap.byId.emp.get(t.employeeId)?.cost ?? 0));
+        const byPartner = new Map();
+        snap.revenue.forEach(r => { const k = snap.byId.cust.get(r.customerId)?.partner ?? 'ללא שותף'; byPartner.set(k, (byPartner.get(k) || 0) + r.amount); });
+        const revMonths = snap.revenue.map(r => r.month).sort();
+        finance = { revenue, cost, grossProfit: revenue - cost, grossMargin: revenue ? (revenue - cost) / revenue : null, period: revMonths.length ? [revMonths[0], revMonths[revMonths.length - 1]] : null,
+            unbilledHours: m.r1(m.sum(snap.time.filter(t => !t.billable && !internal.has(t.customerId) && t.date.startsWith(curM)), t => t.hours)),
+            byPartner: [...byPartner].map(([partner, amount]) => ({ partner, amount })).sort((a, b) => b.amount - a.amount),
+            lowMargin: sc.projects().filter(p => !internal.has(p.customerId)).map(p => ({ p, pr: m.projectProfit(snap, p) })).filter(x => x.pr.revenue && x.pr.margin < 0.25).sort((a, b) => a.pr.margin - b.pr.margin)
+                .map(({ p, pr }) => ({ id: p.id, name: p.name, revenue: pr.revenue, cost: pr.cost, margin: pr.margin })) };
+    }
+    const projRows = projects.map(p => { const pr = m.projectProfit(snap, p), nm = p.milestones.find(x => !x.done);
+        return { id: p.id, name: p.name, customer: snap.byId.cust.get(p.customerId)?.name ?? null, pm: name(p.pmId), status: p.status, progress: p.progress, startDate: p.startDate, endDate: p.endDate,
+            hours: m.r1(pr.hours), hoursBudget: p.hoursBudget, nextMilestone: nm ? { name: nm.name, dueDate: nm.dueDate } : null, milestones: p.milestones.map(x => ({ id: x.id, name: x.name, dueDate: x.dueDate, done: x.done })), risks: m.projectRisks(snap, p, fin) }; });
     return {
-        today: m.today(),
+        today,
         kpis: {
-            activeProjects: projects.length, projectsAtRisk: projects.filter(p => m.projectRisks(snap, p, fin).length).length,
-            openTasks: open.length, lateTasks: open.filter(m.isLate).length, criticalTasks: open.filter(t => t.priority === 'קריטית').length,
+            activeProjects: projects.length, projectsAtRisk: projRows.filter(p => p.risks.length).length,
+            openTasks: open.length, lateTasks: late.length, criticalTasks: open.filter(t => t.priority === 'קריטית').length,
             waitingManagement: open.filter(t => t.status === 'ממתינה להחלטת הנהלה').length,
             timesheetCompletion: comp.filter(c => c.complete).length / comp.length,
+            missingTimesheets: missing.length, pendingApprovals: pending.length, pendingHours: m.r1(m.sum(pending, t => t.hours)), salesReminders: salesBox ? salesBox.reminders : null,
             ...(fin ? { revenuePrevMonth: m.sum(snap.revenue.filter(r => r.month === prevM), r => r.amount), mrr: m.mrr(snap), arr: m.mrr(snap) * 12 } : {}),
         },
+        /** who "שליחת תזכורת דיווח" goes to (POST /time/remind {employeeIds}): last week incomplete, whole company in scope */
+        remind: { employeeIds: missing.map(r => r.employeeId), names: missing.map(r => r.name) },
         revenueByMonth: fin ? months.map(mo => ({ month: mo, recurring: m.sum(snap.revenue.filter(r => r.month === mo && r.kind === 'חוזרת'), r => r.amount), other: m.sum(snap.revenue.filter(r => r.month === mo && r.kind !== 'חוזרת'), r => r.amount) })) : null,
         hoursByMonth: months.map(mo => ({ month: mo, billable: m.sum(snap.time.filter(e => e.date.startsWith(mo) && e.billable), e => e.hours), internal: m.sum(snap.time.filter(e => e.date.startsWith(mo) && !e.billable), e => e.hours) })),
         utilization: snap.employees.filter(e => ['emp', 'pm'].includes(e.role)).map(e => ({ employeeId: e.id, name: e.name, ...m.employeeMonth(snap, e, prevM) })),
-        riskProjects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, risks: m.projectRisks(snap, p, fin) })).filter(p => p.risks.length),
+        riskProjects: projRows.filter(p => p.risks.length).map(p => ({ id: p.id, name: p.name, status: p.status, risks: p.risks })),
+        hours,
+        projects: projRows,
         commitments: m.upcomingCommitments(snap, sc),
-        insights: m.insights(snap, sc, fin, can(u, 'sales')),
+        upcoming: m.upcomingCommitments(snap, sc, 14, { overdue: true, owner: true }),
+        lateTasks: late.slice(0, 8).map(t => taskView(snap, t)),
+        finance,
+        overBudget: projRows.filter(p => p.hoursBudget && p.hours > p.hoursBudget).map(p => ({ id: p.id, name: p.name, hours: p.hours, hoursBudget: p.hoursBudget, ratio: p.hours / p.hoursBudget })),
+        banks: sc.customers().map(c => ({ c, b: m.bankUsage(snap, c) })).filter(x => x.b && x.b.ratio > 0.85).map(({ c, b }) => ({ id: c.id, name: c.name, used: m.r1(b.used), bank: b.bank, ratio: b.ratio })),
+        insights: m.insights(snap, sc, fin, sales, { canApprove: can(u, 'time.approve'), opps }),
         waitingManagement: open.filter(t => t.status === 'ממתינה להחלטת הנהלה').map(t => taskView(snap, t)),
+        sales: salesBox,
     };
 }));
 /* ---------- personal portal (spec §8) ---------- */
+const dShort = (d) => { const [y, mo, dd] = d.split('-'); return `${+dd}.${+mo}.${y.slice(2)}`; };
 ops.get('/portal', h(async (req) => {
     const u = req.user;
     const { snap, sc } = await ctx(u);
     const me = snap.byId.emp.get(u.employeeId);
     const mine = snap.tasks.filter(t => (t.ownerId === u.employeeId || t.participants.includes(u.employeeId)) && m.isOpen(t));
-    const week = m.addDays(m.today(), 7);
+    const today = m.today(), week = m.addDays(today, 7);
     const notifications = await db.select().from(s.notifications).where(and(eq(s.notifications.employeeId, u.employeeId), eq(s.notifications.read, false))).orderBy(desc(s.notifications.createdAt)).limit(20);
+    const lastWeek = m.compliance(snap, [me])[0];
+    const late = mine.filter(m.isLate).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1));
+    const approvals = can(u, 'time.approve') ? sc.timeEntries().filter(e => e.status === 'pending' && sc.canApproveTime(e) && e.employeeId !== u.employeeId) : [];
+    // ⏰ late · 📅 due within 2 days · 🕒 last week's report missing · ⚠️ over the hour estimate (computed; notifications come on top)
+    const alerts = [
+        ...late.map(t => ({ kind: 'late', icon: '⏰', text: `"${t.title}" באיחור של ${m.daysBetween(t.dueDate, today)} ימים`, taskId: t.id })),
+        ...mine.filter(t => t.dueDate && t.dueDate >= today && t.dueDate <= m.addDays(today, 2)).sort((a, b) => (a.dueDate < b.dueDate ? -1 : 1)).map(t => ({ kind: 'due', icon: '📅', text: `"${t.title}" ליעד ${t.dueDate === today ? 'היום' : `ב-${dShort(t.dueDate)}`}`, taskId: t.id })),
+        ...(lastWeek.complete ? [] : [{ kind: 'timesheet', icon: '🕒', text: `דיווח השעות לשבוע שעבר חסר (${m.r1(lastWeek.hours)}/${lastWeek.expected})`, link: '/time' }]),
+        ...mine.filter(t => t.estimateHours && m.taskActual(snap, t.id) > t.estimateHours).map(t => ({ kind: 'over_estimate', icon: '⚠️', text: `חריגה מהערכת שעות ב"${t.title}"`, taskId: t.id })),
+    ];
     return {
         me: { id: me.id, name: me.name, title: me.title, role: u.role },
-        today: mine.filter(t => (t.dueDate && t.dueDate <= m.today()) || t.status === 'בביצוע').map(t => taskView(snap, t)),
-        week: mine.filter(t => t.dueDate && t.dueDate > m.today() && t.dueDate <= week).map(t => taskView(snap, t)),
-        late: mine.filter(m.isLate).map(t => taskView(snap, t)),
-        projects: snap.projects.filter(p => p.pmId === u.employeeId || p.team.includes(u.employeeId)).map(p => ({ id: p.id, name: p.name, progress: p.progress, role: p.pmId === u.employeeId ? 'pm' : 'member' })),
-        month: m.employeeMonth(snap, me, m.today().slice(0, 7)),
-        lastWeek: m.compliance(snap, [me])[0],
-        pendingApprovals: can(u, 'time.approve') ? sc.timeEntries().filter(e => e.status === 'pending' && sc.canApproveTime(e) && e.employeeId !== u.employeeId).length : 0,
+        today: mine.filter(t => (t.dueDate && t.dueDate <= today) || t.status === 'בביצוע').map(t => taskView(snap, t)),
+        week: mine.filter(t => t.dueDate && t.dueDate > today && t.dueDate <= week).map(t => taskView(snap, t)),
+        late: late.map(t => taskView(snap, t)),
+        /** all my open tasks, most urgent first (late → priority → due date): "סדרי עדיפויות מומלצים" shows the top 5 */
+        open: [...mine].sort((a, b) => m.taskUrgency(a) - m.taskUrgency(b)).map(t => taskView(snap, t)),
+        projects: snap.projects.filter(p => p.pmId === u.employeeId || p.team.includes(u.employeeId)).map(p => ({ id: p.id, name: p.name, customer: snap.byId.cust.get(p.customerId)?.name ?? null, progress: p.progress, role: p.pmId === u.employeeId ? 'pm' : 'member' })),
+        month: m.employeeMonth(snap, me, today.slice(0, 7)),
+        lastWeek,
+        pendingApprovals: approvals.length, pendingHours: m.r1(m.sum(approvals, e => e.hours)),
+        alerts,
         notifications,
     };
 }));
