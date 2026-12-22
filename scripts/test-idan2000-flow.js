@@ -147,7 +147,7 @@ function hasNumber(text, truth, isPct) {
   return numbersIn(text).some(n => (isPct ? Math.abs(n - t) <= 0.15 : near(n, t, 0.006)));
 }
 
-const DECLINE = /(not (available|included|contain|in the data|tracked)|no data|does ?n[o']t (have|contain|include)|there is no|isn't (available|in)|cannot|can't|אין (נתונים|מידע|בנתונים|לי)|לא (קיים|קיימ|כלול|זמינ|מופיע)|הנתונים אינם|אינו(ת)? (קיים|כלול))/i;
+const DECLINE = /(not (available|included|contain|in the data|tracked)|no data|does ?n[o']t (have|contain|include)|there (is|are) no|isn't (available|in)|cannot|can't|אין (נתונים|מידע|בנתונים|לי)|בנתונים אין|אי.?אפשר|לא (קיים|קיימ|כלול|זמינ|מופיע)|הנתונים אינם|אינו(ת)? (קיים|כלול))/i;
 
 // ── chat ──────────────────────────────────────────────────────────────────────
 
