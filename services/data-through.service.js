@@ -37,6 +37,7 @@ const KNOWN_FACT_TABLES = {
   // "data from" date at all.
   superhist: 'orders',
   bigud: 'facts',
+  idan2000: 'sales',
   // The real-estate developer demo (synthetic, seeded): leads are the freshest
   // fact — one arrives most days, deals only a few times a month.
   realestate: 'leads',

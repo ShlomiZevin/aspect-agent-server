@@ -1189,6 +1189,136 @@
       "general"
     ]
   },
+  "idan2000": {
+    "quickQuestions": [
+      {
+        "icon": "💰",
+        "text": "Revenue & Profit",
+        "question": "What are total sales revenue, gross profit and margin this year?",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "הכנסות ורווח",
+            "question": "מה סך ההכנסות, הרווח הגולמי ושיעור הרווח השנה?"
+          }
+        }
+      },
+      {
+        "icon": "🧸",
+        "text": "Top Items",
+        "question": "Top 10 best-selling items this year by quantity and revenue",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "פריטים מובילים",
+            "question": "טופ 10 פריטים נמכרים השנה לפי כמות והכנסות"
+          }
+        }
+      },
+      {
+        "icon": "🏪",
+        "text": "Top Stores",
+        "question": "Top 10 stores by revenue this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סניפים מובילים",
+            "question": "טופ 10 סניפים לפי הכנסות השנה"
+          }
+        }
+      },
+      {
+        "icon": "🚚",
+        "text": "Suppliers",
+        "question": "Top 10 suppliers by revenue and margin this year",
+        "category": "inventory",
+        "i18n": {
+          "he": {
+            "text": "ספקים",
+            "question": "טופ 10 ספקים לפי הכנסות ושיעור רווח השנה"
+          }
+        }
+      },
+      {
+        "icon": "📈",
+        "text": "Monthly Trend",
+        "question": "Monthly sales revenue trend over the last 12 months, compared with the same months a year earlier",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "מגמה חודשית",
+            "question": "מגמת הכנסות חודשית ב-12 החודשים האחרונים, בהשוואה לאותם חודשים בשנה הקודמת"
+          }
+        }
+      },
+      {
+        "icon": "🛒",
+        "text": "Average Basket",
+        "question": "Number of receipts and average basket value this month",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "סל ממוצע",
+            "question": "מספר קבלות וסל ממוצע החודש"
+          }
+        }
+      },
+      {
+        "icon": "🕒",
+        "text": "Busy Hours",
+        "question": "Sales revenue and receipts by hour of the day this year",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "שעות עמוסות",
+            "question": "הכנסות וקבלות לפי שעה ביום השנה"
+          }
+        }
+      },
+      {
+        "icon": "↩️",
+        "text": "Returns",
+        "question": "Returns this year: units and value returned, by store",
+        "category": "sales",
+        "i18n": {
+          "he": {
+            "text": "החזרות",
+            "question": "החזרות השנה: כמות וערך שהוחזרו, לפי סניף"
+          }
+        }
+      }
+    ],
+    "chatCategories": [
+      {
+        "id": "sales",
+        "title": "Sales & profitability",
+        "i18n": {
+          "he": {
+            "title": "מכירות ורווחיות"
+          }
+        }
+      },
+      {
+        "id": "inventory",
+        "title": "Inventory",
+        "i18n": {
+          "he": {
+            "title": "מלאי"
+          }
+        }
+      }
+    ],
+    "worlds": [
+      "sales",
+      "sales",
+      "sales",
+      "inventory",
+      "sales",
+      "sales",
+      "sales",
+      "sales"
+    ]
+  },
   "aspect": {
     "quickQuestions": [
       {

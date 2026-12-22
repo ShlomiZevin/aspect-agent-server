@@ -27,6 +27,7 @@ const zolstock = require('../../services/db.zolstock');
 const tevanaot = require('../../services/db.tevanaot');
 const superhist = require('../../services/db.superhist');
 const bigud = require('../../services/db.bigud');
+const idan2000 = require('../../services/db.idan2000');
 const aspect = require('../../services/db.aspect');
 const realestate = require('../../services/db.realestate');
 
@@ -281,6 +282,34 @@ const REGISTRY = {
       'Main risks for the next 6 months',
       'Which stores will miss this month\'s target',
       'Which category has the steepest revenue decline',
+    ],
+  },
+  idan2000: {
+    id: 'idan2000',
+    about: 'Toy store chain (two brands, 35 stores). Sales, items, stores, suppliers and hours.',
+    schemaName: 'idan2000',
+    getPool: idan2000.getPool,
+    defaultMeta: {
+      name: 'Idan 2000',
+      description: 'AI-powered business intelligence for עידן 2000, a toy store chain — sales, profit, stores, items, suppliers.',
+      logoText: 'ID',
+      gradientFrom: '#1D4ED8',
+      gradientTo: '#F59E0B',
+    },
+    defaultBrandLabel: 'עידן 2000, a toy store chain',
+    // Task #130. The how-to lives in services/schema-rules/idan2000.rules.js;
+    // this says what can be asked.
+    defaultDataModelDescription: 'one sales table with a row per receipt line (about 8.8M lines, 2021 to now) pre-aggregated into materialized views by day (mv_sales_daily), day x store (mv_sales_daily_store), day x item (mv_sales_daily_item), day x supplier (mv_sales_daily_supplier) and day x store x hour (mv_sales_hourly), joined to products (code and name only), suppliers and stores (35 stores in two brands, עידן 2000 and כפר השעשועים). Measures: revenue ex VAT and incl. VAT, gross profit, cost of goods, margin %, units sold, receipts, average basket, items per receipt, returns (negative lines, already netted). Dimensions: date (day/week/month/quarter/year), hour of day, store, brand, item, supplier, promotion, seller. IMPORTANT: there is no inventory or stock, no targets, no purchase orders, no item categories or brands and no customer identities or loyalty club in the data. A supplier is recorded on only about 38% of sales lines, so supplier totals are a part of sales. A product group (e.g. LEGO) can only be found by matching the item name.',
+    defaultBootstrapPrompts: [
+      'Which stores are growing and which are declining compared with last year, and why',
+      'Which items drive the most revenue and profit, and which have the weakest margin',
+      'How do the two brands (עידן 2000 and כפר השעשועים) compare on sales, margin and basket',
+      'Which suppliers contribute the most profit, and how is their share changing',
+    ],
+    defaultExamplePrompts: [
+      'Main risks for the next 6 months',
+      'Which stores are declining fastest',
+      'Which items have the steepest revenue decline',
     ],
   },
   aspect: {

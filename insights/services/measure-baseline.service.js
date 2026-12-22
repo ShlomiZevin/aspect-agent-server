@@ -31,6 +31,7 @@ const KNOWN_FACT_TABLES = {
   zer4u: 'sales',
   tevanaot: 'sales',
   bigud: 'facts',
+  idan2000: 'sales',
 };
 
 /** Numeric columns worth bounding — money and quantity, not ids or ratios. */

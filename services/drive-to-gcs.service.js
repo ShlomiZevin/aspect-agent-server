@@ -82,6 +82,19 @@ const CLIENTS = {
       'ביגוד-shnat i mimush',
     ]),
   },
+  idan2000: {
+    // Set from the Data Loader → Configuration tab (idan2000_drive_folder_id), like
+    // bigud: no code default, so a missing DB value fails the sync loudly instead
+    // of pulling some other client's folder. It is the SUB-folder
+    // "עידן 2000 - מודל ראשי - קבצי CSV" — the parent also holds two Google Sheets.
+    folderId: null,
+    gcsPrefix: 'idan2000/',
+    // Passthrough: reload-idan2000.js keys FILE_TO_TABLE on the exact Drive names
+    // ("Mechirot_CSV.csv"). Nothing is skipped: the Qlik metadata files are a
+    // kilobyte each and stay, like superhist.
+    mode: 'passthrough',
+    skipStems: new Set(),
+  },
   tevanaot: {
     folderId: '1AVS2i7P2DSPWEWtKRAQhA08nkDiYGJe5',
     gcsPrefix: 'tevanaot/',

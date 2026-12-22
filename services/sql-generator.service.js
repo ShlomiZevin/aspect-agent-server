@@ -318,6 +318,12 @@ measure (discount, commission, invoice count) and a missing grain alike.`;
       return require('./schema-rules/bigud.rules').bigudRules(schemaName);
     }
 
+    // One sales table (receipt lines), no categories, returns as negative
+    // lines. See services/schema-rules/idan2000.rules.js.
+    if (schemaName === 'idan2000') {
+      return require('./schema-rules/idan2000.rules').idan2000Rules(schemaName);
+    }
+
     // The TechZone demo (task #112): anchor every period on the last closed
     // month of the finance books, finance only through its views. See
     // services/schema-rules/aspect.rules.js.
