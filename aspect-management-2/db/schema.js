@@ -373,3 +373,17 @@ const salesActivities = pgTable('sales_activities', {
 });
 
 module.exports = { departments, SYSTEM_ROLES, employees, users, rolePermissions, employeeCosts, absences, partners, customers, contacts, contracts, customerRates, projects, projectMembers, projectBudgets, milestones, tasks, taskParticipants, taskDependencies, taskComments, timeEntries, timesheetApprovals, periodLocks, resourceAllocations, revenueRecords, documents, notifications, auditLogs, aiInsights, aiPendingActions, leads, opportunities, quotations, salesActivities };
+
+/* ---------- Aspect (group 1): access requests (migration 090_am2_access_requests) ----------
+ * Someone signed in on the platform's Aspect sign-in but has no user here: each try is recorded,
+ * and the admin links them to an employee ("בקשות גישה") or dismisses them. */
+const accessRequests = pgTable('access_requests', {
+    id: text('id').primaryKey(),
+    email: text('email').notNull(),
+    name: text('name'),
+    firstAt: timestamp('first_at', { withTimezone: true }).defaultNow().notNull(),
+    lastAt: timestamp('last_at', { withTimezone: true }).defaultNow().notNull(),
+    attempts: integer('attempts').default(1).notNull(),
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+}, t => [uniqueIndex('access_requests_email_uq').on(t.email)]);
+Object.assign(module.exports, { accessRequests });

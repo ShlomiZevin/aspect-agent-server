@@ -61,6 +61,8 @@ function projectRisks(s, p, withMoney) {
         r.push(`אבן דרך באיחור: ${m.name}`);
     if (withMoney && p.price && pr.revenue && pr.margin != null && pr.margin < 0.15)
         r.push(`רווחיות נמוכה (${Math.round(pr.margin * 100)}%)`);
+    if (withMoney && p.costBudget && pr.labour > p.costBudget * 0.9)
+        r.push('עלות עבודה קרובה לתקציב');
     return r;
 }
 function employeeMonth(s, e, month) {

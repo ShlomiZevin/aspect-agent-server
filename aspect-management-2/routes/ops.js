@@ -1,10 +1,10 @@
 /** Dashboards, portal, customers, projects, tasks (phase 1A + cockpit from 1C). */
 const { Router } = require('express');
 const { z } = require('zod');
-const { eq, desc, and } = require('drizzle-orm');
+const { eq, desc, and, inArray, isNull } = require('drizzle-orm');
 const { db } = require('../db/client');
 const s = require('../db/schema');
-const { h, body, parsePatch, notFound } = require('../http');
+const { h, body, parsePatch, notFound, HttpError } = require('../http');
 const { assert, can, scopeFor, redactCustomer, redactProject } = require('../auth/rbac');
 const { snapshot } = require('../services/snapshot');
 const m = require('../services/metrics');
@@ -63,52 +63,145 @@ ops.get('/portal', h(async (req) => {
 }));
 ops.post('/notifications/:id/read', h(async (req) => { await markRead(req.user.employeeId, String(req.params.id)); return { ok: true }; }));
 /* ---------- customers (spec §2) ---------- */
+/** What still points at a customer (projects, hours, tasks, deals, revenue): while any is left it is never deleted — it is set to "לא פעיל". */
+async function customerRefs(snap) {
+    const opps = await db.select({ customerId: s.opportunities.customerId }).from(s.opportunities);
+    const n = (list, id) => list.filter(x => x.customerId === id).length;
+    return (id) => ({ projects: n(snap.projects, id), time: n(snap.time, id), tasks: n(snap.tasks, id), opportunities: n(opps, id), revenue: n(snap.revenue, id) });
+}
+/** "3 פרויקטים, 120 דיווחי שעות ו-2 משימות" — the words of a 409 that blocks a delete. */
+const heCount = (parts) => { const p = parts.filter(([n]) => n).map(([n, w]) => `${n} ${w}`); return p.length > 1 ? `${p.slice(0, -1).join(', ')} ו-${p[p.length - 1]}` : (p[0] ?? ''); };
+const custRefsText = (r) => heCount([[r.projects, 'פרויקטים'], [r.time, 'דיווחי שעות'], [r.tasks, 'משימות'], [r.opportunities, 'הזדמנויות מכירה'], [r.revenue, 'רישומי הכנסה']]);
 ops.get('/customers', h(async (req) => {
     const { snap, sc, fin } = await ctx(req.user);
-    return sc.customers().map(c => redactCustomer(req.user, { ...c, accountManager: snap.byId.emp.get(c.accountManagerId ?? '')?.name, activeProjects: snap.projects.filter(p => p.customerId === c.id && ACTIVE(p.status)).length, openTasks: snap.tasks.filter(t => t.customerId === c.id && m.isOpen(t)).length, ...(fin ? m.customerProfit(snap, c) : { hours: m.customerProfit(snap, c).hours }) }));
+    const refs = await customerRefs(snap);
+    return sc.customers().map(c => redactCustomer(req.user, { ...c, accountManager: snap.byId.emp.get(c.accountManagerId ?? '')?.name, activeProjects: snap.projects.filter(p => p.customerId === c.id && ACTIVE(p.status)).length, openTasks: snap.tasks.filter(t => t.customerId === c.id && m.isOpen(t)).length, refs: refs(c.id), ...(fin ? m.customerProfit(snap, c) : { hours: m.customerProfit(snap, c).hours }) }));
 }));
+const ACT_HE = { create: 'נוצר', update: 'עודכן', delete: 'נמחק', cancel: 'בוטל', comment: 'תגובה', status: 'סטטוס', approve: 'אושר', reject: 'נדחה' };
 ops.get('/customers/:id', h(async (req) => {
     const { snap, sc, fin } = await ctx(req.user);
     const c = snap.byId.cust.get(String(req.params.id));
     if (!c || !sc.customer(c))
         throw notFound('לקוח');
     const projs = snap.projects.filter(p => p.customerId === c.id && sc.project(p));
+    const taskIds = snap.tasks.filter(t => t.customerId === c.id).map(t => t.id);
     const hist = await db.select().from(s.auditLogs).where(eq(s.auditLogs.entityId, c.id)).orderBy(desc(s.auditLogs.at)).limit(20);
+    const taskHist = taskIds.length ? await db.select().from(s.auditLogs).where(and(eq(s.auditLogs.entityType, 'task'), inArray(s.auditLogs.entityId, taskIds))).orderBy(desc(s.auditLogs.at)).limit(20) : [];
     const months = m.lastMonths(6);
+    const ents = snap.time.filter(e => e.customerId === c.id);
+    const byEmp = new Map();
+    ents.forEach(e => byEmp.set(e.employeeId, (byEmp.get(e.employeeId) || 0) + e.hours));
+    const name = (id) => snap.byId.emp.get(id ?? '')?.name ?? null;
+    // Activity: the latest changes to the customer and its tasks, merged with its latest hour reports.
+    const activity = [
+        ...[...hist, ...taskHist].sort((a, b) => +b.at - +a.at).slice(0, 6).map(a => ({ date: a.at.toISOString().slice(0, 10), at: a.at.toISOString(), text: `${ACT_HE[a.action] ?? a.action}: ${a.summary ?? ''}`, by: name(a.actorId), kind: 'audit', entityType: a.entityType, entityId: a.entityId })),
+        ...ents.filter(e => sc.time(e)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8).map(e => ({ date: e.date, at: e.date, text: `${m.r1(e.hours)} ש׳ – ${e.description}`, by: name(e.employeeId), kind: 'time', entityType: 'time', entityId: e.id })),
+    ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 10);
     return {
         customer: redactCustomer(req.user, c), accountManager: snap.byId.emp.get(c.accountManagerId ?? '')?.name,
-        profit: fin ? m.customerProfit(snap, c) : null, hoursBank: m.bankUsage(snap, c),
-        projects: projs.map(p => redactProject(req.user, { ...p, risks: m.projectRisks(snap, p, fin), ...(fin ? { profit: m.projectProfit(snap, p) } : {}) })),
+        profit: fin ? m.customerProfit(snap, c) : null, hoursBank: m.bankUsage(snap, c), hours: m.r1(m.sum(ents, e => e.hours)),
+        projects: projs.map(p => redactProject(req.user, { ...p, pm: name(p.pmId), hours: m.r1(m.projectProfit(snap, p).hours), risks: m.projectRisks(snap, p, fin), ...(fin ? { profit: m.projectProfit(snap, p) } : {}) })),
         openTasks: snap.tasks.filter(t => t.customerId === c.id && m.isOpen(t) && sc.task(t)).map(t => taskView(snap, t)),
         hoursByMonth: months.map(mo => ({ month: mo, hours: m.sum(snap.time.filter(e => e.customerId === c.id && e.date.startsWith(mo)), e => e.hours) })),
         revenueByMonth: fin ? months.map(mo => ({ month: mo, amount: m.sum(snap.revenue.filter(r => r.customerId === c.id && r.month === mo), r => r.amount) })) : null,
-        history: hist,
+        hoursByEmployee: [...byEmp].map(([id, hours]) => ({ id, name: name(id), hours: m.r1(hours) })).sort((a, b) => b.hours - a.hours).slice(0, 6),
+        history: [...hist, ...taskHist].sort((a, b) => +b.at - +a.at).slice(0, 20),
+        activity,
     };
 }));
-const CustomerInput = z.object({ name: z.string().min(2), partnerId: z.string().nullish(), industry: z.string().nullish(), status: z.string().default('פעיל'), accountManagerId: z.string().nullish(), engagementModel: z.string(), sla: z.string().nullish(), products: z.array(z.string()).default([]), notes: z.string().nullish() });
-/** Sales channels / partners (for pick-lists; managed in /admin). */
-ops.get('/partners', h(async () => db.select().from(s.partners).orderBy(s.partners.sortOrder)));
+const CUSTOMER_STATUSES = ['פעיל', 'בסיכון', 'לא פעיל', 'פנימי'];
+const Num = z.number().min(0).nullish();
+const CustomerInput = z.object({ name: z.string().trim().min(2), partnerId: z.string().nullish(), industry: z.string().nullish(), status: z.enum(CUSTOMER_STATUSES).default('פעיל'), accountManagerId: z.string().nullish(), engagementModel: z.string(), sla: z.string().nullish(), products: z.array(z.string()).default([]), notes: z.string().nullish(),
+    // the read side's rate / monthly / bank (customer_rates + contracts) and the primary contact (contacts)
+    rate: Num, monthly: Num, bank: Num, contact: z.object({ name: z.string().trim(), role: z.string().nullish(), email: z.string().nullish() }).nullish() });
+/** Hourly rate, monthly fee and hours bank are money terms: finance, or whoever edits everything. */
+const moneyGuard = (u, i) => { if (i.rate !== undefined || i.monthly !== undefined || i.bank !== undefined) assert(can(u, 'finance.read') || can(u, 'ops.write.all'), 'תעריף, הכנסה חודשית ובנק שעות'); };
+/** Writes the customer's default rate, its contract terms and its primary contact (the first one). `t` = db or a transaction. */
+async function saveCustomerTerms(t, c, i) {
+    if (i.rate !== undefined) {
+        const [r] = await t.select().from(s.customerRates).where(and(eq(s.customerRates.customerId, c.id), isNull(s.customerRates.activityType)));
+        if (!i.rate) { if (r) await t.delete(s.customerRates).where(and(eq(s.customerRates.customerId, c.id), isNull(s.customerRates.activityType))); }
+        else if (r) await t.update(s.customerRates).set({ hourlyRate: i.rate }).where(eq(s.customerRates.id, r.id));
+        else await t.insert(s.customerRates).values({ id: newId('cr'), customerId: c.id, activityType: null, hourlyRate: i.rate, validFrom: m.today() });
+    }
+    if (i.monthly !== undefined || i.bank !== undefined) {
+        const [k] = await t.select().from(s.contracts).where(eq(s.contracts.customerId, c.id)).limit(1);
+        const terms = { ...(i.monthly !== undefined ? { monthlyFee: i.monthly || null } : {}), ...(i.bank !== undefined ? { hoursBank: i.bank || null } : {}) };
+        if (k) await t.update(s.contracts).set(terms).where(eq(s.contracts.id, k.id));
+        else await t.insert(s.contracts).values({ id: newId('k'), customerId: c.id, kind: c.engagementModel, startDate: m.today(), ...terms });
+    }
+    if (i.contact !== undefined) {
+        const first = (await t.select().from(s.contacts).where(eq(s.contacts.customerId, c.id)))[0];
+        const x = i.contact;
+        if (!x || !x.name) { if (first) await t.delete(s.contacts).where(eq(s.contacts.id, first.id)); }
+        else if (first) await t.update(s.contacts).set({ name: x.name, role: x.role || null, email: x.email || null }).where(eq(s.contacts.id, first.id));
+        else await t.insert(s.contacts).values({ id: newId('ct'), customerId: c.id, name: x.name, role: x.role || null, email: x.email || null });
+    }
+}
+const nameTaken = async (name, id) => (await db.select({ id: s.customers.id }).from(s.customers).where(eq(s.customers.name, name))).some(r => r.id !== id);
+/** Sales channels / partners (for pick-lists; managed in /settings), with how many customers came through each. */
+ops.get('/partners', h(async () => {
+    const [ps, cs] = await Promise.all([db.select().from(s.partners).orderBy(s.partners.sortOrder, s.partners.name), db.select({ partnerId: s.customers.partnerId }).from(s.customers)]);
+    return ps.map(p => ({ ...p, customers: cs.filter(c => c.partnerId === p.id).length }));
+}));
 ops.post('/customers', h(async (req) => {
-    assert(can(req.user, 'ops.write.all') || can(req.user, 'sales'), 'יצירת לקוח');
-    const i = body(CustomerInput, req);
+    assert(can(req.user, 'ops.write.all') || can(req.user, 'sales') || can(req.user, 'admin'), 'יצירת לקוח');
+    const { rate, monthly, bank, contact, ...i } = body(CustomerInput, req);
+    moneyGuard(req.user, { rate, monthly, bank });
+    if (await nameTaken(i.name))
+        throw new HttpError(409, `כבר יש לקוח בשם "${i.name}"`);
     const def = i.partnerId ? null : (await db.select().from(s.partners).where(eq(s.partners.isDirect, true)))[0];
-    const row = { id: newId('c'), ...i, partnerId: i.partnerId ?? def?.id ?? null };
+    const row = { id: newId('c'), ...i, isInternal: i.status === 'פנימי', partnerId: i.partnerId ?? def?.id ?? null };
     await db.insert(s.customers).values(row);
-    await audit(req.user, 'create', 'customer', row.id, row.name, { after: row });
+    await saveCustomerTerms(db, row, { rate, monthly, bank, contact });
+    await audit(req.user, 'create', 'customer', row.id, row.name, { after: { ...row, rate, monthly, bank, contact } });
     return row;
 }));
 ops.patch('/customers/:id', h(async (req) => {
-    assert(can(req.user, 'ops.write.all') || can(req.user, 'sales'), 'עריכת לקוח');
-    const i = parsePatch(CustomerInput.partial(), req.body);
+    const u = req.user;
+    assert(can(u, 'ops.write.all') || can(u, 'sales') || can(u, 'finance.read') || can(u, 'admin'), 'עריכת לקוח');
+    const { rate, monthly, bank, contact, ...i } = parsePatch(CustomerInput.partial(), req.body);
+    moneyGuard(u, { rate, monthly, bank });
     const id = String(req.params.id);
-    await db.update(s.customers).set({ ...i, updatedAt: new Date() }).where(eq(s.customers.id, id));
-    await audit(req.user, 'update', 'customer', id, Object.keys(i).join(', '), { after: i });
+    const { snap } = await ctx(u);
+    const c = snap.byId.cust.get(id);
+    if (!c)
+        throw notFound('לקוח');
+    if (c.isInternal && i.status === 'לא פעיל')
+        throw new HttpError(409, 'את הלקוח הפנימי אי אפשר להעביר ל"לא פעיל"');
+    if (i.name && await nameTaken(i.name, id))
+        throw new HttpError(409, `כבר יש לקוח בשם "${i.name}"`);
+    const set = { ...i, ...(i.status !== undefined ? { isInternal: i.status === 'פנימי' } : {}) };
+    if (Object.keys(set).length)
+        await db.update(s.customers).set({ ...set, updatedAt: new Date() }).where(eq(s.customers.id, id));
+    await saveCustomerTerms(db, { ...c, ...i }, { rate, monthly, bank, contact });
+    await audit(u, 'update', 'customer', id, Object.keys(req.body).join(', '), { before: c, after: req.body });
     return { id, ...i };
+}));
+/** Delete a customer card — only when nothing points at it (rule: otherwise 409, set it to "לא פעיל"). The internal customer is never deleted. */
+ops.delete('/customers/:id', h(async (req) => {
+    assert(can(req.user, 'ops.write.all') || can(req.user, 'admin'), 'מחיקת לקוח');
+    const { snap } = await ctx(req.user);
+    const c = snap.byId.cust.get(String(req.params.id));
+    if (!c)
+        throw notFound('לקוח');
+    if (c.isInternal)
+        throw new HttpError(409, 'את הלקוח הפנימי אי אפשר למחוק');
+    const r = (await customerRefs(snap))(c.id);
+    if (Object.values(r).some(Boolean))
+        throw new HttpError(409, `ללקוח יש ${custRefsText(r)}, ולכן אי אפשר למחוק אותו. במקום זה מסמנים אותו "לא פעיל" – הוא יוסתר מהרשימות וההיסטוריה תישמר.`);
+    await db.delete(s.contacts).where(eq(s.contacts.customerId, c.id));
+    await db.delete(s.contracts).where(eq(s.contracts.customerId, c.id));
+    await db.delete(s.customerRates).where(eq(s.customerRates.customerId, c.id));
+    await db.delete(s.customers).where(eq(s.customers.id, c.id));
+    await audit(req.user, 'delete', 'customer', c.id, c.name, { before: c });
+    return { ok: true };
 }));
 /* ---------- projects (spec §3) ---------- */
 ops.get('/projects', h(async (req) => {
     const { snap, sc, fin } = await ctx(req.user);
-    return sc.projects().map(p => redactProject(req.user, { ...p, customer: snap.byId.cust.get(p.customerId)?.name, pm: snap.byId.emp.get(p.pmId ?? '')?.name, risks: m.projectRisks(snap, p, fin), hours: m.r1(m.projectProfit(snap, p).hours), ...(fin ? { profit: m.projectProfit(snap, p) } : {}) }));
+    return sc.projects().map(p => { const ts = snap.tasks.filter(t => t.projectId === p.id);
+        return redactProject(req.user, { ...p, customer: snap.byId.cust.get(p.customerId)?.name, pm: snap.byId.emp.get(p.pmId ?? '')?.name, risks: m.projectRisks(snap, p, fin), hours: m.r1(m.projectProfit(snap, p).hours), taskEstimate: m.r1(m.sum(ts, t => t.estimateHours)), taskActual: m.r1(m.sum(ts, t => m.taskActual(snap, t.id))), ...(fin ? { profit: m.projectProfit(snap, p) } : {}) }); });
 }));
 ops.get('/projects/:id', h(async (req) => {
     const { snap, sc, fin } = await ctx(req.user);
@@ -117,7 +210,7 @@ ops.get('/projects/:id', h(async (req) => {
         throw notFound('פרויקט');
     const byEmp = new Map();
     snap.time.filter(e => e.projectId === p.id).forEach(e => byEmp.set(e.employeeId, (byEmp.get(e.employeeId) || 0) + e.hours));
-    return { project: redactProject(req.user, p), customer: snap.byId.cust.get(p.customerId)?.name, risks: m.projectRisks(snap, p, fin), profit: fin ? m.projectProfit(snap, p) : null, hours: m.projectProfit(snap, p).hours, canEdit: sc.canEditProject(p),
+    return { project: redactProject(req.user, p), customer: snap.byId.cust.get(p.customerId)?.name, pm: snap.byId.emp.get(p.pmId ?? '')?.name ?? null, team: p.team.map(id => ({ id, name: snap.byId.emp.get(id)?.name })), risks: m.projectRisks(snap, p, fin), profit: fin ? m.projectProfit(snap, p) : null, hours: m.projectProfit(snap, p).hours, canEdit: sc.canEditProject(p),
         tasks: snap.tasks.filter(t => t.projectId === p.id && sc.task(t)).map(t => taskView(snap, t)), hoursByEmployee: [...byEmp].map(([id, hours]) => ({ id, name: snap.byId.emp.get(id)?.name, hours })).sort((a, b) => b.hours - a.hours) };
 }));
 const ProjectInput = z.object({ name: z.string().min(2), customerId: z.string(), type: z.string(), description: z.string().nullish(), pmId: z.string().nullish(), startDate: z.string().nullish(), endDate: z.string().nullish(), status: z.string().default('בתכנון'), progress: z.number().int().min(0).max(100).default(0), team: z.array(z.string()).default([]), price: z.number().nullish(), costBudget: z.number().nullish(), hoursBudget: z.number().nullish() });
@@ -177,11 +270,30 @@ ops.patch('/milestones/:id', h(async (req) => {
     await audit(req.user, 'update', 'milestone', id, ms.name, { after: i });
     return { ok: true };
 }));
+/** Delete a project — only when no hours or tasks point at it (otherwise 409: set it to "בוטל"). */
+ops.delete('/projects/:id', h(async (req) => {
+    assert(can(req.user, 'ops.write.all'), 'מחיקת פרויקט');
+    const { snap } = await ctx(req.user);
+    const p = snap.byId.proj.get(String(req.params.id));
+    if (!p)
+        throw notFound('פרויקט');
+    const n = (list) => list.filter(x => x.projectId === p.id).length;
+    const r = { time: n(snap.time), tasks: n(snap.tasks), revenue: n(snap.revenue) };
+    if (r.time || r.tasks || r.revenue)
+        throw new HttpError(409, `לפרויקט יש ${heCount([[r.time, 'דיווחי שעות'], [r.tasks, 'משימות'], [r.revenue, 'רישומי הכנסה']])}, ולכן אי אפשר למחוק אותו. במקום זה בוחרים סטטוס "בוטל" ושומרים.`);
+    await db.delete(s.resourceAllocations).where(eq(s.resourceAllocations.projectId, p.id));
+    await db.delete(s.projects).where(eq(s.projects.id, p.id)); // budget, team and milestones go with it (cascade)
+    await audit(req.user, 'delete', 'project', p.id, p.name, { before: p });
+    return { ok: true };
+}));
 /* ---------- tasks (spec §4) ---------- */
 ops.get('/tasks', h(async (req) => {
     const { snap, sc } = await ctx(req.user);
-    const q = req.query;
-    const me = req.user.employeeId;
+    return listTasks(req.user, snap, sc, req.query).map(t => taskView(snap, t));
+}));
+/** The task list's filters (view, customer, project, owner, priority, status, free text) — shared by GET /tasks and /export/tasks.csv. */
+function listTasks(u, snap, sc, q) {
+    const me = u.employeeId;
     let list = sc.tasks();
     const view = q.view || 'open';
     const team = new Set(snap.employees.filter(e => e.managerId === me).map(e => e.id));
@@ -204,8 +316,10 @@ ops.get('/tasks', h(async (req) => {
     if (q.q)
         list = list.filter(t => `${t.num} ${t.title} ${t.description ?? ''}`.includes(q.q));
     const prio = ['נמוכה', 'רגילה', 'גבוהה', 'קריטית'];
-    return list.sort((a, b) => (+m.isLate(b) - +m.isLate(a)) || prio.indexOf(b.priority) - prio.indexOf(a.priority) || String(a.dueDate).localeCompare(String(b.dueDate))).map(t => taskView(snap, t));
-}));
+    if (view === 'done') // most recently finished first (the Kanban's "הושלמה" lane shows the last 12)
+        return list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    return list.sort((a, b) => (+m.isLate(b) - +m.isLate(a)) || prio.indexOf(b.priority) - prio.indexOf(a.priority) || String(a.dueDate).localeCompare(String(b.dueDate)));
+}
 ops.get('/tasks/:id', h(async (req) => {
     const { snap, sc } = await ctx(req.user);
     const t = snap.byId.task.get(String(req.params.id));
@@ -215,7 +329,10 @@ ops.get('/tasks/:id', h(async (req) => {
         db.select().from(s.taskComments).where(eq(s.taskComments.taskId, t.id)).orderBy(s.taskComments.createdAt),
         db.select().from(s.auditLogs).where(and(eq(s.auditLogs.entityType, 'task'), eq(s.auditLogs.entityId, t.id))).orderBy(desc(s.auditLogs.at)).limit(30),
     ]);
-    return { task: taskView(snap, t), canEdit: sc.canEditTask(t), comments, history, subtasks: snap.tasks.filter(x => x.parentId === t.id).map(x => taskView(snap, x)), time: snap.time.filter(e => e.taskId === t.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 50) };
+    const ename = (id) => snap.byId.emp.get(id ?? '')?.name;
+    return { task: { ...taskView(snap, t), creator: ename(t.creatorId) }, canEdit: sc.canEditTask(t), canDelete: can(req.user, 'ops.write.all') || t.creatorId === req.user.employeeId,
+        comments: comments.map(c => ({ ...c, author: ename(c.authorId) })), history: history.map(x => ({ ...x, actor: ename(x.actorId), ...(x.action === 'transfer' ? { to: ename(x.after?.ownerId) } : {}) })),
+        subtasks: snap.tasks.filter(x => x.parentId === t.id).map(x => taskView(snap, x)), time: snap.time.filter(e => e.taskId === t.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 50).map(e => ({ ...e, employee: ename(e.employeeId) })) };
 }));
 ops.post('/tasks', h(async (req) => createTask(req.user, req.body)));
 ops.patch('/tasks/:id', h(async (req) => updateTask(req.user, String(req.params.id), req.body)));
@@ -243,3 +360,7 @@ ops.post('/tasks/bulk-assign', h(async (req) => {
 }));
 
 module.exports = { ctx, taskView, ops };
+module.exports.listTasks = listTasks;
+
+/* group 1: the customer terms writer, shared with the Excel import (routes/admin.js) */
+Object.assign(module.exports, { saveCustomerTerms });

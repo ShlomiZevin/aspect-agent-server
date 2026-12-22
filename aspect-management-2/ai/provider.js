@@ -30,10 +30,26 @@ const anthropicProvider = {
         const started = Date.now();
         const r = await clientFor(apiKey).messages.create({ model: config.ai.model, max_tokens: maxTokens, system, messages, tools });
         logUsage({ process: 'aspect_management_2_assistant', model: config.ai.model, provider: 'anthropic', inputTokens: r.usage.input_tokens, outputTokens: r.usage.output_tokens, durationMs: Date.now() - started, agentName: 'aspect', userId });
-        const content = r.content.flatMap((b) => b.type === 'text' ? [{ type: 'text', text: b.text }] : b.type === 'tool_use' ? [{ type: 'tool_use', id: b.id, name: b.name, input: b.input }] : []);
-        return { content, stopReason: r.stop_reason, usage: { input: r.usage.input_tokens, output: r.usage.output_tokens } };
+        return toResult(r);
+    },
+    /** Same as complete(), but the text arrives piece by piece (onText) and the call stops when `signal` aborts. */
+    async stream({ system, messages, tools, maxTokens = 2048, userId, onText, signal }) {
+        const apiKey = providerConfigService.getScopedCached('anthropic_api_key', null) || process.env.ANTHROPIC_API_KEY;
+        if (!apiKey)
+            throw Object.assign(new Error('העוזר AI לא הוגדר (חסר מפתח Anthropic)'), { status: 503 });
+        const started = Date.now();
+        const st = clientFor(apiKey).messages.stream({ model: config.ai.model, max_tokens: maxTokens, system, messages, tools }, { signal });
+        if (onText)
+            st.on('text', (delta) => onText(delta));
+        const r = await st.finalMessage();
+        logUsage({ process: 'aspect_management_2_assistant', model: config.ai.model, provider: 'anthropic', inputTokens: r.usage.input_tokens, outputTokens: r.usage.output_tokens, durationMs: Date.now() - started, agentName: 'aspect', userId });
+        return toResult(r);
     },
 };
+function toResult(r) {
+    const content = r.content.flatMap((b) => b.type === 'text' ? [{ type: 'text', text: b.text }] : b.type === 'tool_use' ? [{ type: 'tool_use', id: b.id, name: b.name, input: b.input }] : []);
+    return { content, stopReason: r.stop_reason, usage: { input: r.usage.input_tokens, output: r.usage.output_tokens } };
+}
 
 let provider = null;
 function getProvider() {

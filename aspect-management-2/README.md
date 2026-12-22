@@ -45,7 +45,12 @@ direct manager, weekly hours, job %, skills and hourly cost (no migration; his `
 for his own hosting and are not used here). Each new Drizzle migration of his becomes a numbered one
 in `db/migrations/`, and new endpoints go into the guide in `mcp.js`.
 
-**His `prototype/` folder is NOT the product.** It is the old browser-only demo (data in the browser),
+**December 2026: everything his mock-up shows was built in.** Shlomi's rule: the whole zip is the spec
+of what Itzik wants, so screens and buttons that exist only in `prototype/` were added here too (the
+"הגדרות" page with Excel paste-import, deletes guarded by "nothing points at it", the richer screens,
+the streaming AI). Only the demo's own tools (delete demo data, JSON export, role switcher) were skipped.
+
+**His `prototype/` folder is NOT the product code.** It is the old browser-only demo (data in the browser),
 kept for comparison and for exporting its data. Screens he sees only there — e.g. its "הגדרות" page
 with Excel import and customer delete — were never in his `web/` code. When he says something is
 missing, check which one he is looking at (the prototype's menu ends with "אב-טיפוס · נתוני דמו").
@@ -55,6 +60,7 @@ missing, check which one he is looking at (the prototype's menu ends with "אב-
 ```bash
 node db/migrations/run-078-aspect-management-2.js      # schema am2 + tables; skips when am2 exists
 node db/migrations/run-080-am2-partners-lead-steps.js  # partners + lead next steps; only adds, safe to run twice
+node db/migrations/run-090-am2-access-requests.js     # sign-in requests of people with no user yet; only adds
 node scripts/seed-aspect-management-2.js               # optional: his demo data (REPLACES am2)
 node scripts/import-aspect-management-2.js export.json # his real data from the prototype (REPLACES am2)
 ```
