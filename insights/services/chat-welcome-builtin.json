@@ -1231,7 +1231,7 @@
         "icon": "🚚",
         "text": "Suppliers",
         "question": "Top 10 suppliers by revenue and margin this year",
-        "category": "inventory",
+        "category": "sales",
         "i18n": {
           "he": {
             "text": "ספקים",
@@ -1297,22 +1297,13 @@
             "title": "מכירות ורווחיות"
           }
         }
-      },
-      {
-        "id": "inventory",
-        "title": "Inventory",
-        "i18n": {
-          "he": {
-            "title": "מלאי"
-          }
-        }
       }
     ],
     "worlds": [
       "sales",
       "sales",
       "sales",
-      "inventory",
+      "sales",
       "sales",
       "sales",
       "sales",
