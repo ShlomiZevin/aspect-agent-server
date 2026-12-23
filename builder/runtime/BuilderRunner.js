@@ -33,12 +33,15 @@ const llmService = require('../../services/llm');
 const { eq } = require('drizzle-orm');
 const db = require('../../services/db.pg');
 const stopRegistry = require('./stopRegistry');
+const { loadLiveReader } = require('../../liveData/promptReader');
 const { conversations, messages } = require('../../db/schema');
 const { mergeMetadata } = require('./conversationMeta');
 const { buildReplyTiming, saveReplyTiming } = require('./replyTiming');
 const { resolveRunnable } = require('../services/builderProjects');
 const { logUsage } = require('../../services/usageLogger');
 const builderMemory = require('./builderMemory');
+const fieldHandling = require('./fieldHandling');
+const messageHandling = require('./messageHandling');
 const { seedPinnedFields } = require('./pinnedFields');
 const { runAddon, saveTransition } = require('./addonRunner');
 const guardrail = require('../plugins/guardrail/addon.guardrail');
@@ -47,6 +50,8 @@ const conversationPush = require('../../services/conversation-push.service');
 const { dispatchOfflineAddons } = require('./offlineDispatcher');
 const { dispatchLiveBrainPanels } = require('./liveBrainDispatcher');
 const { dispatchProfilerPanels } = require('./profilerDispatcher');
+const refusalTurn = require('./refusalTurn');
+const errorCenter = require('../services/errorCenter');
 const modelsService = require('../../services/models.service');
 
 // Provider-id → display label, pre-indexed so the per-addon resolve
@@ -176,6 +181,8 @@ function deriveSteps(addons) {
  *   - `cascadeTo`       next crew id when a fireImmediately transition
  *                       matched; else null. Callers decide whether to
  *                       honour it (`runOnce` does, `runProactive` doesn't).
+ *   - `refusals`        Talkers whose provider refused and that sent the
+ *                       fixed reply instead (refusalTurn.js), with their ids
  *
  * @param {object} ctx   the shared per-turn execution context
  * @param {Array}  blockingForChain  main-lane instances in authored order
@@ -184,6 +191,7 @@ async function runChainSteps(ctx, blockingForChain) {
   let chainText = '';
   let chainTransition = false;
   let cascadeTo = null;
+  const refusals = [];
   // {{reply}} (#963): this turn's reply so far — what earlier crews of a
   // cascade already said (`replyPrefix`, set by runOnce) plus this chain's.
   const prefix = typeof ctx.replyPrefix === 'string' ? ctx.replyPrefix : '';
@@ -253,13 +261,14 @@ async function runChainSteps(ctx, blockingForChain) {
       if (result && typeof result.assistantText === 'string' && result.assistantText) {
         chainText = result.assistantText;
       }
+      if (result && result.refusal && inst) refusals.push({ ...result.refusal, instanceId: inst.instanceId });
       if (broke) stepBroke = true;
     }
     ctx.replySoFar = replyNow();
     if (stepBroke) break;
   }
   ctx.holdReply = false;
-  return { chainText, chainTransition, cascadeTo };
+  return { chainText, chainTransition, cascadeTo, refusals };
 }
 
 /**
@@ -288,7 +297,25 @@ async function runChainSteps(ctx, blockingForChain) {
  * @param {function} args.emit — (eventType, payload) → void; writes an SSE event
  * @returns {Promise<{ assistantText: string }>}
  */
-async function runOnce({
+async function runOnce(args) {
+  return thenSettle(hold => runTurn(args, hold));
+}
+
+/**
+ * Run a turn, then do what field setup (#1022) asks of the customer's message.
+ * Last, whatever happened: the steps of a stopped or failed turn may already
+ * have collected the field.
+ */
+async function thenSettle(run) {
+  const hold = { ctx: null };
+  try {
+    return await run(hold);
+  } finally {
+    if (hold.ctx) await messageHandling.settle(hold.ctx);
+  }
+}
+
+async function runTurn({
   agentSlug,
   ownerUserId,
   userId,
@@ -320,7 +347,11 @@ async function runOnce({
   // and the same arguments (#986 — it checks the message against it before
   // saving). Omitted → resolved here.
   runnable: preResolvedRunnable = null,
-}) {
+  // The customer's UI language ('he' | 'en', from the chat route) — the
+  // fixed reply after a provider refusal uses it when the message itself
+  // doesn't say which language (refusalTurn.languageOf).
+  lang = null,
+}, hold) {
   const totalStart = Date.now();
 
   // Reply timing (#985): note when the first word streamed. Observes the
@@ -441,10 +472,12 @@ async function runOnce({
   } catch (err) {
     console.error('[BuilderRunner] pinned-field seed failed:', err.message);
   }
-  const fieldValueOf           = (name)   => builderMemory.findFieldValue(memory, name, 'memory');
-  const memoryValuesByDomain   = (domain) => builderMemory.valuesForDomain(memory, domain, 'memory');
+  // Prompts read fields through field setup (#1022); rules, transitions,
+  // filters and formulas read `memory` itself. `ctx.runnable` at call time:
+  // a transition inside the turn changes the fields in scope.
+  const fieldReaders = fieldHandling.promptReaders(memory, () => ctx.runnable, builderMemory.rawReaders(memory));
+  const { fieldValueOf, memoryValuesByDomain, memoryDomainList } = fieldReaders;
   const thinkingValuesByDomain = (domain) => builderMemory.valuesForDomain(memory, domain, 'thinking');
-  const memoryDomainList       = ()       => builderMemory.listDomainsWithValues(memory, 'memory');
   const thinkingDomainList     = ()       => builderMemory.listDomainsWithValues(memory, 'thinking');
   // KB Retriever slots — read by the {{kb-retrieve:NAME}} token. Closes
   // over the live blob so a Retriever upstream this turn is visible.
@@ -487,6 +520,13 @@ async function runOnce({
     thinkingDomainList,
     retrievalValueOf,
     fieldValueOf,
+    fieldReaders,
+    // {{live:KEY}} (#1058): the agent's live texts, read once for the turn.
+    liveValueOf: await loadLiveReader(runnable),
+    // Fields that became new or changed this turn and whose message must be
+    // acted on when the turn is over (#1022) — see messageHandling.js.
+    fieldChanges: [],
+    userMessageId: Number(userMessageId) || null,
     drizzle,
     convRow,
     emit,
@@ -501,10 +541,18 @@ async function runOnce({
     // One history read per phase instead of one per add-on (#914). Replaced
     // whenever this turn writes a message (before the offline phase below).
     historyCache: new Map(),
+    // A provider refusal on this user turn → the Talker sends the fixed reply
+    // in the conversation's language (refusalTurn.js). Proactive turns don't.
+    refusalFallback: true,
+    lang: lang === 'en' || lang === 'he' ? lang : null,
   };
+
+  hold.ctx = ctx;
 
   let assistantText = '';
   let anyTransition = false;
+  /** Talkers whose provider refused this turn (refusalTurn.js). */
+  const refusals = [];
   /** The crews this turn transitioned OUT of — `on_transition` triggers can
    *  be limited to one of them (`fromCrewId`, #921). */
   const transitionFrom = new Set();
@@ -532,6 +580,7 @@ async function runOnce({
     ctx.replyPrefix = '';
     const first = await runChain(blockingAddons);
     if (first.chainText) assistantText = first.chainText;
+    refusals.push(...first.refusals);
     if (first.chainTransition) {
       anyTransition = true;
       if (firstCrewId) transitionFrom.add(firstCrewId);
@@ -572,6 +621,7 @@ async function runOnce({
 
       ctx.replyPrefix = assistantText; // {{reply}} in the next crew sees what was said
       const next = await runChain(nextBlocking);
+      refusals.push(...next.refusals);
       // CONCATENATE cascade-chain talker text instead of clobbering it.
       // Each chain may have its own Talker; both stream tokens into the
       // same chat bubble live (one row per turn), so the persisted /
@@ -644,6 +694,27 @@ async function runOnce({
       } catch { /* timing is a nicety; the turn goes on */ }
     } catch (err) {
       console.error('[BuilderRunner] assistant text persist failed:', err.message);
+    }
+  }
+
+  // ── 5b. A provider refused this turn and the customer got the fixed ──
+  // reply (refusalTurn.js): mark the customer's message and the reply so no
+  // model gets them as history from here on — the offline lane right below
+  // included. Otherwise every later turn is refused too.
+  if (refusals.length > 0 && assistantText) {
+    try {
+      const r = refusals[0];
+      await refusalTurn.markTurn([userMessageId, assistantMessageId], {
+        provider: r.provider,
+        code: r.code,
+        instanceId: r.instanceId,
+        lang: r.lang,
+        fallbackSent: true,
+        leftOutOfHistory: true,
+      });
+    } catch (err) {
+      console.error('[BuilderRunner] refusal mark failed:', err.message);
+      errorCenter.record(err, { area: 'turn', code: 'refusal_mark_failed', kind: 'database' });
     }
   }
 
@@ -761,7 +832,11 @@ async function runOnce({
  *   totalMs: number,
  * }>}
  */
-async function runProactive({
+async function runProactive(args) {
+  return thenSettle(hold => runProactiveTurn(args, hold));
+}
+
+async function runProactiveTurn({
   agentSlug,
   ownerUserId,
   userId,
@@ -773,7 +848,7 @@ async function runProactive({
   overrideCrewBody  = null,
   reason = null,
   emit,
-}) {
+}, hold) {
   const totalStart = Date.now();
   const startedAt  = new Date();
   // No client attached (the clock) → events go nowhere. Callers that
@@ -835,6 +910,8 @@ async function runProactive({
     console.error('[runProactive] pinned-field seed failed:', err.message);
   }
 
+  const fieldReaders = fieldHandling.promptReaders(memory, () => ctx.runnable, builderMemory.rawReaders(memory));
+
   const ctx = {
     runnable,
     agentSlug,
@@ -853,12 +930,16 @@ async function runProactive({
     agentParameters,
     agentEnums,
     memory,
-    memoryValuesByDomain:   (domain) => builderMemory.valuesForDomain(memory, domain, 'memory'),
-    memoryDomainList:       ()       => builderMemory.listDomainsWithValues(memory, 'memory'),
+    memoryValuesByDomain:   fieldReaders.memoryValuesByDomain,
+    memoryDomainList:       fieldReaders.memoryDomainList,
+    fieldReaders,
+    fieldChanges: [],
+    userMessageId: null, // nobody wrote: there is no message of this turn
     thinkingValuesByDomain: (domain) => builderMemory.valuesForDomain(memory, domain, 'thinking'),
     thinkingDomainList:     ()       => builderMemory.listDomainsWithValues(memory, 'thinking'),
     retrievalValueOf:       (name)   => builderMemory.getRetrieval(memory, name),
-    fieldValueOf:           (name)   => builderMemory.findFieldValue(memory, name, 'memory'),
+    liveValueOf:            await loadLiveReader(runnable),
+    fieldValueOf:           fieldReaders.fieldValueOf,
     drizzle,
     convRow,
     emit: emitEvent,
@@ -870,6 +951,9 @@ async function runProactive({
     // entire basis on which it decides what (or whether) to say.
     historyExcludeFromMessageId: undefined,
   };
+
+  hold.ctx = ctx;
+  ctx.turnStartedAt = startedAt; // its runs have no message until it spoke
 
   const { chainText, chainTransition } = await runChainSteps(ctx, blockingAddons);
   const assistantText = chainText || '';
@@ -909,6 +993,7 @@ async function runProactive({
       ...(reason ? { reason } : {}),
     },
   }).returning();
+  ctx.assistantMessageId = asstMsg.id;
 
   try {
     await addonRunsStore.attachRunsToMessage({

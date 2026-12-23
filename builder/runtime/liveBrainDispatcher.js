@@ -71,6 +71,8 @@ function resolveText(ctx, panel) {
     thinkingDomainList:     ctx.thinkingDomainList,
     retrievalValueOf:       ctx.retrievalValueOf,
     fieldValueOf:           ctx.fieldValueOf,
+    fieldReaders:           ctx.fieldReaders,
+    liveValueOf:            ctx.liveValueOf,
     extractorFields:        [],
     parameters:             ctx.agentParameters,
     enums:                  ctx.agentEnums,

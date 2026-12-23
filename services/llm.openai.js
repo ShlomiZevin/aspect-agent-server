@@ -4,6 +4,7 @@ const conversationService = require('./conversation.service');
 const providerConfigService = require('./provider-config.service');
 const webSearchLib = require('./webSearch');
 const modelRoute = require('./modelRoute');
+const providerRefusal = require('./providerRefusal');
 
 // Some tool handlers (BI crews' fetch_*_data — see table-format.service.js)
 // attach a `_fullData` field carrying the COMPLETE row set purely so server.js
@@ -701,7 +702,11 @@ class OpenAIService {
           // Handle error events from OpenAI stream
           if (chunk.type === 'error') {
             console.error(`❌ OpenAI stream error event:`, JSON.stringify(chunk));
-            throw new Error(`OpenAI stream error: ${chunk.message || JSON.stringify(chunk)}`);
+            const streamErr = new Error(`OpenAI stream error: ${chunk.message || JSON.stringify(chunk)}`);
+            // A policy refusal sent as a stream event (services/providerRefusal.js).
+            const refusal = providerRefusal.fromError({ code: chunk.code, message: chunk.message }, 'openai');
+            if (refusal) streamErr.refusal = refusal;
+            throw streamErr;
           }
 
           // Handle text delta events
@@ -870,6 +875,9 @@ class OpenAIService {
       console.error('Error details:', error);
       const err = new Error(`Failed to stream crew response: ${error.message}`);
       err.status = error.status || error.statusCode || null;
+      // A policy / safety refusal keeps saying so through the wrap (services/providerRefusal.js).
+      const refusal = error.refusal || providerRefusal.fromError(error, 'openai');
+      if (refusal) err.refusal = refusal;
       throw err;
     }
   }
@@ -1233,6 +1241,9 @@ class OpenAIService {
       const err = new Error(`Failed to get one-shot response: ${error.message}`);
       // Keep the provider's HTTP status (429 = rate limit) for the error center / retry.
       err.status = error.status || error.statusCode || null;
+      // A policy / safety refusal keeps saying so through the wrap (services/providerRefusal.js).
+      const refusal = error.refusal || providerRefusal.fromError(error, 'openai');
+      if (refusal) err.refusal = refusal;
       throw err;
     }
   }

@@ -11,6 +11,7 @@
 
 require('dotenv').config();
 const { Pool, types } = require('pg');
+const biData = require('./biData');
 
 // Postgres DATE columns (OID 1082) are parsed by `pg` into JS Date objects
 // anchored to the SERVER's local timezone (e.g. local midnight). Formatting
@@ -25,6 +26,8 @@ let _pool = null;
 
 function getPool(options = {}) {
   if (_pool) return _pool;
+  // No BI data here: never fall back to the platform's own database.
+  if (biData.off()) return (_pool = biData.refusingPool());
 
   const host     = process.env.ZER4U_DB_HOST     || process.env.DB_HOST;
   const port     = process.env.ZER4U_DB_PORT     || process.env.DB_PORT     || 5432;

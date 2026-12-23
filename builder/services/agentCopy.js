@@ -24,12 +24,18 @@
  * Copied (what you see in the Builder): the project, the agent and EVERY
  * agent version (active / viewing / published pointers as they are), every
  * crew and crew version, knowledge-base links + their file records
- * (library_files — vectors stay in Pinecone, which every environment
- * shares), the change history (agent_log), the agent's folder (mirrored, or
+ * (library_files) + the knowledge itself (kb_vectors: every chunk of every
+ * linked KB with its embedding — each environment keeps its knowledge in
+ * its own database since #1014; nothing is re-embedded), the change history
+ * (agent_log), the agent's folder (mirrored, or
  * a folder the caller picks) and the legacy `agents` row conversations hang
  * off (DB reader only — the runtime makes it on the first chat otherwise).
+ * The agent's live sources (#1058, liveData/) — their SETTINGS only (name,
+ * type, settings, schedule, cap), switched OFF in the target; a refresh
+ * updates the settings of the sources already there and leaves their on/off,
+ * text and runs. A source or target without live data tables gives none.
  * NOT copied (data): conversations, messages, add-on runs, memory, customer
- * users, feedback, trigger runtime state, Spec files.
+ * users, feedback, trigger runtime state, Spec files, live data texts + runs.
  *
  * Builder rows keep their text ids, so versions, crews and links line up —
  * and the same agent id on both sides is how a COPY is recognised later.
@@ -40,14 +46,76 @@
  * normalisation the runtime and the Builder apply to the stored row, so
  * the agent runs and opens identically. Through the API, crew `position`
  * becomes the crew order, the change history is the newest 100 entries
- * (the source API's limit), and the KB links are those of the active
- * Pinecone index.
+ * (the source API's limit).
+ *
+ * A source that keeps no vectors in its database (Origin, which predates
+ * pgvector) gives `kbVectors: null` and a note: its links and file records
+ * are copied, its chunks are not (scripts/kb-copy-from-pinecone.js brings
+ * them while its Pinecone key works).
  *
  * Nothing here opens a database or reads env: callers pass `q` (sql,
  * params → rows) and `connect` (→ a pg client).
  */
 
+const vectorStore = require('../../services/kb.vectorStore.service');
+const outgoing = require('../../access/outgoing');
+
 const SKIP_IN_COMPARE = new Set(['ownerUserId', 'updatedAt']);
+
+// ─── Knowledge: one library, and the vectors ───────────────────────
+
+/**
+ * library_files / kb_links rows carry a library name from the Pinecone era;
+ * every environment now uses one (vectorStore.KB_LIBRARY). A source can
+ * still hold rows under an old index name — fold them in the way migration
+ * 075 does: a row that duplicates one already in the library (same KB and
+ * agent; same KB and file id or file name) is dropped, the rest renamed.
+ */
+function oneLibrary(b) {
+  const L = vectorStore.KB_LIBRARY;
+  const inLib = r => r.index_name === L;
+  const links = [...b.kbLinks.filter(inLib), ...b.kbLinks.filter(r => !inLib(r))];
+  const seenLink = new Set();
+  b.kbLinks = links.filter(r => {
+    const k = `${r.namespace}\u0000${r.agent_id}`;
+    if (seenLink.has(k)) return false;
+    seenLink.add(k);
+    return true;
+  }).map(r => ({ ...r, index_name: L }));
+  const files = [...b.libraryFiles.filter(inLib), ...b.libraryFiles.filter(r => !inLib(r))];
+  const seenId = new Set();
+  const seenName = new Set();
+  b.libraryFiles = files.filter(r => {
+    const byId = `${r.namespace}\u0000${r.file_id}`;
+    const byName = `${r.namespace}\u0000${r.file_name}`;
+    if (seenId.has(byId) || (!inLib(r) && seenName.has(byName))) return false;
+    seenId.add(byId);
+    seenName.add(byName);
+    return true;
+  }).map(r => ({ ...r, index_name: L }));
+  return b;
+}
+
+const NO_VECTORS_NOTE = from => `${from || 'the source'} keeps no knowledge-base chunks in its database (it predates pgvector), so a copy carries its KB links and file records but not the chunks — bring them with scripts/kb-copy-from-pinecone.js, or the agent's KB Retrievers find nothing here`;
+
+/**
+ * Every chunk of the linked KBs, page by page. `page(namespace, after)` →
+ * { vectors, next } | null (null = the source has no vectors to give).
+ * @returns {Promise<Array|null>}
+ */
+async function readVectors(namespaces, page) {
+  const out = [];
+  for (const ns of namespaces) {
+    let after = '';
+    do {
+      const p = await page(ns, after);
+      if (!p) return null;
+      out.push(...p.vectors);
+      after = p.next;
+    } while (after);
+  }
+  return out;
+}
 
 // ─── Readers ───────────────────────────────────────────────────────
 
@@ -73,10 +141,23 @@ async function readFromDb(q, slug, { from } = {}) {
     : [];
   const agentLog = await q('SELECT * FROM agent_log WHERE agent_id = $1 ORDER BY applied_at', [agent.id]);
   const legacy = await q('SELECT * FROM agents WHERE url_slug = $1', [slug]);
-  return {
+  const liveSources = await q(`SELECT ${LIVE_COLS.join(', ')} FROM live_sources WHERE agent_id = $1 ORDER BY created_at`, [agent.id])
+    .catch(err => { if (err.code === '42P01') return []; throw err; });
+  // The chunks, through the store's own export (q adapted to a client).
+  const asClient = { query: (sql, params) => q(sql, params).then(rows => ({ rows })) };
+  const kbVectors = await readVectors([...new Set(kbLinks.map(k => k.namespace))], async (ns, after) => {
+    try {
+      return await vectorStore.exportVectors(ns, { after, limit: 500 }, asClient);
+    } catch (err) {
+      if (err instanceof vectorStore.KbStoreError && err.status === 503) return null; // no kb_vectors there
+      throw err;
+    }
+  });
+  return oneLibrary({
     from, via: 'db', slug, agent, folders, project, agentVersions, crews, crewVersions,
-    kbLinks, libraryFiles, agentLog, legacy, sourceDoc: null, notes: [],
-  };
+    kbLinks, libraryFiles, kbVectors, agentLog, legacy, liveSources, sourceDoc: null,
+    notes: kbVectors ? [] : [NO_VECTORS_NOTE(from)],
+  });
 }
 
 const enc = encodeURIComponent;
@@ -91,11 +172,14 @@ const earliest = versions => asDate((versions || []).map(v => v.createdAt).filte
 async function getJson(apiUrl, pathAndQuery) {
   let r;
   try {
-    r = await fetch(`${apiUrl}${pathAndQuery}`, { signal: AbortSignal.timeout(30000) });
+    r = await fetch(`${apiUrl}${pathAndQuery}`, { signal: AbortSignal.timeout(30000), headers: outgoing.headersForServer(apiUrl) });
   } catch (err) {
     throw new Error(`could not reach ${apiUrl} (${err.message})`);
   }
   if (r.status === 404) return null;
+  if (r.status === 401 || r.status === 403) {
+    throw new Error(`${apiUrl} needs a read key (LYBI_ENV_KEY_<ENV>) that is missing or no longer valid`);
+  }
   if (!r.ok) throw new Error(`${apiUrl}${pathAndQuery.split('?')[0]} answered ${r.status}`);
   return r.json();
 }
@@ -169,21 +253,42 @@ async function readFromApi(apiUrl, slug, { from } = {}) {
     const files = await need(`/api/library/files?namespace=${enc(k.namespace)}&indexName=${enc(k.index_name)}`);
     for (const f of files.files || []) libraryFiles.push({ ...snakeRow(f), created_at: asDate(f.createdAt) });
   }
+  // The chunks: a source without the export (404) or without a store (503) has none to give.
+  const kbVectors = await readVectors([...new Set(kbLinks.map(k => k.namespace))], async (ns, after) => {
+    try {
+      return await getJson(apiUrl, `/api/library/kbs/${enc(ns)}/vectors?limit=500&after=${enc(after)}`);
+    } catch (err) {
+      if (/answered 503$/.test(err.message)) return null;
+      throw err;
+    }
+  });
+  // Live sources (#1058): settings only. A source server without live data
+  // (older, or tables missing) has none to give.
+  let liveSources = [];
+  try {
+    const live = await getJson(apiUrl, `/api/live-data/agents/${enc(slug)}/sources`);
+    liveSources = ((live && live.sources) || []).map(x => ({
+      key: x.key, name: x.name, type_id: x.typeId, settings: x.settings, schedule: x.schedule, max_chars: x.maxChars,
+    }));
+  } catch (err) {
+    if (!/answered 503$/.test(err.message)) throw err;
+  }
   const entries = log.entries || [];
   const agentLog = [...entries].reverse()
     .map(e => ({ ...snakeRow(e), applied_at: asDate(e.appliedAt) }));
 
   const notes = [];
+  if (!kbVectors) notes.push(NO_VECTORS_NOTE(from));
   if (!listed.agentId) notes.push('it is not on the source agent list (delisted), so its folder and archive state are not known — placed at the top level unless a folder is given');
   if (entries.length >= 100) notes.push('only the newest 100 change-history entries come through the source API');
-  return {
+  return oneLibrary({
     from, via: 'api', slug, agent, folders,
     project: [{ id: doc.id, owner_user_id: `copy:${from || 'api'}`.slice(0, 64), name: doc.name || '', spec: doc.spec || '' }],
-    agentVersions, crews, crewVersions, kbLinks, libraryFiles, agentLog,
+    agentVersions, crews, crewVersions, kbLinks, libraryFiles, kbVectors, agentLog, liveSources,
     legacy: [], // made by the runtime on the agent's first chat here
     sourceDoc: doc,
     notes,
-  };
+  });
 }
 
 /** Counts per part — the plan both the script and the MCP print. */
@@ -191,7 +296,8 @@ function planOf(b) {
   return {
     folders: b.folders.length, project: b.project.length, agent: 1, agentVersions: b.agentVersions.length,
     crews: b.crews.length, crewVersions: b.crewVersions.length, kbLinks: b.kbLinks.length,
-    libraryFiles: b.libraryFiles.length, agentLog: b.agentLog.length, legacyAgentRow: b.legacy.length,
+    libraryFiles: b.libraryFiles.length, kbVectors: b.kbVectors ? b.kbVectors.length : 0,
+    agentLog: b.agentLog.length, legacyAgentRow: b.legacy.length, liveSources: (b.liveSources || []).length,
   };
 }
 
@@ -267,6 +373,42 @@ const asParam = v => (v !== null && typeof v === 'object' && !(v instanceof Date
  *       'fresh'  — drop the id, let the target number it
  * An undefined value is left out, so the column's default applies.
  */
+/** The columns of live_sources that are SETTINGS (what a copy carries). */
+const LIVE_COLS = ['key', 'name', 'type_id', 'settings', 'schedule', 'max_chars'];
+
+/**
+ * Live sources (#1058) into the target, inside the copy's transaction:
+ * a key the target agent lacks is added OFF; a key it has gets the source's
+ * settings, keeping its own on/off, text and runs. A target without the
+ * tables (migration 081 not run) takes none — checked first, so the
+ * transaction never sees a failing statement.
+ */
+async function copyLiveSources(client, agentId, sources) {
+  if (!sources.length) return 0;
+  const [{ t }] = (await client.query("SELECT to_regclass('live_sources') AS t")).rows;
+  if (!t) return 0;
+  let n = 0;
+  for (const src of sources) {
+    const settings = JSON.stringify(src.settings || {});
+    const sched = JSON.stringify(src.schedule || {});
+    const upd = await client.query(
+      `UPDATE live_sources SET name = $3, type_id = $4, settings = $5::jsonb, schedule = $6::jsonb, max_chars = $7, updated_at = now()
+        WHERE agent_id = $1 AND key = $2`,
+      [agentId, src.key, src.name, src.type_id, settings, sched, src.max_chars],
+    );
+    if (!upd.rowCount) {
+      const id = `lsrc_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+      await client.query(
+        `INSERT INTO live_sources (id, agent_id, key, name, type_id, settings, schedule, max_chars, enabled, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,false,'copy')`,
+        [id, agentId, src.key, src.name, src.type_id, settings, sched, src.max_chars],
+      );
+    }
+    n += 1;
+  }
+  return n;
+}
+
 async function insertRows(client, table, rows, mode = 'keep') {
   let n = 0;
   for (const row of rows) {
@@ -323,12 +465,18 @@ async function copyBundle({ connect, bundle: b, existing = null, placement = { m
       kbLinks: await insertRows(client, 'kb_links', b.kbLinks, 'fresh'),
       agentLog: await insertRows(client, 'agent_log', b.agentLog, 'fresh'),
       libraryFiles: 0,
+      kbVectors: 0,
       legacyAgentRow: 0,
+      liveSources: await copyLiveSources(client, agent.id, b.liveSources || []),
     };
     // File records: only those the target doesn't have yet (several agents can share a namespace).
     for (const f of b.libraryFiles) {
       const [has] = (await client.query('SELECT 1 FROM library_files WHERE index_name = $1 AND namespace = $2 AND file_id = $3', [f.index_name, f.namespace, f.file_id])).rows;
       if (!has) done.libraryFiles += await insertRows(client, 'library_files', [f], 'fresh');
+    }
+    // The chunks: those the target doesn't have yet (a KB here may already hold them).
+    if (b.kbVectors && b.kbVectors.length) {
+      done.kbVectors = await vectorStore.insertVectors(client, b.kbVectors, { onConflict: 'skip' });
     }
     // The legacy agents row: only if the target has none (its conversations point at it).
     if (b.legacy.length) {
@@ -371,6 +519,6 @@ function compareDocs(source, target, { fromName = 'the source', toName = 'the ta
 }
 
 module.exports = {
-  readFromDb, readFromApi, loadDocViaApi, planOf,
+  readFromDb, readFromApi, loadDocViaApi, planOf, oneLibrary,
   inspectTarget, localChangesText, copyBundle, compareDocs,
 };

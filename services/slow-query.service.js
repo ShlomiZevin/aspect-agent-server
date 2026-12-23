@@ -108,6 +108,8 @@ class SlowQueryService {
       return { plan: null, recommendation: rec, alreadyAnalyzed: true };
     }
 
+    if (require('./biData').off()) throw require('./biData').refused();
+
     // Run EXPLAIN without ANALYZE to avoid re-executing the slow query
     let plan = null;
     let explainError = null;

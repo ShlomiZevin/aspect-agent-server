@@ -5,6 +5,8 @@
  * Functions are registered with name "funcName" and called via "call<FuncName>" pattern
  * This service is independent of the LLM provider (OpenAI, Anthropic, etc.)
  */
+const { keysOf } = require('./safeError');
+
 class FunctionRegistry {
   constructor() {
     // Map of function name -> handler function
@@ -126,7 +128,7 @@ class FunctionRegistry {
 
     const { handler } = this.functions.get(funcName);
 
-    console.log(`🔧 Executing function: ${funcName}`, JSON.stringify(params));
+    console.log(`🔧 Executing function: ${funcName} (params: ${keysOf(params)})`);
 
     try {
       const result = await handler(params);
@@ -151,7 +153,7 @@ class FunctionRegistry {
 
     const { handler } = this.functions.get(funcName);
 
-    console.log(`🔧 Executing function: ${funcName}`, JSON.stringify(params));
+    console.log(`🔧 Executing function: ${funcName} (params: ${keysOf(params)})`);
 
     try {
       const result = await handler(params);

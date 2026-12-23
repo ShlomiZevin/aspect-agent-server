@@ -12,7 +12,7 @@ const media = require('../services/media.service');
 
 function fail(res, err) {
   console.error('[hq/media]', err.message);
-  if (!res.headersSent) res.status(500).json({ error: err.message });
+  if (!res.headersSent) res.status(err.code === 'not_connected' ? err.status : 500).json({ error: err.message });
 }
 
 router.get('/', async (req, res) => {

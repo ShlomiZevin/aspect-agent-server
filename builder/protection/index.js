@@ -29,6 +29,8 @@ async function load() {
  * @returns {Promise<null | { detectors: string[], message: string }>}
  */
 async function checkMessage(text, agentBody, crewBody, lang) {
+  // Anything but text would be read as "nothing found". Refuse it instead.
+  if (typeof text !== 'string') throw new TypeError('checkMessage: the message must be text');
   const m = await load();
   return m.checkMessage(text, agentBody, crewBody, lang);
 }

@@ -4,7 +4,7 @@
  */
 const { randomUUID } = require('node:crypto');
 const { db } = require('../db/client');
-const { aiPendingActions, leads: leadsT, opportunities, quotations } = require('../db/schema');
+const { aiPendingActions, leads: leadsT, opportunities, quotations, salesActivities } = require('../db/schema');
 const { can, scopeFor, Forbidden } = require('../auth/rbac');
 const { snapshot } = require('../services/snapshot');
 const m = require('../services/metrics');
@@ -40,8 +40,8 @@ const TOOLS = [
     { name: 'company_overview', description: 'תמונת מצב כללית בהרשאות המשתמש: פרויקטים, משימות, איחורים, דיווחי שעות, חריגות שזוהו, ונתונים כספיים אם מורשה. התחל מכאן לשאלות כלליות.', input_schema: { type: 'object', properties: {} },
         run: c => {
             const open = c.sc.tasks().filter(m.isOpen), projs = c.sc.projects().filter(p => !['הושלם', 'בוטל', 'מוקפא'].includes(p.status));
-            return { today: m.today(), user: c.u.name, role: c.u.role, active_projects: projs.length, projects_at_risk: projs.map(p => ({ name: p.name, risks: m.projectRisks(c.snap, p, fin(c)) })).filter(p => p.risks.length), open_tasks: open.length, late_tasks: open.filter(m.isLate).length, critical: open.filter(t => t.priority === 'קריטית').length, waiting_management: open.filter(t => t.status === 'ממתינה להחלטת הנהלה').map(t => t.title), commitments_7d: m.upcomingCommitments(c.snap, c.sc), insights: m.insights(c.snap, c.sc, fin(c), can(c.u, 'sales')).map(i => i.text),
-                ...(fin(c) ? { mrr: m.mrr(c.snap), revenue_by_month: Object.fromEntries(m.lastMonths(4).map(mo => [mo, m.sum(c.snap.revenue.filter(r => r.month === mo), r => r.amount)])) } : {}) };
+            return { today: m.today(), user: c.u.name, role: c.u.role, active_projects: projs.length, projects_at_risk: projs.map(p => ({ name: p.name, risks: m.projectRisks(c.snap, p, fin(c)) })).filter(p => p.risks.length), open_tasks: open.length, late_tasks: open.filter(m.isLate).length, critical: open.filter(t => t.priority === 'קריטית').length, waiting_management: open.filter(t => t.status === 'ממתינה להחלטת הנהלה').map(t => t.title), waiting_customer: open.filter(t => t.status === 'ממתינה ללקוח').length, timesheet_last_week_missing: m.compliance(c.snap, c.sc.employees().filter(e => e.active !== false)).filter(x => !x.complete).map(x => x.name), commitments_7d: m.upcomingCommitments(c.snap, c.sc), insights: m.insights(c.snap, c.sc, fin(c), can(c.u, 'sales')).map(i => i.text),
+                ...(fin(c) ? { mrr: m.mrr(c.snap), arr: m.mrr(c.snap) * 12, revenue_by_month: Object.fromEntries(m.lastMonths(4).map(mo => [mo, m.sum(c.snap.revenue.filter(r => r.month === mo), r => r.amount)])) } : {}) };
         } },
     { name: 'find_tasks', description: 'חיפוש וסינון משימות. כל הפרמטרים אופציונליים. owner יכול להיות "me".', input_schema: { type: 'object', properties: { text: { type: 'string' }, status: { type: 'string', enum: [...TASK_STATUSES] }, owner: { type: 'string' }, customer: { type: 'string' }, project: { type: 'string' }, priority: { type: 'string', enum: [...PRIORITIES] }, late_only: { type: 'boolean' }, unassigned_only: { type: 'boolean' }, include_done: { type: 'boolean' }, due_within_days: { type: 'number' }, limit: { type: 'number' } } },
         run: (c, i) => {
@@ -126,7 +126,8 @@ const TOOLS = [
             if (!fin(c))
                 throw new Forbidden('נתונים פיננסיים');
             const rows = i.by === 'project' ? c.snap.projects.filter(p => !c.snap.byId.cust.get(p.customerId)?.isInternal).map(p => ({ name: p.name, ...m.projectProfit(c.snap, p) })) : c.snap.customers.filter(x => !x.isInternal).map(x => ({ name: x.name, ...m.customerProfit(c.snap, x) }));
-            return { method: 'רווח גולמי = הכנסות − (שעות × עלות שעה) − עלויות ישירות', rows: rows.map(r => ({ name: r.name, revenue: Math.round(r.revenue), cost: Math.round(r.cost), gross_profit: Math.round(r.grossProfit), margin: pct(r.margin), hours: m.r1(r.hours) })) };
+            const unbilled = c.snap.time.filter(e => !e.billable && !c.snap.byId.cust.get(e.customerId)?.isInternal), mo = m.today().slice(0, 7);
+            return { method: 'רווח גולמי = הכנסות − (שעות × עלות שעה) − עלויות ישירות', unbilled_customer_hours: m.r1(m.sum(unbilled, e => e.hours)), unbilled_customer_hours_this_month: m.r1(m.sum(unbilled.filter(e => e.date.startsWith(mo)), e => e.hours)), mrr: m.mrr(c.snap), rows: rows.map(r => ({ name: r.name, revenue: Math.round(r.revenue), cost: Math.round(r.cost), gross_profit: Math.round(r.grossProfit), margin: pct(r.margin), hours: m.r1(r.hours) })) };
         } },
     { name: 'employee_load', description: 'עומסים וזמינות עובדים ל-3 שבועות, ניצול בחודש הקודם, אחוז לחיוב ומיומנויות.', input_schema: { type: 'object', properties: { employee: { type: 'string' } } },
         run: (c, i) => {
@@ -143,15 +144,19 @@ const TOOLS = [
             if (!can(c.u, 'time.approve'))
                 return { mine: m.compliance(c.snap, [c.snap.byId.emp.get(c.u.employeeId)]) };
             const ents = c.sc.timeEntries();
-            return { week: m.lastWeek(), employees: m.compliance(c.snap, c.sc.employees()), duplicates: m.duplicates(ents).length, long_days: m.longDays(ents).map(x => ({ ...x, name: c.snap.byId.emp.get(x.employeeId)?.name })), pending_hours: m.r1(m.sum(ents.filter(e => e.status === 'pending'), e => e.hours)) };
+            const dups = m.duplicates(ents), en = (id) => c.snap.byId.emp.get(id)?.name ?? '—';
+            const pend = new Map();
+            ents.filter(e => e.status === 'pending').forEach(e => pend.set(en(e.employeeId), (pend.get(en(e.employeeId)) ?? 0) + e.hours));
+            return { week: m.lastWeek(), employees: m.compliance(c.snap, c.sc.employees()), duplicates: dups.length, possible_duplicates: dups.slice(0, 30).map(([a]) => `${en(a.employeeId)} ${a.date} ${a.description} ${a.hours}ש׳`), long_days: m.longDays(ents).map(x => ({ ...x, name: en(x.employeeId) })), pending_hours: m.r1(m.sum(ents.filter(e => e.status === 'pending'), e => e.hours)), pending_by_employee: [...pend].sort((a, b) => b[1] - a[1]).map(([name, hours]) => ({ name, hours: m.r1(hours) })) };
         } },
     { name: 'sales_pipeline', description: 'לידים, הזדמנויות, הצעות מחיר, צבר משוקלל ועסקאות תקועות. מחייב הרשאת מכירות.', input_schema: { type: 'object', properties: {} },
         run: async (c) => {
             if (!can(c.u, 'sales') && !fin(c))
                 throw new Forbidden('נתוני מכירות');
-            const [ls, os, qs] = await Promise.all([db.select().from(leadsT), db.select().from(opportunities), db.select().from(quotations)]);
+            const [ls, os, qs, acts] = await Promise.all([db.select().from(leadsT), db.select().from(opportunities), db.select().from(quotations), db.select().from(salesActivities)]);
             const open = os.filter(o => !['זכייה', 'הפסד'].includes(o.stage));
-            return { weighted_pipeline: Math.round(m.sum(open, o => (o.setupAmount + o.mrr * 12) * o.probability / 100)), opportunities: os.map(o => ({ name: o.name, stage: o.stage, setup: o.setupAmount, mrr: o.mrr, probability: o.probability, close: o.expectedClose, days_idle: o.lastActivityAt ? m.daysBetween(o.lastActivityAt, m.today()) : null, blockers: o.blockers, next: o.nextAction })), leads: ls.map(l => ({ company: l.company, status: l.status, source: l.source, potential: l.potential, interest: l.interest, next_type: l.nextActionType, next: l.nextAction, next_due: l.nextActionDue, next_time: l.nextActionTime, next_stage: l.nextStage })), quotes: qs.map(q => ({ number: q.number, version: q.version, status: q.status, approved: !!q.approvedBy })), installed_products: c.snap.customers.filter(x => x.status === 'פעיל').map(x => `${x.name}: ${x.products.join(', ')}`) };
+            const lastActs = (id) => acts.filter(a => a.leadId === id).sort((a, b) => +a.at - +b.at).slice(-3).map(a => ({ date: new Date(a.at).toISOString().slice(0, 10), type: a.kind, note: a.summary ?? undefined, stage: a.stage ?? undefined, by: c.snap.byId.emp.get(a.byId ?? '')?.name }));
+            return { weighted_pipeline: Math.round(m.sum(open, o => (o.setupAmount + o.mrr * 12) * o.probability / 100)), opportunities: os.map(o => ({ name: o.name, stage: o.stage, setup: o.setupAmount, mrr: o.mrr, probability: o.probability, close: o.expectedClose, last_activity: o.lastActivityAt, days_idle: o.lastActivityAt ? m.daysBetween(o.lastActivityAt, m.today()) : null, blockers: o.blockers, next: o.nextAction })), leads: ls.map(l => ({ company: l.company, status: l.status, source: l.source, potential: l.potential, interest: l.interest, next_type: l.nextActionType, next: l.nextAction, next_due: l.nextActionDue, next_time: l.nextActionTime, next_stage: l.nextStage, last_activities: lastActs(l.id), notes: l.notes ?? undefined })), quotes: qs.map(q => ({ number: q.number, version: q.version, status: q.status, date: q.date, approved: !!q.approvedBy, opportunity: os.find(o => o.id === q.opportunityId)?.name })), installed_products: c.snap.customers.filter(x => x.status === 'פעיל').map(x => `${x.name}: ${x.products.join(', ')}`) };
         } },
     /* ---------- write tools (confirmation required) ---------- */
     { name: 'create_task', write: true, description: 'יצירת משימה. owner: שם עובד, "me", או "צוות פיתוח"/"צוות BI"/"צוות תמיכה" (ייבחר העובד הפנוי בצוות). due בפורמט YYYY-MM-DD.', input_schema: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, customer: { type: 'string' }, project: { type: 'string' }, owner: { type: 'string' }, due: { type: 'string' }, priority: { type: 'string', enum: [...PRIORITIES] }, estimate_hours: { type: 'number' }, category: { type: 'string' } }, required: ['title'] },

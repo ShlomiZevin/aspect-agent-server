@@ -133,9 +133,10 @@ async function logTime(u, raw, o = {}) {
     if (dup)
         throw new HttpError(409, 'נראה שזה דיווח כפול לאותו יום ואותה פעילות');
     const row = { id: newId('h'), employeeId, date: i.date, customerId, projectId, taskId: i.taskId ?? null, hours: hoursN, startTime: i.startTime ?? null, endTime: i.endTime ?? null, activityType: i.activityType, description: i.description, billable: internal ? false : (i.billable ?? task?.billable ?? true), status: 'pending', source: o.viaAi ? 'ai' : i.source };
-    await db.insert(s.timeEntries).values(row);
+    // Aspect: checked BEFORE the insert — the original inserted first, so the refused report stayed in.
     if (sameDay.reduce((t, x) => t + x.hours, 0) + hoursN > 16)
         throw new HttpError(400, 'סה״כ השעות ביום עולה על 16');
+    await db.insert(s.timeEntries).values(row);
     if (task && task.status === 'פתוחה' && employeeId === task.ownerId)
         await db.update(s.tasks).set({ status: 'בביצוע', updatedAt: new Date() }).where(eq(s.tasks.id, task.id));
     const dayTotal = sameDay.reduce((t, x) => t + x.hours, 0) + hoursN;
@@ -177,3 +178,39 @@ async function notify(employeeId, kind, title, link) {
 const markRead = (employeeId, id) => db.update(s.notifications).set({ read: true }).where(and(eq(s.notifications.id, id), eq(s.notifications.employeeId, employeeId)));
 
 module.exports = { TASK_STATUSES, PRIORITIES, ACTIVITY_TYPES, TaskInput, createTask, TaskPatch, updateTask, TimeInput, TimePatch, hoursBetween, logTime, decideTime, LeadInput, createLead, notify, markRead };
+/* ---------- time: reminder to whoever did not complete a week's report ---------- */
+/**
+ * POST /time/remind (and the management dashboard): one in-app notification per employee who did not
+ * complete the week (default: last week, everyone missing that the caller may see) + one audit line.
+ * Real Teams / Outlook sending comes later.
+ */
+const RemindInput = z.object({ employeeIds: z.array(z.string()).min(1).optional(), weekStart: dateStr.optional() });
+async function remindTime(u, raw = {}, o = {}) {
+    assert(can(u, 'time.approve'), 'שליחת תזכורת דיווח');
+    const i = RemindInput.parse(raw ?? {});
+    const m = require('./metrics');
+    const snap = await snapshot();
+    const sc = scopeFor(u, snap);
+    const ws = i.weekStart ? m.weekStart(i.weekStart) : m.lastWeek()[0];
+    const we = m.addDays(ws, 4);
+    let pool = sc.employees().filter(e => e.active !== false);
+    if (i.employeeIds) {
+        for (const id of i.employeeIds) {
+            const e = snap.byId.emp.get(id);
+            if (!e)
+                throw notFound('עובד');
+            assert(sc.employee(e), `תזכורת ל${e.name}`);
+        }
+        pool = pool.filter(e => i.employeeIds.includes(e.id));
+    }
+    const comp = m.compliance(snap, pool, ws);
+    const missing = comp.filter(c => !c.complete), skipped = comp.filter(c => c.complete).map(c => c.name);
+    const [y, mo, d] = ws.split('-');
+    for (const c of missing)
+        await notify(c.employeeId, 'time_reminder', `תזכורת: חסר דיווח שעות לשבוע ${+d}.${+mo}.${y.slice(2)} (${m.r1(c.hours)} מתוך ${c.expected} שעות)`, '/time');
+    if (missing.length)
+        await audit(u, 'remind', 'time', null, `תזכורת דיווח שעות לשבוע ${ws} ל-${missing.length} עובדים: ${missing.map(c => c.name).join(', ')}`, { viaAi: o.viaAi, after: { week: [ws, we], employeeIds: missing.map(c => c.employeeId) } });
+    return { sent: missing.length, names: missing.map(c => c.name), employeeIds: missing.map(c => c.employeeId), week: [ws, we], skipped };
+}
+module.exports.remindTime = remindTime;
+module.exports.RemindInput = RemindInput;

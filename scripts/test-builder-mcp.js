@@ -214,7 +214,12 @@ async function removeIfPresent(slug) {
 
     const proxied = await get('', { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'lybi.ai' });
     check('behind a proxy, URLs use the public host', proxied.text.includes('https://lybi.ai/builder/mcp/agents'));
-    check('…including the bundle URL', proxied.text.includes('https://lybi.ai/api/builder/ai-bundle'));
+    // Where the access lock is on, the bundle is served behind the MCP door itself
+    // (mcpRoute.js entryDoc, #1027); without it, at the old public /api address.
+    const bundleUrl = require('../access/settings').enabled()
+      ? 'https://lybi.ai/builder/mcp/ai-bundle'
+      : 'https://lybi.ai/api/builder/ai-bundle';
+    check('…including the bundle URL', proxied.text.includes(bundleUrl), bundleUrl);
 
     section('code + addons');
     const ts = await get('/code/builder/types/index.ts');
@@ -298,7 +303,7 @@ async function removeIfPresent(slug) {
     section('knowledge bases');
     check('entry page lists the KB reads', doc.text.includes('/kbs') && doc.text.includes('config.kbNamespaces'));
     const kbsPage = await get('/kbs');
-    check('every KB', kbsPage.status === 200 && kbsPage.text.includes('Knowledge bases in the Pinecone index'));
+    check('every KB', kbsPage.status === 200 && kbsPage.text.includes('Knowledge bases in this environment'));
     check('hq is not offered as an agent KB', !/^- hq /m.test(kbsPage.text));
     const firstKb = (kbsPage.text.match(/^- ([a-z0-9-]+) · \d+ chunks/m) || [])[1];
     check('at least one KB to read', !!firstKb, kbsPage.text.slice(0, 200));
@@ -335,16 +340,20 @@ async function removeIfPresent(slug) {
     section('knowledge-base files + search (#949)');
     check('entry page teaches upload and search', doc.text.includes('/kbs/<name>/files') && doc.text.includes('/kbs/search'));
     const kbLibrary = require('../services/kbLibrary.service');
+    const vectorStore = require('../services/kb.vectorStore.service');
     const fileIds = async () => (await kbLibrary.listFiles(TEST_KB)).map(f => f.fileId);
+    const chunksOf = async fileId => (await vectorStore.listVectors(TEST_KB, { fileId, limit: 1000 })).length;
     const up1 = await post(`/kbs/${TEST_KB}/files`, { fileName: 'zz-fruit.md', text: 'The zebra fruit is purple and grows only on Tuesdays in the battery orchard.' });
     check('first file creates the KB', up1.status === 200 && up1.text.includes('Created knowledge base'), up1.text.slice(0, 120));
     const firstIds = await fileIds();
     check('…recorded like an admin upload', firstIds.length === 1);
+    check('…and its chunks are in this environment\'s store', firstIds.length === 1 && (await chunksOf(firstIds[0])) > 0);
     const s1 = await post('/kbs/search', { namespaces: [TEST_KB], query: 'what colour is the zebra fruit?' });
     check('search finds it, and shows what the prompt gets', s1.status === 200 && s1.text.includes('purple') && s1.text.includes('Relevant Knowledge Base Content'), s1.text.slice(0, 160));
     const up2 = await post(`/kbs/${TEST_KB}/files`, { fileName: 'zz-fruit.md', text: 'The zebra fruit is orange now.', replace: true });
     const afterReplace = await fileIds();
     check('replace swaps the file of that name', up2.status === 200 && up2.text.includes('Replaced') && afterReplace.length === 1 && afterReplace[0] !== firstIds[0], up2.text.slice(0, 120));
+    check('…and the replaced file\'s chunks are gone', (await chunksOf(firstIds[0])) === 0 && (await chunksOf(afterReplace[0])) > 0);
     check('base64 upload', (await post(`/kbs/${TEST_KB}/files`, { fileName: 'zz-b.txt', base64: Buffer.from('Battery base64 file.').toString('base64') })).status === 200);
     check('upload with no content → 400', (await post(`/kbs/${TEST_KB}/files`, { fileName: 'x.txt' })).status === 400);
     check('upload with no extension → 400', (await post(`/kbs/${TEST_KB}/files`, { fileName: 'x', text: 'a' })).status === 400);
@@ -353,6 +362,7 @@ async function removeIfPresent(slug) {
     check('search as an agent with no such retriever → 400 listing them', (await post('/kbs/search', { query: 'x', agent: TEST_SLUG, retriever: 'zz-none' })).status === 400);
     const delOne = await fetch(`${base}/kbs/${TEST_KB}/files/${afterReplace[0]}`, { method: 'DELETE' });
     check('delete a file', delOne.status === 200 && (await fileIds()).length === 1);
+    check('…its chunks are gone too', (await chunksOf(afterReplace[0])) === 0);
     check('delete an unknown file → 404', (await fetch(`${base}/kbs/${TEST_KB}/files/1`, { method: 'DELETE' })).status === 404);
 
     // ── the Spec (task #870) ──
@@ -910,6 +920,15 @@ async function removeIfPresent(slug) {
     check('unknown agent → 404 with a pointer', (await get('/agents/zz-no-such-agent/customer-problems')).status === 404);
     await db.query("DELETE FROM error_events WHERE agent_slug = $1 AND code = 'battery_test_cp'", [TEST_SLUG]).catch(() => {});
 
+    // ── the error center (task #1046) — read only here; writes: scripts/test-error-registry.js ──
+    section('error center');
+    check('entry page teaches the error center', doc.text.includes(`${base}/error-center`) && doc.text.includes(`${base}/error-center/kinds/<kind>`));
+    const ecPage = await get('/error-center');
+    const ecKinds = require('../builder/services/errorRegistry').KIND_IDS;
+    check('every kind reads, with its alert setting and this month\'s count',
+      ecPage.status === 200 && ecKinds.every(k => ecPage.text.includes(`\`${k}\``)) && /- Alert: /.test(ecPage.text) && /- Happened: /.test(ecPage.text), ecPage.text.slice(0, 200));
+    check('a change without a personal link → 403', (await post('/error-center/kinds/code', { minSeverity: 'low' })).status === 403);
+
     // ── management center access (task #985) — read only; needs migration 070 ──
     section('management center access');
     check('entry page teaches the access pages', doc.text.includes(`${base}/access`) && doc.text.includes(`${base}/agents/<slug>/access`));
@@ -920,6 +939,14 @@ async function removeIfPresent(slug) {
     check('access: unknown agent → 404', (await get('/agents/zz-no-such-agent/access')).status === 404);
     check('access is read only (no POST)', (await post('/access', { email: 'x@y.z' })).status === 404);
 
+    // ── data retention — reads here; every write is refused without a personal link ──
+    section('data retention');
+    check('entry page teaches retention', doc.text.includes(`${base}/retention`) && doc.text.includes(`${base}/retention/run`));
+    const ret = await get('/retention');
+    check('retention read: every kind and the last sweeps', ret.status === 200 && ret.text.includes('# Data retention of this environment') && /Run records .*: /.test(ret.text) && /Last sweeps \(\d+\):/.test(ret.text), ret.text.slice(0, 200));
+    check('retention change without a personal link → 403, nothing changed', (await post('/retention', { runs: 365, confirm: true })).status === 403);
+    check('retention run without a personal link → 403', (await post('/retention/run', {})).status === 403);
+
     // ── the agent's customer-chat users, real / test (tasks #999, #982) — read only ──
     section('users');
     check('entry page teaches the users pages', doc.text.includes(`${base}/agents/<slug>/users`) && doc.text.includes(`${base}/agents/<slug>/users/<user id>`));
@@ -929,6 +956,123 @@ async function removeIfPresent(slug) {
     check('users: unknown agent → 404', (await get('/agents/zz-no-such-agent/users')).status === 404);
     check('users: unknown user → 404', (await get(`/agents/${TEST_SLUG}/users/999999999`)).status === 404);
     check('users are read only (no POST)', (await post(`/agents/${TEST_SLUG}/users/1/suspend`, {})).status === 404);
+
+    // ── live data (#1058) ──
+    // On zz-mcp-test only. The feeds are served by this harness and the
+    // model call is a fake (no network, no tokens); the run, the claim,
+    // the record, the tick and the copy are the real ones, on this DB.
+    section('live data');
+    const liveSvc = require('../liveData/service');
+    const llm = require('../services/llm');
+    const realOneShot = llm.sendOneShot;
+    let fakeModelCalls = 0;
+    const LIVE_KEY = 'zz-battery';
+    const liveBriefing = `zz battery briefing — ${'שורה של סיכום. '.repeat(10)}\n`.repeat(8); // > 500 chars: the cap cuts it
+    try {
+      llm.sendOneShot = async (_sys, _msg, opts) => {
+        fakeModelCalls += 1;
+        await new Promise(r => setTimeout(r, 1500)); // long enough for a second "run now" to meet this one running
+        return { text: liveBriefing, stopReason: 'end_turn', usage: { inputTokens: 1200, outputTokens: 300 }, _model: opts.model };
+      };
+      const fresh = new Date(Date.now() - 3600e3).toUTCString();
+      app.get('/zz-live/feed.xml', (req, res) => res.type('application/xml').send(`<?xml version="1.0"?><rss version="2.0"><channel><title>zz</title><item><title>zz story one</title><link>https://zz.test/1</link><description>one</description><pubDate>${fresh}</pubDate></item><item><title>zz story two</title><link>https://zz.test/2</link><pubDate>${fresh}</pubDate></item></channel></rss>`));
+      app.get('/zz-live/blocked.xml', (req, res) => res.status(403).send('Access Denied'));
+      const origin = base.replace(/\/builder\/mcp$/, '');
+      const tAgentId = (await hydrate(TEST_SLUG)).agents[0].id;
+      await db.query('DELETE FROM live_source_runs WHERE agent_id = $1', [tAgentId]);
+      await db.query('DELETE FROM live_sources WHERE agent_id = $1', [tAgentId]);
+      const versionsBefore = (await db.query('SELECT count(*)::int AS n FROM builder_agent_versions WHERE agent_id = $1', [tAgentId])).rows[0].n;
+
+      const entry = await get('');
+      check('live data: the entry page names the pages', entry.text.includes(`${base}/agents/<slug>/live-data`) && entry.text.includes(`${base}/live-data/runs/<runId>`));
+      const types = await get('/live-data/types');
+      check('live data: the types page lists news-digest with its defaults', types.status === 200 && types.text.includes('`news-digest`') && types.text.includes('gpt-6.1-terra'));
+      check('live data: an agent with none says so', (await get(`/agents/${TEST_SLUG}/live-data`)).text.includes('No live sources yet'));
+      check('live data: unknown agent → 404', (await get('/agents/zz-no-such-agent/live-data')).status === 404);
+
+      const inputs = [
+        { kind: 'rss', name: 'zz feed', url: `${origin}/zz-live/feed.xml` },
+        { kind: 'rss', name: 'zz blocked', url: `${origin}/zz-live/blocked.xml` },
+      ];
+      const created = await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', name: 'ZZ battery', key: LIVE_KEY, enabled: false, maxChars: 500, settings: { inputs } });
+      check('live data: create → 200 with the token', created.status === 200 && created.text.includes(`{{live:${LIVE_KEY}}}`), created.text.slice(0, 160));
+      check('live data: the same key again → 409', (await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', key: LIVE_KEY })).status === 409);
+      const bad = await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'news-digest', key: 'zz-bad', settings: { lookbackHours: 500 } });
+      check('live data: a bad setting → 400 with the rule', bad.status === 400 && /from 1 to 72/.test(bad.text), bad.text);
+      check('live data: an unknown type → 400 naming the types', /news-digest/.test((await post(`/agents/${TEST_SLUG}/live-data`, { typeId: 'nope' })).text));
+      const versionsAfter = (await db.query('SELECT count(*)::int AS n FROM builder_agent_versions WHERE agent_id = $1', [tAgentId])).rows[0].n;
+      check('live data: adding a source makes NO agent version', versionsAfter === versionsBefore, `${versionsBefore} → ${versionsAfter}`);
+      const srcRow = (await db.query('SELECT * FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: stored off, with the default schedule (60 min, 07:00–23:00)', srcRow && !srcRow.enabled && srcRow.next_run_at === null && srcRow.schedule.everyMinutes === 60 && srcRow.schedule.activeFrom === '07:00');
+
+      const run1 = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      const runId = (run1.text.match(/run `(lrun_[a-z0-9]+)`/) || [])[1];
+      const run1b = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      check('live data: run now → a run id', run1.status === 200 && !!runId, run1.text);
+      check('live data: run now while it runs → the SAME run, no second one', run1b.text.includes('Already running') && run1b.text.includes(runId), run1b.text);
+      let runPage = '';
+      for (let i = 0; i < 60; i++) {
+        runPage = (await get(`/live-data/runs/${runId}`)).text;
+        if (!/^- running/m.test(runPage)) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      check('live data: the run ends "updated", the text cut by the cap', /^- updated \(the text was cut by the cap\)/m.test(runPage), runPage.slice(0, 300));
+      check('live data: its log shows the failed feed and the cut', runPage.includes('zz blocked: failed — it answered 403') && /cut to \d+/.test(runPage));
+      check('live data: cost and tokens are recorded', /tokens 1200 in \/ 300 out · cost \$0\.0027/.test(runPage), (runPage.match(/tokens.*$/m) || [''])[0]);
+      check('live data: exactly one model call', fakeModelCalls === 1, String(fakeModelCalls));
+      const srcPage = (await get(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`)).text;
+      check('live data: the source shows its text, the cut, and each input\'s status', srcPage.includes('zz battery briefing') && /CUT from \d+ to \d+/.test(srcPage) && /zz blocked .* FAILED/.test(srcPage) && /zz feed .* ok — 2 item/.test(srcPage), srcPage.slice(0, 600));
+      const after = (await db.query('SELECT content, running_since, last_run_id FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: the stored text respects the cap; the lease is released', after.content.length <= 500 && after.running_since === null && after.last_run_id === runId);
+
+      const { loadLiveReader } = require('../liveData/promptReader');
+      const { assemblePrompt } = require('../builder/runtime/promptAssembler');
+      const reader = await loadLiveReader({ agent: { id: tAgentId } });
+      const rendered = assemblePrompt({ instance: { pluginId: 'talker', promptTemplate: `News: {{live:${LIVE_KEY}}}` }, liveValueOf: reader });
+      check('live data: {{live:KEY}} renders the stored text in a prompt', rendered.startsWith('News: zz battery briefing'), rendered.slice(0, 80));
+
+      const run2 = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/run`, {});
+      const run2Id = (run2.text.match(/run `(lrun_[a-z0-9]+)`/) || [])[1];
+      let run2Page = '';
+      for (let i = 0; i < 60; i++) {
+        run2Page = (await get(`/live-data/runs/${run2Id}`)).text;
+        if (!/^- running/m.test(run2Page)) break;
+        await new Promise(r => setTimeout(r, 500));
+      }
+      check('live data: nothing new → "unchanged" and no model call', /^- unchanged/m.test(run2Page) && fakeModelCalls === 1, run2Page.slice(0, 200));
+
+      const upd = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { enabled: true, schedule: { everyMinutes: 15, activeFrom: null, activeTo: null }, settings: { lookbackHours: 6 } });
+      check('live data: change → saved, partial settings kept', upd.status === 200 && /on, every 15 min, around the clock/.test(upd.text), upd.text);
+      const onRow = (await db.query('SELECT settings, next_run_at FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: turning it on makes it due now; inputs untouched', onRow.next_run_at !== null && onRow.settings.lookbackHours === 6 && onRow.settings.inputs.length === 2);
+      check('live data: the key cannot change', (await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { key: 'other' })).status === 400);
+      const tick = await require('../liveData/tick').runTick({ onlyAgentIds: [tAgentId], prune: false });
+      check('live data: the tick runs the due source (this agent only)', tick.due === 1 && tick.ran === 1 && tick.unchanged === 1, JSON.stringify({ due: tick.due, ran: tick.ran, unchanged: tick.unchanged, failed: tick.failed }));
+      const nextRow = (await db.query('SELECT next_run_at > now() + interval \'14 minutes\' AS later FROM live_sources WHERE agent_id = $1 AND key = $2', [tAgentId, LIVE_KEY])).rows[0];
+      check('live data: …and schedules the next run 15 minutes on', nextRow.later === true);
+      await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}`, { enabled: false });
+
+      // Duplicate carries the settings, off, without the text.
+      const dup = await bp.duplicateProject({ projectId: (await hydrate(TEST_SLUG)).id, newSlug: 'zz-mcp-live-dup', newName: 'ZZ live dup' });
+      const dupRow = (await db.query('SELECT enabled, content, settings FROM live_sources WHERE agent_id = $1 AND key = $2', [dup.agentId, LIVE_KEY])).rows[0];
+      check('live data: duplicate carries the source — off, no text', dupRow && dupRow.enabled === false && dupRow.content === null && dupRow.settings.inputs.length === 2);
+      await bp.deleteProject({ projectId: dup.projectId });
+      const dupLeft = (await db.query('SELECT count(*)::int AS n FROM live_sources WHERE agent_id = $1', [dup.agentId])).rows[0].n;
+      check('live data: deleting an agent deletes its sources', dupLeft === 0);
+
+      const del = await post(`/agents/${TEST_SLUG}/live-data/${LIVE_KEY}/delete`, {});
+      check('live data: delete → gone with its runs', del.status === 200
+        && (await db.query('SELECT count(*)::int AS n FROM live_source_runs WHERE agent_id = $1', [tAgentId])).rows[0].n === 0);
+      check('live data: unknown source → 404 naming what exists', (await get(`/agents/${TEST_SLUG}/live-data/zz-nope`)).status === 404);
+    } finally {
+      llm.sendOneShot = realOneShot;
+      const tId = (await hydrate(TEST_SLUG).catch(() => null))?.agents?.[0]?.id;
+      if (tId) {
+        await db.query('DELETE FROM live_source_runs WHERE agent_id = $1', [tId]).catch(() => {});
+        await db.query('DELETE FROM live_sources WHERE agent_id = $1', [tId]).catch(() => {});
+      }
+      await removeIfPresent('zz-mcp-live-dup').catch(() => {});
+    }
 
     // ── refusals ──
     section('refusals');
@@ -949,7 +1093,7 @@ async function removeIfPresent(slug) {
     // Leave the test agent's tree empty again (the tree names the deleted crews).
     const tAgent = (await hydrate(TEST_SLUG).catch(() => null))?.agents?.[0];
     if (tAgent?.crewTree) await bp.setAgentCrewTree({ agentId: tAgent.id, versionId: tAgent.activeVersionId, crewTree: null }).catch(() => {});
-    await require('../services/kb.pinecone.service').deleteNamespaceByName(TEST_KB).catch(() => {});
+    await require('../services/kb.vectorStore.service').deleteNamespaceByName(TEST_KB).catch(() => {});
     await db.query('delete from library_files where namespace = $1', [TEST_KB]).catch(() => {});
     if (simConvIds.length) {
       const { conversations } = require('../db/schema');

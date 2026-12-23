@@ -14,12 +14,15 @@
  *   POST   /:slug/conversations/:convId/messages   → SSE stream
  */
 
+const { safeError } = require('../../services/safeError');
 const express = require('express');
 const { eq, and, desc, inArray, sql } = require('drizzle-orm');
 const db = require('../../services/db.pg');
 const { agents, conversations, messages, users } = require('../../db/schema');
 const { runOnce, runProactive, resolveTurnRunnable } = require('../runtime/BuilderRunner');
 const protection = require('../protection');
+const fieldHandling = require('../runtime/fieldHandling');
+const messageHandling = require('../runtime/messageHandling');
 const protectionEvents = require('../services/protectionEvents');
 const stopRegistry = require('../runtime/stopRegistry');
 const conversationPush = require('../../services/conversation-push.service');
@@ -29,6 +32,9 @@ const conversationAudience = require('../runtime/conversationAudience');
 const { suspensionOf } = require('../runtime/userSuspension');
 const { mergeMetadata } = require('../runtime/conversationMeta');
 const streamSurface = require('../runtime/streamSurface');
+const { isLeftOutOfHistory } = require('../runtime/refusalTurn');
+const customerDeletion = require('../services/customerDeletion');
+const access = require('../../access');
 
 const router = express.Router({ mergeParams: true });
 
@@ -37,6 +43,23 @@ router.use(require('./adminConversationsRoute'));
 
 function drizzle() {
   return db.getDrizzle();
+}
+
+/** Fields that were collected but of which nothing is kept (#1022); absent when there are none. */
+function collectedOf(blob) {
+  const names = fieldHandling.collectedNames(blob);
+  return names.length ? { collected: names } : {};
+}
+
+/**
+ * Every field an agent declares — its own and its crews' — as the Builder has
+ * them now. For values that are set outside a turn (#1022): by a person, or
+ * when a conversation starts.
+ */
+async function fieldDefsOf(slug) {
+  const project = await require('../services/builderProjects').hydrateProject({ agentSlug: slug });
+  const a = project && project.agents[0];
+  return a ? [...(a.fields || []), ...(a.crews || []).flatMap(c => c.fields || [])] : [];
 }
 
 /**
@@ -77,9 +100,15 @@ async function isSuspended(userId) {
   return !!u && suspensionOf(u.metadata).suspended;
 }
 
-async function resolveUserId(ownerUserId) {
+/**
+ * The user (internal id) a request acts for. While the access lock exists
+ * its guard has already settled it (access/runtimeGuard.js: the conversation
+ * first, and no account is ever re-created); the rest is the lock being off.
+ */
+async function resolveUserId(ownerUserId, req) {
   const d = drizzle();
   if (!ownerUserId) throw new Error('Missing ownerUserId');
+  if (req.ownerRowId !== undefined) return req.ownerRowId;
   const existing = await d.select().from(users)
     .where(eq(users.externalId, String(ownerUserId)))
     .limit(1);
@@ -112,7 +141,7 @@ router.post('/:slug/conversations', async (req, res) => {
     const { ownerUserId, seedMemory, source } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     const agentId = await resolveLegacyAgentId(slug);
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
     const owner = await userRowOf(userId);
     if (owner && suspensionOf(owner.metadata).suspended) return res.status(403).json({ error: SUSPENDED_MESSAGE, code: 'user_suspended' });
     const surface = source === 'live' ? 'live' : source === 'simulation' ? 'simulation' : 'builder-preview';
@@ -141,16 +170,18 @@ router.post('/:slug/conversations', async (req, res) => {
     if (Array.isArray(seedMemory) && seedMemory.length > 0) {
       const builderMemory = require('../runtime/builderMemory');
       const blob = await builderMemory.loadMemory(userId, conv.id);
+      const defs = await fieldDefsOf(slug);
       for (const s of seedMemory) {
         if (!s || typeof s.field !== 'string' || !s.field.trim() || s.value === undefined) continue;
         const domain = typeof s.domain === 'string' && s.domain.trim() ? s.domain.trim() : null;
         builderMemory.setField(blob, s.field.trim(), s.value, domain, 'memory');
+        fieldHandling.stampSet(blob, s.field.trim(), domain, defs);
       }
       await builderMemory.saveMemory(userId, conv.id, blob);
     }
     res.json({ conversationId: conv.id });
   } catch (err) {
-    console.error('[builder] POST conversation failed:', err);
+    console.error('[builder] POST conversation failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -191,10 +222,13 @@ router.get('/:slug/conversations', async (req, res) => {
       name: (c.metadata && c.metadata.name) || null,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
-      metadata: c.metadata,
+      // A customer's page needs one thing of it: the crew the conversation is in.
+      metadata: access.isOutsider(req)
+        ? { currentCrewId: (c.metadata && c.metadata.currentCrewId) || null }
+        : c.metadata,
     })) });
   } catch (err) {
-    console.error('[builder] GET conversations failed:', err);
+    console.error('[builder] GET conversations failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -269,7 +303,7 @@ router.get('/:slug/admin/conversations', async (req, res) => {
       ownerName: user ? (user.name || null) : null,
     })) });
   } catch (err) {
-    console.error('[builder] GET admin conversations failed:', err);
+    console.error('[builder] GET admin conversations failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -294,7 +328,7 @@ router.patch('/:slug/conversations/:convId', async (req, res) => {
       .where(eq(conversations.id, Number(convId)));
     res.json({ ok: true, name: trimmed });
   } catch (err) {
-    console.error('[builder] PATCH conversation failed:', err);
+    console.error('[builder] PATCH conversation failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -318,7 +352,7 @@ router.get('/:slug/conversations/:convId/audience', async (req, res) => {
     if (!conv) return res.status(404).json({ error: `No conversation ${req.params.convId} on this agent.` });
     res.json({ conversationId: conv.id, audience: conversationAudience.audienceOf(conv.metadata) });
   } catch (err) {
-    console.error('[builder] GET conversation audience failed:', err);
+    console.error('[builder] GET conversation audience failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -350,7 +384,7 @@ router.patch('/:slug/conversations/:convId/audience', async (req, res) => {
       .where(eq(conversations.id, id));
     res.json({ ok: true, conversationId: id, audience });
   } catch (err) {
-    console.error('[builder] PATCH conversation audience failed:', err);
+    console.error('[builder] PATCH conversation audience failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -366,10 +400,13 @@ router.get('/:slug/conversations/:convId/messages', async (req, res) => {
       .where(eq(messages.conversationId, Number(convId)))
       .orderBy(messages.createdAt);
     res.json({ messages: list.map(m => ({
-      id: m.id, role: m.role, content: m.content, createdAt: m.createdAt,
+      id: m.id, role: m.role, createdAt: m.createdAt,
+      // Field setup (#1022): a customer sees that something was hidden, never our field names.
+      content: access.isOutsider(req) ? messageHandling.textForCustomer(m) : m.content,
+      ...(!access.isOutsider(req) && m.metadata && m.metadata.fieldHandling ? { fieldHandling: m.metadata.fieldHandling } : {}),
     })) });
   } catch (err) {
-    console.error('[builder] GET messages failed:', err);
+    console.error('[builder] GET messages failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -393,11 +430,12 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
     const { convId } = req.params;
     const { ownerUserId } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const blob = await builderMemory.loadMemory(userId, Number(convId));
     res.json({
       memory:    blob.memory,
+      ...collectedOf(blob),
       thinking:  blob.thinking,
       summary:   blob.summary || {},
       // Ephemeral KB Retriever slots ({{kb:NAME}} injection text) — the
@@ -408,7 +446,7 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
       panels: blob.panels || {},
     });
   } catch (err) {
-    console.error('[builder] GET memory failed:', err);
+    console.error('[builder] GET memory failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -427,7 +465,7 @@ router.patch('/:slug/conversations/:convId/memory', async (req, res) => {
     const { ownerUserId, field, value, domain, kind, clear } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     if (!field) return res.status(400).json({ error: 'Missing field' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const section = kind === 'thinking' ? 'thinking' : 'memory';
     const blob = await builderMemory.loadMemory(userId, Number(convId));
@@ -435,14 +473,18 @@ router.patch('/:slug/conversations/:convId/memory', async (req, res) => {
       builderMemory.clearField(blob, field, section);
     } else {
       builderMemory.setField(blob, field, value, domain ?? null, section);
+      if (section === 'memory') fieldHandling.stampSet(blob, field, domain ?? null, await fieldDefsOf(req.params.slug));
     }
     await builderMemory.saveMemory(userId, Number(convId), blob);
+    // What was really kept (#1022) — the same as a read after a reload.
+    const kept = fieldHandling.persist(blob);
     res.json({
-      memory:   blob.memory,
+      memory:   kept.memory,
+      ...collectedOf(kept),
       thinking: blob.thinking,
     });
   } catch (err) {
-    console.error('[builder] PATCH memory failed:', err);
+    console.error('[builder] PATCH memory failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -464,7 +506,7 @@ router.get('/:slug/conversations/:convId/live-brain', async (req, res) => {
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolvePanelsForClient } = require('../runtime/liveBrainDispatcher');
@@ -497,7 +539,7 @@ router.get('/:slug/conversations/:convId/live-brain', async (req, res) => {
       frame:  runnable?.agent?.body?.liveBrain?.frame || null,
     });
   } catch (err) {
-    console.error('[builder] GET live-brain failed:', err);
+    console.error('[builder] GET live-brain failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -528,7 +570,7 @@ router.get('/:slug/conversations/:convId/live-brain/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET live-brain runs failed:', err);
+    console.error('[builder] GET live-brain runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -569,7 +611,7 @@ router.get('/:slug/conversations/:convId/profiler', async (req, res) => {
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.query;
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolveProfilerPanelsForClient } = require('../runtime/profilerDispatcher');
@@ -601,7 +643,7 @@ router.get('/:slug/conversations/:convId/profiler', async (req, res) => {
         : null,
     });
   } catch (err) {
-    console.error('[builder] GET profiler failed:', err);
+    console.error('[builder] GET profiler failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -630,7 +672,7 @@ router.get('/:slug/conversations/:convId/profiler/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET profiler runs failed:', err);
+    console.error('[builder] GET profiler runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -646,7 +688,7 @@ router.post('/:slug/conversations/:convId/profiler/refresh', async (req, res) =>
     const { slug, convId } = req.params;
     const { ownerUserId, version = 'active' } = req.body || {};
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const { refreshProfilerPanels } = require('../runtime/profilerDispatcher');
 
     const mode = version === 'viewing' ? 'viewing'
@@ -662,7 +704,7 @@ router.post('/:slug/conversations/:convId/profiler/refresh', async (req, res) =>
     });
     res.json({ panels });
   } catch (err) {
-    console.error('[builder] POST profiler refresh failed:', err);
+    console.error('[builder] POST profiler refresh failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
@@ -681,7 +723,7 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     if (!question || !String(question).trim()) return res.status(400).json({ error: 'Missing question' });
 
-    const userId = await resolveUserId(String(ownerUserId));
+    const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
     const { resolveRunnable } = require('../services/builderProjects');
     const { resolveProfilerPanelsForClient } = require('../runtime/profilerDispatcher');
@@ -710,12 +752,13 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
     // Recent conversation for grounding (last 20 turns, chronological).
     let history = [];
     try {
-      const rows = await drizzle().select({ role: messages.role, content: messages.content })
+      const rows = await drizzle().select({ role: messages.role, content: messages.content, metadata: messages.metadata })
         .from(messages)
         .where(eq(messages.conversationId, Number(convId)))
         .orderBy(desc(messages.id))
         .limit(20);
-      history = rows.reverse();
+      // A turn the provider refused never reaches a model again (refusalTurn.js).
+      history = rows.reverse().filter(m => !isLeftOutOfHistory(m));
     } catch { /* history is best-effort */ }
     const historyText = history
       .map(m => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`)
@@ -744,36 +787,56 @@ router.post('/:slug/conversations/:convId/profiler/ask', async (req, res) => {
       agentName:      runnable.agent.body?.name || String(slug),
       crewMember:     'profiler',
       conversationId: String(convId),
-      userId:         String(ownerUserId),
+      userId:         userId, // the internal number, never the external id (#1029)
       // Model route (#984): Ask Profiler is the agent's own call.
       ...(modelRoute.isVertex(modelRoute.routeOfAgentBody(runnable.agent.body)) ? { modelRoute: 'vertex' } : {}),
     });
 
     res.json({ answer: typeof answer === 'string' ? answer : (answer?.text || '') });
   } catch (err) {
-    console.error('[builder] POST profiler ask failed:', err);
+    console.error('[builder] POST profiler ask failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
 
+/** A refused deletion says why; anything else is a 500. */
+function deletionFailed(res, err, what) {
+  if (err instanceof customerDeletion.DeletionError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[builder] ${what} failed:`, safeError(err));
+  res.status(500).json({ error: 'Could not delete — nothing was deleted' });
+}
+
 /**
  * DELETE /api/agents/:slug/conversations/:convId
- *   Cascade: addon_runs, messages, conversation.
+ *   The Builder chat and the customer chat. Everything of the conversation,
+ *   everywhere (services/customerDeletion.js, #1029), or nothing.
+ *   404 unless it is a conversation of THIS agent.
  */
 router.delete('/:slug/conversations/:convId', async (req, res) => {
   try {
-    const { convId } = req.params;
-    const addonRunsStore = require('../runtime/addonRunsStore');
-    await addonRunsStore.deleteForConversation(Number(convId));
-    const d = drizzle();
-    await d.transaction(async tx => {
-      await tx.delete(messages).where(eq(messages.conversationId, Number(convId)));
-      await tx.delete(conversations).where(eq(conversations.id, Number(convId)));
+    await customerDeletion.deleteConversation({
+      conversationId: req.params.convId, agentSlug: req.params.slug, door: 'chat', actor: customerDeletion.actorOf(req),
     });
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE conversation failed:', err);
-    res.status(500).json({ error: err.message });
+    deletionFailed(res, err, 'DELETE conversation');
+  }
+});
+
+/**
+ * DELETE /api/agents/:slug/admin/users/:userId
+ *   Builder Admin → Users: the person and everything about them, on every
+ *   agent. 404 unless they are a user of this agent. (The V1 dashboard and
+ *   the super-admin page keep DELETE /api/admin/users/:userId.)
+ */
+router.delete('/:slug/admin/users/:userId', async (req, res) => {
+  try {
+    const r = await customerDeletion.deleteUser({
+      userId: req.params.userId, agentSlug: req.params.slug, door: 'admin', actor: customerDeletion.actorOf(req),
+    });
+    res.json({ userId: r.userId, deletedConversations: r.conversations, deletedMessages: r.counts.messages || 0 });
+  } catch (err) {
+    deletionFailed(res, err, 'DELETE user');
   }
 });
 
@@ -801,52 +864,31 @@ router.get('/:slug/messages/:messageId/runs', async (req, res) => {
       })),
     });
   } catch (err) {
-    console.error('[builder] GET runs failed:', err);
+    console.error('[builder] GET runs failed:', safeError(err));
     res.status(500).json({ error: err.message });
   }
 });
 
 /**
  * DELETE /api/agents/:slug/conversations/:convId/messages/:messageId
- *   Body: { fromHereDown?: boolean }
- *   When `fromHereDown` is true, also deletes every message inserted
- *   after this one (and their addon_runs). Otherwise just this one.
+ *   Body: { fromHereDown?: boolean, alsoMessageIds?: number[] }
+ *   Deletes this message and `alsoMessageIds` (its reply), or with
+ *   `fromHereDown` every message from this one on — with their add-on
+ *   runs, in one operation (services/customerDeletion.js, #1029). Prompts
+ *   of later runs that contain the text are blanked; fields, summaries and
+ *   panels stay.
  */
 router.delete('/:slug/conversations/:convId/messages/:messageId', async (req, res) => {
   try {
-    const { convId, messageId } = req.params;
-    const fromHereDown = !!(req.body && req.body.fromHereDown);
-    const addonRunsStore = require('../runtime/addonRunsStore');
-    const d = drizzle();
-
-    // Look up the cutoff message (its createdAt) for from-here-down.
-    const [pivot] = await d.select().from(messages)
-      .where(and(eq(messages.id, Number(messageId)), eq(messages.conversationId, Number(convId))))
-      .limit(1);
-    if (!pivot) return res.status(404).json({ error: 'Message not found' });
-
-    if (fromHereDown) {
-      // All messages with createdAt >= pivot.createdAt for this conv.
-      const { gte } = require('drizzle-orm');
-      const victims = await d.select({ id: messages.id }).from(messages)
-        .where(and(
-          eq(messages.conversationId, Number(convId)),
-          gte(messages.createdAt, pivot.createdAt),
-        ));
-      for (const v of victims) await addonRunsStore.deleteForMessage(v.id);
-      await d.delete(messages)
-        .where(and(
-          eq(messages.conversationId, Number(convId)),
-          gte(messages.createdAt, pivot.createdAt),
-        ));
-    } else {
-      await addonRunsStore.deleteForMessage(Number(messageId));
-      await d.delete(messages).where(eq(messages.id, Number(messageId)));
-    }
+    const { fromHereDown, alsoMessageIds } = req.body || {};
+    await customerDeletion.deleteMessages({
+      conversationId: req.params.convId, messageId: req.params.messageId,
+      fromHereDown: !!fromHereDown, alsoMessageIds,
+      agentSlug: req.params.slug, door: 'chat', actor: customerDeletion.actorOf(req),
+    });
     res.json({ ok: true });
   } catch (err) {
-    console.error('[builder] DELETE message failed:', err);
-    res.status(500).json({ error: err.message });
+    deletionFailed(res, err, 'DELETE message');
   }
 });
 
@@ -975,7 +1017,7 @@ router.post('/:slug/conversations/:convId/proactive', async (req, res) => {
   };
 
   try {
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
     const result = await errorCenter.withContext({ agentSlug: slug, conversationId: Number(convId), lane: 'trigger' }, () => runProactive({
       agentSlug: slug,
       ownerUserId,
@@ -992,7 +1034,7 @@ router.post('/:slug/conversations/:convId/proactive', async (req, res) => {
     emit('done', { totalMs: result.totalMs, outcome: result.outcome });
     res.end();
   } catch (err) {
-    console.error('[builder] proactive test fire failed:', err);
+    console.error('[builder] proactive test fire failed:', safeError(err));
     if (!errorCenter.wasRecorded(err)) {
       errorCenter.record(err, { area: 'trigger', code: 'proactive_failed', agentSlug: slug, conversationId: Number(convId), detail: { crewId, version } });
     }
@@ -1030,6 +1072,11 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
   if (!ownerUserId || !userMessage) {
     return res.status(400).json({ error: 'Missing ownerUserId or userMessage' });
   }
+  // Text only: an object or a list would pass the data protection check
+  // unread and still be stored as text (#986).
+  if (typeof userMessage !== 'string') {
+    return res.status(400).json({ error: 'userMessage must be text' });
+  }
 
   // SSE headers (match the existing pattern in server.js).
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1044,10 +1091,12 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
   // `surface` (#1011): the login-gated customer chat sends 'go' and gets
   // only what it renders — builder/runtime/streamSurface.js is the one
   // place that decides. Without it the stream is exactly as before.
+  // Where the access lock is on, the SERVER decides who may have the full
+  // stream (#1028); what the browser asks for can only make it smaller.
   const emit = streamSurface.emitterFor(req.body && req.body.surface, (type, payload) => {
     res.write(`data: ${JSON.stringify({ type, ...payload })}\n\n`);
     if (res.flush) res.flush();
-  });
+  }, { outsider: access.isOutsider(req) });
 
   // The reply row of this turn, once reserved — the error center links to it.
   let replyMessageId = null;
@@ -1055,7 +1104,7 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
     const d = drizzle();
 
     // Resolve internal user id (memory persistence + future logging).
-    const userId = await resolveUserId(ownerUserId);
+    const userId = await resolveUserId(ownerUserId, req);
 
     // A suspended user (#909) gets a clear note and nothing else: the
     // message isn't stored and no add-on runs.
@@ -1211,6 +1260,8 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
         convRow,
         receivedAt,
         runnable,
+        // The fixed reply after a provider refusal falls back to it (refusalTurn.js).
+        lang,
       }));
     } finally {
       stopRegistry.end(stopKey, stopHandle);
@@ -1227,7 +1278,7 @@ router.post('/:slug/conversations/:convId/messages', async (req, res) => {
     emit('done', { totalMs: 0 });
     res.end();
   } catch (err) {
-    console.error('[builder] runtime POST failed:', err);
+    console.error('[builder] runtime POST failed:', safeError(err));
     // Error center (#903): keep it — unless a deeper hook (add-on, model call)
     // already did. Fire-and-forget; the reply below is unchanged.
     if (!errorCenter.wasRecorded(err)) errorCenter.record(err, {

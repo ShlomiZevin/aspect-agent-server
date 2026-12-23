@@ -1,3 +1,4 @@
+const { safeError } = require('../services/safeError');
 const { getOrCreateMapping, resetConversation } = require('./user-map.service');
 const { getProvider } = require('./provider');
 const conversationService = require('../services/conversation.service');
@@ -24,7 +25,7 @@ async function handleIncomingMessage(phone, text, messageId) {
   // Use per-user lock to queue messages
   const existing = activeLocks.get(phone) || Promise.resolve();
   const current = existing.then(() => processMessage(phone, text)).catch(err => {
-    console.error(`❌ Error processing message for ${phone}:`, err.message);
+    console.error('❌ Error processing WhatsApp message:', safeError(err));
     whatsapp.sendTextMessage(phone, 'Sorry, something went wrong. Please try again.')
       .catch(() => {});
   });
@@ -38,7 +39,7 @@ async function processMessage(phone, text) {
   // Get or create user mapping
   const { userId, conversationId } = await getOrCreateMapping(phone);
 
-  console.log(`💬 Processing WhatsApp message from ${phone}: "${text.substring(0, 50)}..."`);
+  console.log(`💬 Processing WhatsApp message for conversation ${conversationId} (${text.length} chars)`);
 
   // Get agent configuration from database
   const agent = await conversationService.getAgentByName(agentName);
@@ -104,7 +105,7 @@ async function processMessage(phone, text) {
 
   // Send response back via WhatsApp
   await whatsapp.splitAndSend(phone, fullReply);
-  console.log(`✅ WhatsApp response sent to ${phone} (${fullReply.length} chars)`);
+  console.log(`✅ WhatsApp response sent in conversation ${conversationId} (${fullReply.length} chars)`);
 }
 
 module.exports = { handleIncomingMessage };

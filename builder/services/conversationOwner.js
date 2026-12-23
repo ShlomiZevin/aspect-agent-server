@@ -1,0 +1,59 @@
+/**
+ * Whose conversation it is — for the runtime routes while the access lock
+ * exists (access/runtimeGuard.js calls this; with the lock off nothing does).
+ *
+ * The rule it keeps: the conversation is found first, and an account row is
+ * made in exactly one place — starting a conversation, for a visitor with no
+ * account. An open tab of a deleted customer used to re-create an empty row
+ * under its old id, with the phone number inside (board #1029).
+ */
+
+const { eq } = require('drizzle-orm');
+const db = require('../../services/db.pg');
+const { conversations, users } = require('../../db/schema');
+
+/**
+ * Ids that belong to a real account: they are made when the account is
+ * (Admin / management center, a Google or password sign-in, WhatsApp), never
+ * by a visitor's browser.
+ */
+const ACCOUNT_ID = /^(manual|google|email|wa)_/i;
+
+const isAccountId = externalId => ACCOUNT_ID.test(String(externalId || ''));
+
+/** The conversation with its owner's row, or null. */
+async function findConversation(convId) {
+  const id = Number(convId);
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) return null;
+  const [row] = await db.getDrizzle()
+    .select({ conversation: conversations, owner: users })
+    .from(conversations)
+    .leftJoin(users, eq(conversations.userId, users.id))
+    .where(eq(conversations.id, id))
+    .limit(1);
+  return row || null;
+}
+
+/** The user with this external id, or null. Never creates. */
+async function findOwner(externalId) {
+  const [row] = await db.getDrizzle().select().from(users)
+    .where(eq(users.externalId, String(externalId))).limit(1);
+  return row || null;
+}
+
+/** A visitor with no account, starting a conversation. Refuses account ids. */
+async function createAnonymousOwner(externalId) {
+  if (isAccountId(externalId)) throw new Error('createAnonymousOwner: that id belongs to an account');
+  const [made] = await db.getDrizzle().insert(users).values({
+    externalId: String(externalId), role: 'user', source: 'web', subscription: 'demo',
+  }).onConflictDoNothing({ target: users.externalId }).returning();
+  return made || findOwner(externalId);
+}
+
+/** Does this Builder agent exist? */
+async function agentExists(slug) {
+  const { rows } = await db.query('SELECT 1 FROM builder_agents WHERE slug = $1 LIMIT 1', [String(slug)]);
+  return rows.length > 0;
+}
+
+module.exports = { isAccountId, findConversation, findOwner, createAnonymousOwner, agentExists };

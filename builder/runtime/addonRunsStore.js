@@ -8,7 +8,7 @@
 
 const db = require('../../services/db.pg');
 const { addonRuns } = require('../../db/schema');
-const { eq, and, asc, desc, isNull, gte } = require('drizzle-orm');
+const { eq, and, asc, desc, isNull, gte, sql } = require('drizzle-orm');
 
 function drizzle() {
   return db.getDrizzle();
@@ -21,6 +21,12 @@ function uid() {
 /**
  * Insert one run. Best-effort; failures bubble so the caller can log
  * without crashing the conversation.
+ *
+ * Writes NOTHING when the conversation, or the message the run belongs to,
+ * has been deleted (#1029): a turn still running — possibly on another
+ * server copy — must not put a deleted customer's words back. FOR KEY SHARE
+ * makes it wait for a delete in progress. Blocking and offline add-ons, Live
+ * Brain and Profiler all write through here.
  */
 async function insertRun({
   conversationId,
@@ -32,18 +38,19 @@ async function insertRun({
   durationMs,
   runData,
 }) {
-  await drizzle().insert(addonRuns).values({
-    id:             uid(),
-    conversationId: Number(conversationId),
-    messageId:      messageId ? Number(messageId) : null,
-    instanceId:     instance.instanceId,
-    pluginId:       instance.pluginId,
-    status,
-    startedAt,
-    endedAt,
-    durationMs,
-    runData,
-  });
+  const p = (value, column) => sql.param(value, column); // the column's own encoding (naive UTC timestamps, jsonb)
+  const msgId = messageId ? Number(messageId) : null;
+  // One statement (#914). `msg` is locked after `conv`, the order a delete
+  // takes them; a reply deleted while we waited for `conv` is skipped there.
+  await drizzle().execute(sql`
+    WITH conv AS (SELECT id FROM conversations WHERE id = ${Number(conversationId)}::int FOR KEY SHARE),
+         msg  AS (SELECT m.id FROM messages m JOIN conv ON true WHERE m.id = ${msgId}::int FOR KEY SHARE OF m)
+    INSERT INTO addon_runs (id, conversation_id, message_id, instance_id, plugin_id, status, started_at, ended_at, duration_ms, run_data)
+    SELECT ${uid()}, conv.id, ${msgId}::int, ${instance.instanceId}, ${instance.pluginId}, ${status},
+           ${p(startedAt, addonRuns.startedAt)}::timestamp, ${p(endedAt ?? null, addonRuns.endedAt)}::timestamp,
+           ${durationMs ?? null}::int, ${p(runData, addonRuns.runData)}::jsonb
+      FROM conv
+     WHERE ${msgId}::int IS NULL OR EXISTS (SELECT 1 FROM msg)`);
 }
 
 /**
@@ -102,27 +109,9 @@ async function recentRunsForConversation(conversationId, pluginId, limit = 40) {
     .limit(limit);
 }
 
-/**
- * Cascade delete for a conversation (used by DELETE conversation).
- */
-async function deleteForConversation(conversationId) {
-  await drizzle().delete(addonRuns)
-    .where(eq(addonRuns.conversationId, Number(conversationId)));
-}
-
-/**
- * Cascade delete for a specific assistant message (used by delete-message).
- */
-async function deleteForMessage(messageId) {
-  await drizzle().delete(addonRuns)
-    .where(eq(addonRuns.messageId, Number(messageId)));
-}
-
 module.exports = {
   insertRun,
   attachRunsToMessage,
   runsForMessage,
   recentRunsForConversation,
-  deleteForConversation,
-  deleteForMessage,
 };

@@ -27,6 +27,8 @@ const { assemblePrompt } = require('./promptAssembler');
 const { parseOutput } = require('./outputParser');
 const { validatePanelValues } = require('./panelShapes');
 const builderMemory = require('./builderMemory');
+const { loadLiveReader } = require('../../liveData/promptReader');
+const fieldHandling = require('./fieldHandling');
 const offlineTriggerState = require('./offlineTriggerState');
 const { runAddon } = require('./addonRunner');
 const addonRunsStore = require('./addonRunsStore');
@@ -85,6 +87,8 @@ function resolveText(ctx, panel) {
     thinkingDomainList:     ctx.thinkingDomainList,
     retrievalValueOf:       ctx.retrievalValueOf,
     fieldValueOf:           ctx.fieldValueOf,
+    fieldReaders:           ctx.fieldReaders,
+    liveValueOf:            ctx.liveValueOf,
     extractorFields:        [],
     parameters:             ctx.agentParameters,
     enums:                  ctx.agentEnums,
@@ -359,6 +363,9 @@ async function refreshProfilerPanelsInner({ agentSlug, ownerUserId, userId, conv
         ? [{ id: 'persona_main', name: 'main', content: runnable.agent.body.persona, appliesTo: ['*'] }]
         : []);
 
+  // Prompts read fields through field setup (#1022).
+  const fieldReaders = fieldHandling.promptReaders(memory, () => runnable, builderMemory.rawReaders(memory));
+
   const ctx = {
     runnable,
     agentSlug,
@@ -373,12 +380,14 @@ async function refreshProfilerPanelsInner({ agentSlug, ownerUserId, userId, conv
     agentParameters:  Array.isArray(runnable.agent.body?.parameters) ? runnable.agent.body.parameters : [],
     agentEnums:       Array.isArray(runnable.agent.body?.enums)      ? runnable.agent.body.enums      : [],
     memory,
-    memoryValuesByDomain:   (d) => builderMemory.valuesForDomain(memory, d, 'memory'),
-    memoryDomainList:       ()  => builderMemory.listDomainsWithValues(memory, 'memory'),
+    memoryValuesByDomain:   fieldReaders.memoryValuesByDomain,
+    memoryDomainList:       fieldReaders.memoryDomainList,
+    fieldReaders,
     thinkingValuesByDomain: (d) => builderMemory.valuesForDomain(memory, d, 'thinking'),
     thinkingDomainList:     ()  => builderMemory.listDomainsWithValues(memory, 'thinking'),
     retrievalValueOf:       (n) => builderMemory.getRetrieval(memory, n),
-    fieldValueOf:           (n) => builderMemory.findFieldValue(memory, n, 'memory'),
+    liveValueOf:            await loadLiveReader(runnable),
+    fieldValueOf:           fieldReaders.fieldValueOf,
     drizzle,
     convRow:          null,
     emit,

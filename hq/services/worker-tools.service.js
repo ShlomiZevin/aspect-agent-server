@@ -352,6 +352,10 @@ const generateImage = {
       catch (err) { ctx.onEvent?.({ type: 'tool_progress', tool: 'generate_image', note: `brand reference unavailable: ${err.message}` }); }
     }
 
+    // Before the picture is paid for, not after.
+    try { media.assertConnected(); }
+    catch (err) { return { error: `${err.message} A picture cannot be kept here, so none was made. Do not try again.` }; }
+
     let result;
     try {
       result = await leonardo.generate({
@@ -468,6 +472,8 @@ const renderHtml = {
     required: ['html'],
   },
   async handler({ html, width = 1080, height = 1920, title }, ctx) {
+    try { media.assertConnected(); }
+    catch (err) { return { error: `${err.message} A picture cannot be kept here. Do not try again.` }; }
     if (!render.isAvailable()) {
       return { error: 'No browser available to render HTML on this server. Generate the text in the image instead.' };
     }

@@ -4,6 +4,7 @@ const { Readable } = require('stream');
 const { StringDecoder } = require('string_decoder');
 const path = require('path');
 const fs = require('fs');
+const storageAuth = require('./storageAuth');
 
 function withTimeout(promise, ms, label) {
   let timer;
@@ -21,12 +22,11 @@ function withTimeout(promise, ms, label) {
 class GCSService {
   constructor() {
     // Use service account key file if available, otherwise fall back to ADC
-    const keyFilePath = process.env.GOOGLE_APPLICATION_CREDENTIALS
-      || path.join(__dirname, '..', 'storage-service-account-api-key.json');
+    const keyFilePath = storageAuth.keyFile();
 
     const options = { projectId: process.env.GCP_PROJECT_ID || 'aspect-agents' };
 
-    if (fs.existsSync(keyFilePath)) {
+    if (keyFilePath) {
       options.keyFilename = keyFilePath;
     }
 

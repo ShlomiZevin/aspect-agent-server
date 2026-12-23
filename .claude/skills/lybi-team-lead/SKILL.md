@@ -96,6 +96,14 @@ unless Shlomi asks (2026-11-18: "alfred is not important, mcp is").
   lybi-staging uses `--account=shlomi@lybi.ai`. Never `gcloud config set account`.
 - **The local `.env` points at Origin's live database.** Never run scripts or a local
   server against it, or against staging, without a clear reason and Shlomi's go.
+- **Only Lybi's keys, for everything** (Shlomi, 2026-12-01: this is development for Lybi, so the
+  keys must be Lybi's organization's). Every team lead, worker, script, local server, test and
+  consultation. The local `.env` and `.env.production.aspect` hold another organization's model
+  keys: never use them for Lybi. Run through `.claude/skills/lybi-developer/lybi-keys.js`
+  (`ask` / `run` / `check`); it reads the keys from `.env.production.staging` and stops if one is
+  missing. Say it in every brief to a worker. Nothing changes for Aspect.
+- **Wording / second opinion:** the newest OpenAI medium model, never a Pro, with medium
+  thinking: `lybi-keys.js ask --in brief.txt --out answer.md` (GPT-6.1 Terra, medium).
 - Staging's trigger clock / scheduler is **off** on purpose. A deploy doesn't start it.
 - Model calls go Direct or via **Vertex** per agent (#984).
 - Details: skills `deploy`, `new-environment` (a customer / production environment),
@@ -180,9 +188,9 @@ further down this list it goes.
   without an image round. Most Builder work happens through the MCP anyway.
 
 Each new surface is designed before it is built, with **GPT Image 2.6 flare + sunburst**
-on Leonardo (Lybi's one key), **quality LOW, always**. LOW changes only sharpness, not
+straight from OpenAI on Lybi's key (no Leonardo since 2026-12-01), **quality LOW, always**. LOW changes only sharpness, not
 layout; never HIGH. The command:
-`node lybi-website/tools/leo.mjs image <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
+`node .claude/skills/lybi-developer/gpt-image.js <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
 **Show Shlomi 2–3 options, never 4 or more:** one labelled sheet, with your recommendation.
 For customer-facing moments he prefers the more personal, warm "Lybi-style" option over
 the plain functional one (2026-11-18: he picked a "short moment to protect you" card).
@@ -193,8 +201,7 @@ a reference or a style if useful — and let the model design it. No inventory o
 screen elements, no layout, no rows / chips / counts / buttons. A detailed prompt draws
 the same screen every time; a short, accurate concept prompt gives real range. Several
 genuinely different concepts, then pick the best 2–3 for one labelled combined image
-(A/B/C) for Shlomi to pick from — or you pick when he delegates. Delete your own
-generations afterwards.
+(A/B/C) for Shlomi to pick from — or you pick when he delegates.
 
 ---
 
@@ -301,16 +308,18 @@ Shlomi brings it up. Still apply the board holds (tasks he parked or said to ign
    **A Builder feature comes with a test agent** (Shlomi, 2026-11-22): before asking him to check, have an agent ready that exercises it. Reuse and enrich an existing test agent when one fits. Give him the exact messages to type and what he should see. Every test agent, and every agent of his own, lives under the Builder domain **Shlomi** (`ws_8bhctox2mqhlzb43`), never at the root or in a customer domain.
 6. **Deploy from a clean copy while anyone is still working in the tree** (2026-11-18:
    a deploy from the shared folder picked up a developer's half-built next phase).
-   - Commit exactly the approved files.
-   - `git worktree add ../server-deploy HEAD`, copy `.env.production.staging` into it,
+   - Commit exactly the approved files **and push**: the staging server builds the pushed
+     commit and refuses anything else (skill `deploy`).
+   - The folder you run it from must be clean too. If someone is working there:
+     `git worktree add ../server-deploy HEAD`, copy `.env.production.staging` into it,
      and run `./deploy.sh staging` there.
    - Client: a worktree, a node_modules junction, the `.env.staging` copy, then
      `npx vite build --mode staging` + `npx firebase deploy --only hosting --project staging`.
      This skips `sync-types`, which would pull the server's uncommitted types.
    - Remove a junction with `[System.IO.Directory]::Delete`, never a recursive delete.
-   - Deploy from the working folder only when `git status` is clean, or holds only what
-     you're shipping.
-   **Deploy to Lybi Staging**, then **commit + push** what you approved — nothing stays
+   - The client still ships the folder: deploy it from the working folder only when
+     `git status` is clean, or holds only what you're shipping.
+   **Commit + push** what you approved, then **deploy to Lybi Staging** — nothing stays
    only on the computer. Coordinate other sessions: tell them before a staging deploy;
    make sure their approved work is pushed too.
 7. **Board — his panel must always be true.** The `now:` tag (one short Hebrew status
@@ -349,10 +358,15 @@ Shlomi brings it up. Still apply the board holds (tasks he parked or said to ign
    and release. No task comments.
 8. **Agenda:** conclusions and open decisions from any session go into his agenda
    (board `type: agenda`, `agendaFor:Shlomi`), not only into chat. A recommendation is
-   "המלצה", a meeting decision is "החלטה". A meeting's **action items** are the same kind
-   of task tagged `actionsFor:Shlomi` (never `agendaFor`); Noa, Hila and Shlomi comment
-   on each line at /tasks/actions. When you rewrite such a topic, keep each line's
-   `<!-- line:… -->` marker at the end of the line — the comments hang on it.
+   "המלצה", a meeting decision is "החלטה". **Action items** are ONE standing list,
+   board task #1004 (type agenda, tag `actionsFor:Shlomi`, never `agendaFor`). It is
+   part of the main work and how Shlomi knows what to work on. It lives between
+   meetings and grows: add every new meeting's action items to it, and REMOVE an item
+   once it's handled (not just tick it). The center shows the items directly (no topic
+   row). Standalone items come first; related items sit under a `**group**` line
+   (e.g. `**הכנת אבטחה**`). Noa, Hila and Shlomi comment on each line at
+   /tasks/actions. When you rewrite the list, keep each line's `<!-- line:… -->`
+   marker at the end of the line — the comments hang on it.
 9. **Then report** — section 10, nothing more.
 
 ## Related

@@ -61,6 +61,8 @@ function projectRisks(s, p, withMoney) {
         r.push(`אבן דרך באיחור: ${m.name}`);
     if (withMoney && p.price && pr.revenue && pr.margin != null && pr.margin < 0.15)
         r.push(`רווחיות נמוכה (${Math.round(pr.margin * 100)}%)`);
+    if (withMoney && p.costBudget && pr.labour > p.costBudget * 0.9)
+        r.push('עלות עבודה קרובה לתקציב');
     return r;
 }
 function employeeMonth(s, e, month) {
@@ -116,8 +118,10 @@ function longDays(entries, limit = 11) {
     entries.forEach(t => m.set(t.employeeId + '|' + t.date, (m.get(t.employeeId + '|' + t.date) || 0) + t.hours));
     return [...m].filter(([, h]) => h > limit).map(([k, h]) => ({ employeeId: k.split('|')[0], date: k.split('|')[1], hours: h }));
 }
-/** Proactive anomaly detection (spec §10.3), scoped to what the user may see. */
-function insights(s, sc, withMoney, canSales) {
+/** Proactive anomaly detection (spec §10.3), scoped to what the user may see.
+ *  `o.canApprove` (time.approve) shows the missing-timesheet line to approvers too; `o.opps` (the opportunities
+ *  rows — not in the snapshot) adds the stalled-deals line for sales. `link` = a screen path when there is no entity. */
+function insights(s, sc, withMoney, canSales, o = {}) {
     const out = [];
     for (const p of sc.projects()) {
         const r = projectRisks(s, p, withMoney);
@@ -136,18 +140,48 @@ function insights(s, sc, withMoney, canSales) {
     }
     const stale = sc.tasks().filter(t => isOpen(t) && daysBetween(t.updatedAt.toISOString().slice(0, 10), today()) >= 9);
     if (stale.length)
-        out.push({ kind: 'stale_tasks', severity: 'medium', text: `${stale.length} משימות לא עודכנו מעל 9 ימים`, basedOn: 'מועד עדכון אחרון' });
+        out.push({ kind: 'stale_tasks', severity: 'medium', text: `${stale.length} משימות לא עודכנו מעל 9 ימים: ${stale.slice(0, 3).map(t => t.title).join(', ')}`, link: '/tasks', basedOn: 'מועד עדכון אחרון' });
+    if (sc.all || o.canApprove) {
+        const nc = compliance(s, sc.employees().filter(e => e.active !== false)).filter(c => !c.complete);
+        if (nc.length)
+            out.push({ kind: 'timesheet_missing', severity: 'medium', text: `${nc.length} עובדים לא השלימו דיווח שעות לשבוע שעבר: ${nc.map(c => c.name).join(', ')}`, link: o.canApprove ? '/time?tab=controls' : '/time', basedOn: 'דיווחי שעות של שבוע שעבר' });
+    }
+    if (sc.all) {
+        const dup = duplicates(sc.timeEntries());
+        if (dup.length)
+            out.push({ kind: 'duplicate_time', severity: 'medium', text: `${dup.length} דיווחי שעות כפולים אפשריים`, link: o.canApprove ? '/time?tab=controls' : '/time', basedOn: 'אותו עובד, תאריך, משימה ושעות' });
+    }
     const mg = sc.tasks().filter(t => t.status === 'ממתינה להחלטת הנהלה');
     if (mg.length)
-        out.push({ kind: 'mgmt_decision', severity: 'high', text: `${mg.length} חסמים ממתינים להחלטת הנהלה: ${mg.map(t => t.title).join(', ')}`, basedOn: 'סטטוס משימות' });
-    if (canSales) { /* stalled deals are added by the sales service */ }
+        out.push({ kind: 'mgmt_decision', severity: 'high', text: `${mg.length} חסמים ממתינים להחלטת הנהלה: ${mg.map(t => t.title).join(', ')}`, link: '/tasks', basedOn: 'סטטוס משימות' });
+    if (canSales && o.opps) {
+        const st = stalledOpps(o.opps);
+        if (st.length)
+            out.push({ kind: 'stalled_deals', severity: 'medium', text: `${st.length} הזדמנויות ללא התקדמות מעל שבועיים: ${st.map(x => x.name).join(', ')}`, link: '/pipeline', basedOn: 'פעילות אחרונה בהזדמנויות' });
+    }
     return out;
 }
-function upcomingCommitments(s, sc, days = 7) {
-    const to = addDays(today(), days);
-    const ms = sc.projects().flatMap(p => p.milestones.filter(m => !m.done && m.dueDate >= today() && m.dueDate <= to).map(m => ({ date: m.dueDate, title: `אבן דרך: ${m.name}`, projectId: p.id, customer: s.byId.cust.get(p.customerId)?.name })));
-    const ts = sc.tasks().filter(t => isOpen(t) && t.dueDate && t.dueDate >= today() && t.dueDate <= to && ['קריטית', 'גבוהה'].includes(t.priority)).map(t => ({ date: t.dueDate, title: t.title, taskId: t.id, customer: t.customerId ? s.byId.cust.get(t.customerId)?.name : undefined }));
+/** Milestones of the scoped projects and critical/high open tasks due within `days`.
+ *  `o.overdue`: also undone milestones already past (active projects only) · `o.owner`: adds project, owner (PM / task owner) and `overdue`. */
+function upcomingCommitments(s, sc, days = 7, o = {}) {
+    const to = addDays(today(), days), from = o.overdue ? '' : today();
+    const name = (id) => s.byId.emp.get(id ?? '')?.name;
+    const more = (p, ownerId, date) => (o.owner ? { project: p?.name, owner: name(ownerId), overdue: date < today() } : {});
+    const projs = sc.projects().filter(p => !o.overdue || !['הושלם', 'בוטל', 'מוקפא'].includes(p.status));
+    const ms = projs.flatMap(p => p.milestones.filter(m => !m.done && m.dueDate >= from && m.dueDate <= to).map(m => ({ date: m.dueDate, title: `אבן דרך: ${m.name}`, projectId: p.id, customer: s.byId.cust.get(p.customerId)?.name, ...more(p, p.pmId, m.dueDate) })));
+    const ts = sc.tasks().filter(t => isOpen(t) && t.dueDate && t.dueDate >= today() && t.dueDate <= to && ['קריטית', 'גבוהה'].includes(t.priority)).map(t => ({ date: t.dueDate, title: t.title, taskId: t.id, customer: t.customerId ? s.byId.cust.get(t.customerId)?.name : undefined, ...more(s.byId.proj.get(t.projectId ?? ''), t.ownerId, t.dueDate) }));
     return [...ms, ...ts].sort((a, b) => (a.date < b.date ? -1 : 1));
 }
+/** Open deals with no activity for more than two weeks (rows of am2.opportunities), with `idleDays`. */
+const stalledOpps = (opps) => opps.filter(o => !['זכייה', 'הפסד'].includes(o.stage) && o.lastActivityAt && daysBetween(o.lastActivityAt, today()) > 14).map(o => ({ ...o, idleDays: daysBetween(o.lastActivityAt, today()) }));
+/** Sums hours by a key: [{label, hours}] largest first, top `n`. */
+function hoursBy(entries, key, n = 8) {
+    const g = new Map();
+    entries.forEach(e => { const k = key(e); g.set(k, (g.get(k) || 0) + e.hours); });
+    return [...g].map(([label, hours]) => ({ label, hours: r1(hours) })).sort((a, b) => b.hours - a.hours).slice(0, n);
+}
+/** The "my portal" ranking of open tasks: late first, then priority, then the nearest due date (lower = sooner). */
+const PRIOS = ['נמוכה', 'רגילה', 'גבוהה', 'קריטית'];
+const taskUrgency = (t) => (isLate(t) ? 0 : 10) + (3 - PRIOS.indexOf(t.priority)) * 2 + Math.min(9, Math.max(0, daysBetween(today(), t.dueDate || today())) / 3);
 
-module.exports = { today, addDays, daysBetween, weekStart, sum, r1, monthRange, lastMonths, workdays, isLate, isOpen, taskActual, projectProfit, customerProfit, bankUsage, mrr, projectRisks, employeeMonth, employeeLoad, lastWeek, compliance, duplicates, longDays, insights, upcomingCommitments };
+module.exports = { today, addDays, daysBetween, weekStart, sum, r1, monthRange, lastMonths, workdays, isLate, isOpen, taskActual, projectProfit, customerProfit, bankUsage, mrr, projectRisks, employeeMonth, employeeLoad, lastWeek, compliance, duplicates, longDays, insights, upcomingCommitments, stalledOpps, hoursBy, taskUrgency };

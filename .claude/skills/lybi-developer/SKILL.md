@@ -97,7 +97,7 @@ Place a new control by analogy with an existing one. Never invent new visual lan
 (Shlomi, 2026-11-18).
 
 New surfaces (customer-facing chat moments, the management center, new pages) get a design round with
-**GPT Image 2.6 flare + sunburst** on Leonardo, **always quality LOW**. LOW only affects sharpness; never
+**GPT Image 2.6 flare + sunburst** straight from OpenAI (no Leonardo since 2026-12-01), **always quality LOW**. LOW only affects sharpness; never
 use HIGH. Show **2–3 options**, never 4+. Customer-facing moments: prefer the warmer, more personal "Lybi"
 option. The rest is under the checklist below.
 - **Describe what we're building, not what you want to see.** Give the purpose, the user, the idea,
@@ -121,7 +121,7 @@ option. The rest is under the checklist below.
 | `aspect-agent-server/alfred/` | Alfred, the in-builder helper |
 | `aspect-agent-server/services/llm*.js`, `models.service.js` | model calls, model list + official prices |
 | `aspect-react-client/src/builder/` | the Builder and Admin screens |
-| `lybi-website/` | lybi.ai marketing site, Leonardo tool + art |
+| `lybi-website/` | lybi.ai marketing site + art |
 
 Read before touching code: `aspect-agent-server/docs/guides/BUILDER_V2.md`.
 
@@ -155,11 +155,21 @@ or the script from Shlomi's machine (direct DB). One engine:
 the `new-environment` skill. The local `.env` points at **Origin's live
 database** — a local server's writes are real.
 
+**Only Lybi's keys** (Shlomi, 2026-12-01). The local `.env` and `.env.production.aspect` hold another
+organization's OpenAI / Anthropic / Gemini keys, so nothing for Lybi runs on them: not a local
+server, a test that calls a model, a script, or a wording consultation. Use
+`.claude/skills/lybi-developer/lybi-keys.js` (model keys from `.env.production.staging`, no fallback):
+- `node lybi-keys.js run <command>` - any command with Lybi's model keys. It changes the model keys
+  only; the database stays whatever the command loads, so the rule above still holds.
+- `node lybi-keys.js ask --in brief.txt --out answer.md` - wording, Hebrew copy, a second opinion:
+  GPT-6.1 Terra with medium thinking, the newest medium model. Never a Pro.
+- `node lybi-keys.js check` - which organization the key belongs to (must say `lybi`).
+
 ## Shipping a feature — the checklist
 
 1. **Agree the architecture with the team leader** (data model, where the logic
    lives, MCP surface, what the user sees) before writing code.
-2. **Design first, with Leonardo** (any new page or surface outside the Builder;
+2. **Design first, with GPT Image** (any new page or surface outside the Builder;
    Builder features reuse the Builder's existing components), and **give it freedom**. Shlomi, 2026-10-27 / 2026-11-17: if the
    prompt says what the screen shows, every option comes back the same.
    - Write **short, accurate concept prompts**: what we're building, for whom, the idea; a
@@ -167,12 +177,12 @@ database** — a local server's writes are real.
      existing-pattern pieces (a field in a form) may name the Builder look; a new screen must not.
    - Make **several genuinely different concepts** (different models alone don't give
      variety). Render each on **GPT Image 2.6 flare and sunburst**, LOW:
-     `node lybi-website/tools/leo.mjs image <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
-     Everything runs on Lybi's one Leonardo key.
+     `node .claude/skills/lybi-developer/gpt-image.js <prompt.txt> <out.jpg> flare|sunburst LOW 1536x1024`.
+     It calls OpenAI directly on Lybi's key and prints the cost. `--ref <image>` works from a picture.
    - Put the best 2–3 options together, labelled (A/B/C in one combined image or one local HTML
      page), and let Shlomi or the team leader pick. Build only after the pick.
-   - Save prompts and picks under `lybi-website/art-source/ui/<feature>/`, and delete your other
-     generations from Leonardo afterwards. Run `leo.mjs balance` before a batch.
+   - Save prompts and picks under `lybi-website/art-source/ui/<feature>/`.
+     Leonardo is gone (Shlomi, 2026-12-01): never use it, its key or its tools for Lybi.
 3. UI rules: nothing resizes when a toggle/notice changes (reserve space or
    disable in place) · editing in a modal, not inline · minimal copy (one-line
    headers, tooltips, no paragraphs).
@@ -180,7 +190,8 @@ database** — a local server's writes are real.
    `docs/guides/BUILDER_MCP_MAINTENANCE.md`, then `node scripts/test-builder-mcp.js`.
    Alfred: skip it unless the team leader asks.
 5. Batteries for what you touched (server): `test-builder-mcp`, `test-simulation-jobs`,
-   `test-error-center`, `test-load-tests` (all in `aspect-agent-server/scripts/`).
+   `test-error-center`, `test-error-registry` (a new error `code` must be registered in
+   `builder/services/errorRegistry.js` — #1046), `test-load-tests` (all in `aspect-agent-server/scripts/`).
    Client: `npx tsc --noEmit -p tsconfig.app.json` must be clean.
 6. Document the behaviour in `BUILDER_V2.md` (numbered entries at the end).
 
@@ -317,3 +328,25 @@ database** — a local server's writes are real.
   vector (`kb.pinecone.service.query` takes `options.embedding`). Also: `verification/`
   git-ignores every `*.json`, so a script's INPUT json lives next to the script
   (pgvector PoC: `verification/pgvector-poc/README.md`).
+- 2026-11-27 — A local process pointed at STAGING's DB still runs `require('dotenv').config()`,
+  which fills every key staging's env file lacks from the local `.env` (Origin) — e.g.
+  `OPENAI_ORG_ID`, so staging's OpenAI key got "401 OpenAI-Organization header should
+  match". Load `.env.production.staging` first AND stub `dotenv.config` (or delete the
+  stray keys). KB vectors now live in each environment's own DB (pgvector, #1014):
+  `services/kb.vectorStore.service.js` is the only door; `scripts/test-kb-vector-store.js`.
+- 2026-11-30 — **staging server deploys build the pushed commit only** (`deploy/lybi/prepare-build.js`):
+  commit + push first, HEAD must be origin/master's tip. This replaces the older clean-copy and
+  shared-working-folder advice for the server. The client still ships a folder: use a git worktree.
+- 2026-11-30 — parallel jobs never share temp file names (`/tmp/x.bak`): one job's restore overwrote
+  another job's source file. Use your own folder in the scratchpad.
+- 2026-12-16 — Shlomi's laptop runs Node 18; the server image is Node 22. Node 20+ globals (`File`,
+  used by `transcription.service.js`) are missing locally, so a local "File is not defined" is not a
+  server bug: polyfill `globalThis.File = require('buffer').File` in your check script, never in the code.
+  To try a Builder agent's prompt cheaply without a local server: call the model directly with
+  `lybi-keys.js run` and the prompt text. To change a staging agent safely: mount `mcpRoute` alone over
+  staging's DB (`db.initialize()` first, TZ=UTC, dotenv stubbed) and refuse unless the live text is
+  still what you expect (#1037).
+- 2026-12-17 — Shlomi's rule: never change the engine (builder/runtime, Cortex, crews, add-ons, builderProjects,
+  services/llm.js, the conversation flow) for a channel, page or demo. Those are wrappers that call the runtime
+  over HTTP (whatsappWebhook/, voiceChannel/). If something truly needs an engine change, stop and tell the team
+  leader before writing it; it gets built as a configurable WYSIWYG feature, never a patch.

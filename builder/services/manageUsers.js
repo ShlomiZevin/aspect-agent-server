@@ -33,6 +33,7 @@
 
 const db = require('../../services/db.pg');
 const manageAccess = require('./manageAccess');
+const access = require('../../access');
 const { suspensionOf, AUTO_SUSPEND_HOURS } = require('../runtime/userSuspension');
 
 const MAX_USERS = 1000;
@@ -176,6 +177,7 @@ class UserActionError extends Error {
 
 // Loaded on first action only: it pulls drizzle and the schema.
 const admin = () => require('../../services/admin.service');
+const customerDeletion = () => require('./customerDeletion');
 
 async function actionable({ slug, userId }) {
   const user = await getUser({ slug, userId });
@@ -218,7 +220,7 @@ async function createUser({ slug, name, phone, autoSuspendHours = null }) {
   }
   let made;
   try {
-    made = await admin().createUser({ name: n, phone: ph, tenant: agent.slug, subscription: 'demo', role: 'user', autoSuspendHours: hours });
+    made = await admin().createUser({ name: n, phone: ph, tenant: agent.slug, subscription: 'demo', role: 'user', autoSuspendHours: hours, privateId: access.settings.enabled() });
   } catch (err) {
     if (/already exists/.test(err.message)) throw new UserActionError('This agent already has a user with this name and phone', 409, 'user_exists');
     throw err;
@@ -234,11 +236,16 @@ async function clearAutoSuspend({ slug, userId }) {
   return getUser({ slug, userId: user.id });
 }
 
-/** Delete the user and their conversations — admin.service `deleteUser`. */
-async function deleteUser({ slug, userId }) {
+/** Delete the user and everything about them — customerDeletion (#1029), which re-checks `shared` under its lock. */
+async function deleteUser({ slug, userId, actor }) {
   const user = await actionable({ slug, userId });
-  const r = await admin().deleteUser(user.id);
-  return { deleted: true, userId: user.id, conversations: r.deletedConversations || 0 };
+  try {
+    const r = await customerDeletion().deleteUser({ userId: user.id, agentSlug: slug, door: 'manage', actor, onlyAgent: true });
+    return { deleted: true, userId: user.id, conversations: r.conversations };
+  } catch (err) {
+    if (err.name === 'DeletionError') throw new UserActionError(err.message, err.status, err.code);
+    throw err;
+  }
 }
 
 module.exports = {

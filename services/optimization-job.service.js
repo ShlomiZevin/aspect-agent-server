@@ -64,6 +64,8 @@ class OptimizationJobService {
       throw new Error('agentName, schemaName and sql are required');
     }
 
+    if (require('./biData').off()) throw require('./biData').refused();
+
     // Validate: one index / materialized view / reindex, on this client's schema only
     this._validateJobSQL(sql, schemaName);
 
@@ -130,7 +132,7 @@ class OptimizationJobService {
     );
 
     const job = await this.getJob(jobId);
-    if (!job) return;
+    if (!job || require('./biData').off()) return;
 
     console.log(`⚙️  Running optimization job #${jobId}: ${job.description || job.job_type}`);
 

@@ -91,8 +91,12 @@ gcloud sql users create lybi_app --instance=$P-db --project=$P --password=<DB_PA
 ```
 Writes the git-ignored `.env.production.<env>`; prints only names. Keys not ready yet →
 `PENDING`; re-run later with them (password and other keys are kept). Shared with origin
-**on purpose**: Gmail, Pinecone (free plan; KBs aren't re-uploaded), Leonardo (the one
-Lybi key).
+**on purpose**: Gmail. Knowledge bases are not shared: they
+live in the environment's own database (step 7b).
+
+It also sets the environment's own file storage: `STORAGE_AUTH=adc` (no key file),
+`GCS_BUCKET_NAME` and `HQ_MEDIA_BUCKET` = `$P-files` (step 8 creates it). Without
+them the deploy refuses.
 
 ### 6. Database structure — origin's, no data
 PostgreSQL client tools are in `C:\tools\pgsql\bin` (unpacked zip, no installer).
@@ -112,7 +116,7 @@ a timeout means it fell off an allow-list.
 ### 7. Code wiring (one entry each — copy staging's)
 | File | Add |
 |---|---|
-| `aspect-agent-server/deploy.sh` | a `<env>)` target: PROJECT_ID, SERVICE_NAME `lybi-server`, REGION, CLOUD_SQL_INSTANCES `$P:me-west1:$P-db`, ENV_FILE, MIN_INSTANCES, SERVICE_ACCOUNT `lybi-server@$P.iam.gserviceaccount.com`. Every non-origin target automatically passes `--project` and never touches gcloud config |
+| `aspect-agent-server/deploy.sh` | a `<env>)` target: PROJECT_ID, SERVICE_NAME `lybi-server`, REGION, CLOUD_SQL_INSTANCES `$P:me-west1:$P-db`, ENV_FILE, MIN_INSTANCES, SERVICE_ACCOUNT `lybi-server@$P.iam.gserviceaccount.com`, `CLEAN_SOURCE=1` (build the pushed commit). Every non-origin target automatically passes `--project` and never touches gcloud config |
 | `aspect-agent-server/server.js` | CORS allowlist: `https://$P.web.app`, `https://$P.firebaseapp.com` |
 | `aspect-agent-server/builder/environments.js` | the one registry entry: Builder MCP + copy door + copy script (`server`, `app`, `hosts`, `isProduction`, `copyInto`, `db` = public IP + credentialsFrom) — BUILDER_MCP_MAINTENANCE §3.10 |
 | `aspect-react-client/.firebaserc` | alias `<env>: $P` |
@@ -124,16 +128,20 @@ a timeout means it fell off an allow-list.
 Origin's schema dump (step 6) predates it, and Origin is frozen, so every new environment
 gets it from its migration — after the `environments.js` entry exists:
 ```bash
-node db/migrations/run-073-pgvector-kb-vectors.js --env <env>
-#   → "vector 0.8.x, kb_vectors (0 rows) + HNSW cosine index, iterative scan on"
+node db/migrations/run-075-kb-vectors-store.js --env <env>
+#   → "vector 0.8.x; kb_vectors (0 rows in 0 KBs) keyed (namespace, id), indexes …; iterative scan on"
 ```
+(075 is the final shape and needs nothing before it; 073 was the proof of concept.)
 Nothing to enable in Google Cloud: Cloud SQL for PostgreSQL ships the `vector` extension
 and `lybi_app` is a `cloudsqlsuperuser` member, so `CREATE EXTENSION` needs no database
 flag and no API. The migration also sets `hnsw.iterative_scan = strict_order` on the
 database (one table holds every KB; without it a filtered HNSW search can come back short).
-A KB gets in with `node kb-pgvector/copy-from-pinecone.js --env <env> --namespace <ns>`
-(copies Pinecone's vectors as they are; read-only on Pinecone). Proof of concept since
-2026-11-23 — `verification/pgvector-poc/README.md`.
+This IS the knowledge-base store (board #1014): the server reads and writes KB vectors
+only here (`services/kb.vectorStore.service.js`), there is no Pinecone key. KBs get in by
+upload (the KB screen / the MCP), with the agent copy (it carries the chunks), or — from
+the old shared Pinecone — once with `node scripts/kb-copy-from-pinecone.js --env <env>`
+(every KB the environment references; `--dry` first; read-only on Pinecone; needs the
+Pinecone key in the env file for that one run).
 
 ### 8. Server identities + first deploy
 The org grants Google's default accounts **nothing** — without these the build fails
@@ -145,6 +153,13 @@ sleep 15   # a brand-new service account "does not exist" for a moment
 for r in cloudsql.client logging.logWriter monitoring.metricWriter cloudtrace.agent; do
   gcloud projects add-iam-policy-binding $P --member=serviceAccount:lybi-server@$P.iam.gserviceaccount.com --role=roles/$r
 done
+# its own file bucket: the server may use the files, not the bucket's settings
+gcloud storage buckets create gs://$P-files --project=$P --location=me-west1 \
+  --uniform-bucket-level-access --public-access-prevention --soft-delete-duration=7d
+gcloud storage buckets update gs://$P-files --project=$P --cors-file=<json: the site's origins, GET/PUT/HEAD>
+gcloud storage buckets add-iam-policy-binding gs://$P-files --project=$P \
+  --member=serviceAccount:lybi-server@$P.iam.gserviceaccount.com --role=roles/storage.objectUser
+# builds the pushed commit: commit + push the wiring (step 7) first
 CLOUDSDK_CORE_DISABLE_PROMPTS=1 ./deploy.sh <env>
 # public access needs run.services.setIamPolicy (owner / run.admin):
 gcloud run services add-iam-policy-binding lybi-server --region=me-west1 --project=$P \
@@ -207,6 +222,7 @@ Without the rest, Noa's Codex gets `400 "Noa" is not on the board` (task #946). 
 | A real turn | create a test agent (or copy one) → one turn answers, reply saved |
 | Team list complete | `/api/assignees` lists Claude, Hila, Kosta, Noa, Shlomi |
 | pgvector ready | step 7b's runner prints `vector 0.8.x … iterative scan on`; `/api/kb-pgvector/<slug>/info` answers (404 "no knowledge base copied" until a KB is copied — not 503) |
+| Files are its own | upload → download → delete a spec file; the server log says "Using Application Default Credentials" |
 | Errors are caught | Admin → Errors shows nothing unexplained |
 | Keys are its own | fingerprints (last 4 chars + hash, never the key) of the live service's OpenAI/Anthropic/Gemini match nothing in origin's files |
 

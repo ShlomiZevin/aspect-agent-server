@@ -97,6 +97,7 @@ async function add(buffer, {
     throw new Error(`That file is ${(buffer.length / 1048576).toFixed(1)}MB; the limit is 25MB`);
   }
 
+  media.assertConnected();   // before the provider gets a copy we could not keep
   const type = typeOf(filename, mimeType);
   const isImage = type.as === 'image';
 

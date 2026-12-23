@@ -34,21 +34,22 @@
  * process, piggy-backed on recording and reading. No scheduler needed.
  */
 
+const { safeError } = require('../../services/safeError');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../../services/db.pg');
+const redact = require('../../access/redact');
+const registry = require('./errorRegistry');
 
 const KEEP_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
 const MAX_MESSAGE = 2000;
 const STACK_LINES = 8;
 
-const AREAS = ['turn', 'addon', 'model', 'offline', 'trigger', 'profiler', 'live-brain', 'simulation', 'server'];
-// server_unavailable: our own server / its front door could not take the request
-// (Cloud Run 429/5xx under load) — set by the caller that knows, never guessed.
-// connection_lost: the customer's browser lost the reply stream mid-turn (#978) —
-// reported by the customer chat itself (POST /api/errors/client-drop), never guessed.
-const KINDS = ['model_no_credit', 'model_rate_limit', 'model_timeout', 'model_refusal', 'model_bad_answer', 'model_other', 'database', 'external', 'server_unavailable', 'connection_lost', 'user_input', 'code'];
+// Areas and kinds are written down once, in the error registry (#1046) —
+// what each means, its severity, its names. Add or change them there.
+const AREAS = registry.AREA_IDS;
+const KINDS = registry.KIND_IDS;
 const SOURCES = ['builder', 'customer', 'simulation'];
 
 // ─── Context and "already recorded" ────────────────────────────────
@@ -157,6 +158,9 @@ async function sourceOfConversation(conversationId) {
   return k === 'live' ? 'customer' : k === 'builder-preview' ? 'builder' : k === 'simulation' ? 'simulation' : null;
 }
 
+/** Recorded instead of the text when the conversation has been deleted (#1029). */
+const GONE_MESSAGE = '(text removed: the conversation was deleted)';
+
 let lastPrune = 0;
 function pruneSoon() {
   if (Date.now() - lastPrune < PRUNE_EVERY_MS) return;
@@ -165,11 +169,24 @@ function pruneSoon() {
     .catch(e => console.warn('[error-center] prune failed:', e.message));
 }
 
+/**
+ * Every report point's code is registered (errorRegistry.CODES). One that
+ * isn't is still recorded as it came — recording never breaks — and says so
+ * once per process; scripts/test-error-registry.js fails on it before a deploy.
+ */
+const warnedCodes = new Set();
+function warnIfUnregistered(code, area) {
+  if (registry.isRegisteredCode(code, area) || warnedCodes.has(code)) return;
+  warnedCodes.add(code);
+  console.warn(`[error-center] code "${code}" is not in builder/services/errorRegistry.js — register it there`);
+}
+
 async function write(err, ctxIn) {
   const ctx = ctxIn;
   const area = AREAS.includes(ctx.area) ? ctx.area : 'server';
   const kind = KINDS.includes(ctx.kind) ? ctx.kind : classify(err);
   const code = ctx.code ? String(ctx.code).slice(0, 60) : null;
+  warnIfUnregistered(code, area);
   const message = scrub((err && err.message) || err || 'Unknown error').slice(0, MAX_MESSAGE) || 'Unknown error';
   const source = SOURCES.includes(ctx.source) ? ctx.source : await sourceOfConversation(ctx.conversationId).catch(() => null);
 
@@ -181,10 +198,18 @@ async function write(err, ctxIn) {
   if (err && err.stack) detail.stack = scrub(String(err.stack).split('\n').slice(0, STACK_LINES).join('\n'));
   if (ctx.detail && typeof ctx.detail === 'object') Object.assign(detail, ctx.detail);
 
-  await db.query(
-    `INSERT INTO error_events
+  // A deleted conversation (#1029): the error is still counted, without the
+  // link and without its words, which may quote the customer. Decided inside
+  // the statement, which waits for a delete in progress (FOR KEY SHARE).
+  const { rows: kept } = await db.query(
+    `WITH conv AS (SELECT id FROM conversations WHERE id = $2::int FOR KEY SHARE),
+          gone AS (SELECT $2::int IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conv) AS yes)
+     INSERT INTO error_events
        (agent_slug, conversation_id, message_id, addon_run_id, source, area, kind, code, message, detail, fingerprint)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+     SELECT $1, (SELECT id FROM conv), CASE WHEN gone.yes THEN NULL ELSE $3::int END, CASE WHEN gone.yes THEN NULL ELSE $4 END,
+            $5, $6, $7, $8, CASE WHEN gone.yes THEN $12 ELSE $9 END, CASE WHEN gone.yes THEN '{}'::jsonb ELSE $10::jsonb END, $11
+       FROM gone
+     RETURNING message`,
     [
       ctx.agentSlug ? String(ctx.agentSlug).slice(0, 100) : null,
       Number.isInteger(Number(ctx.conversationId)) && ctx.conversationId ? Number(ctx.conversationId) : null,
@@ -197,10 +222,13 @@ async function write(err, ctxIn) {
       message,
       JSON.stringify(detail),
       fingerprintOf({ area, kind, code, message, group: ctx.group }),
+      GONE_MESSAGE,
     ],
   );
   pruneSoon();
-  return { area, kind, code, message, source, fingerprint: fingerprintOf({ area, kind, code, message, group: ctx.group }), agentSlug: ctx.agentSlug || null, conversationId: ctx.conversationId || null };
+  // What the alert email may say: the words that were kept.
+  const said = (kept && kept[0] && kept[0].message) || message;
+  return { area, kind, code, message: said, source, fingerprint: fingerprintOf({ area, kind, code, message, group: ctx.group }), agentSlug: ctx.agentSlug || null, conversationId: ctx.conversationId || null };
 }
 
 /**
@@ -289,13 +317,22 @@ function errorFactsFromUrl(url) {
 
 /** Express error middleware — mount after the routes. */
 function expressCatchAll() {
-  return (err, req, res, next) => {
+  return (caught, req, res, next) => {
+    // A body the server could not parse: the parser's error quotes it, so it
+    // may hold the customer's words. Everything from here on (the record, and
+    // Express's own console line) gets an error without them.
+    let err = caught;
+    const body = err && typeof err.type === 'string' && /^(entity|encoding|charset|request|stream|parameters)\./.test(err.type);
+    if (body) {
+      err = Object.assign(new Error(`the request body could not be read (${caught.type})`), { status: caught.status, statusCode: caught.statusCode, type: caught.type });
+      err.stack = `Error: ${err.message}`;
+    }
     if (!wasRecorded(err)) {
       record(err, {
         area: 'server',
         code: 'route_error',
         ...errorFactsFromUrl(req.originalUrl),
-        detail: { route: `${req.method} ${String(req.originalUrl || '').split('?')[0].slice(0, 200)}` },
+        detail: { route: `${req.method} ${redact(String(req.originalUrl || '').split('?')[0]).slice(0, 200)}` },
       });
     }
     next(err);
@@ -306,7 +343,7 @@ let crashing = false;
 function recordCrashThenExit(err, code) {
   if (crashing) return;
   crashing = true;
-  console.error(`❌ ${code}:`, err);
+  console.error(`❌ ${code}:`, safeError(err, { stack: 12 }));
   const e = err instanceof Error ? err : new Error(String(err));
   recordNow(e, { area: 'server', code }).finally(() => process.exit(1));
 }

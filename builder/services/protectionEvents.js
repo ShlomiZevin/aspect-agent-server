@@ -42,8 +42,10 @@ async function record({ agentSlug, conversationId = null, side, surface, detecto
   if (!Array.isArray(detectors) || detectors.length === 0) throw new Error('protectionEvents.record: detectors is required');
   const conv = Number.isInteger(Number(conversationId)) && Number(conversationId) > 0 ? Number(conversationId) : null;
   const { rows } = await db.query(
-    `INSERT INTO protection_events (agent_slug, conversation_id, side, surface, detectors, lang)
-     VALUES ($1, $2, $3, $4, $5::text[], $6) RETURNING id`,
+    // The link only while the conversation exists (#1029).
+    `WITH conv AS (SELECT id FROM conversations WHERE id = $2::int FOR KEY SHARE)
+     INSERT INTO protection_events (agent_slug, conversation_id, side, surface, detectors, lang)
+     VALUES ($1, (SELECT id FROM conv), $3, $4, $5::text[], $6) RETURNING id`,
     [String(agentSlug), conv, side, surface, detectors.map(String), LANGS.has(lang) ? lang : null],
   );
   return rows[0].id;

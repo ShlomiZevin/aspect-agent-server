@@ -395,6 +395,7 @@ async function sendErrorCenterAlert({ to, agentSlug, what, error, link }) {
     ['What', what === 'back' ? 'Marked handled, and it happened again' : 'Happened for the first time'],
     ['Where', `${error.area}${error.code ? ' · ' + error.code : ''}`],
     ['Kind', error.kind],
+    ...(error.severity ? [['Severity', error.severity]] : []),
     ['Conversation', error.conversationId ? `#${error.conversationId}${error.source ? ' (' + error.source + ')' : ''}` : '—'],
     ['Time', new Date().toUTCString()],
   ];
@@ -493,4 +494,31 @@ async function sendBlockerAlertEmail({ to, task, by, what }) {
   });
 }
 
-module.exports = { sendLybiContactEmail, sendAspectContactEmail, sendTaskAttentionEmail, sendAgentErrorEmail, sendDeployedDigestEmail, sendErrorCenterAlert, sendBlockerAlertEmail };
+/**
+ * A note a visitor wrote on a voice page (voiceChannel POST /note), emailed as written.
+ * @param {object} a
+ * @param {string[]} a.to       the page's notify.to (VOICE_PAGES)
+ * @param {string}   a.subject  the page's notify.subject
+ * @param {string}   a.page     the page's name
+ * @param {string}   a.text     what the visitor wrote
+ * @param {string}   a.visitor  the page's visitor id (one browser)
+ */
+async function sendPageNoteEmail({ to, subject, page, text, visitor }) {
+  const when = new Date().toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' });
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;background:#F9FAFB;font-family:Arial,sans-serif;">
+  <div dir="rtl" style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;border:1px solid #E5E7EB;padding:20px 24px;">
+    <div style="font-size:16px;line-height:1.6;color:#111827;white-space:pre-wrap;word-break:break-word;">${escapeHtml(text)}</div>
+    <div style="margin-top:16px;font-size:12px;color:#9CA3AF;" dir="ltr">${escapeHtml(when)} · page ${escapeHtml(page)} · visitor ${escapeHtml(visitor)}</div>
+  </div>
+</body></html>`;
+  await transporter.sendMail({
+    from: `"Lybi" <${process.env.GMAIL_USER}>`,
+    to: to.join(', '),
+    subject,
+    html,
+    text: [text, '', `${when} · page ${page} · visitor ${visitor}`].join('\n'),
+  });
+}
+
+module.exports = { sendLybiContactEmail, sendPageNoteEmail, sendAspectContactEmail, sendTaskAttentionEmail, sendAgentErrorEmail, sendDeployedDigestEmail, sendErrorCenterAlert, sendBlockerAlertEmail };

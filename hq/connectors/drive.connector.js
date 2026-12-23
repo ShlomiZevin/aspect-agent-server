@@ -11,6 +11,7 @@
 const path = require('path');
 const fs = require('fs');
 const { google } = require('googleapis');
+const storageAuth = require('../../services/storageAuth');
 
 const SCOPES = ['https://www.googleapis.com/auth/drive.readonly'];
 const KEY_FILE = path.join(__dirname, '..', '..', 'lybi-hq-drive-service-account.json');
@@ -86,6 +87,7 @@ function getDrive() {
   if (cached) return cached;
 
   const inline = process.env.HQ_DRIVE_SA_KEY;
+  if (!inline && storageAuth.adcOnly()) throw storageAuth.notConnected('HQ Google Drive');
   const auth = inline
     ? new google.auth.GoogleAuth({ credentials: JSON.parse(inline), scopes: SCOPES })
     : new google.auth.GoogleAuth({ keyFile: KEY_FILE, scopes: SCOPES });
@@ -124,7 +126,7 @@ module.exports = {
   label: 'Lybi Drive',
   defaultKind: 'doc',
 
-  isConfigured: () => !!process.env.HQ_DRIVE_SA_KEY || fs.existsSync(KEY_FILE),
+  isConfigured: () => !!process.env.HQ_DRIVE_SA_KEY || (!storageAuth.adcOnly() && fs.existsSync(KEY_FILE)),
 
   /**
    * Drive filters by modified time server-side, so a watermarked pass asks for

@@ -7,6 +7,7 @@
 
 const express = require('express');
 const router = express.Router();
+const storageAuth = require('../../services/storageAuth');
 
 const connectors = require('../connectors');
 const atomsService = require('../services/atoms.service');
@@ -16,6 +17,11 @@ function fail(res, err, status = null) {
   console.error('[hq/integrations]', err.message);
   // Connectors tag their own errors (an unbuilt source is a 404, not a crash).
   if (!res.headersSent) res.status(status || err.status || 500).json({ error: err.message });
+}
+
+/** In a Lybi environment an unconnected source is refused up front, not run item by item. */
+function assertConnected(connector) {
+  if (storageAuth.adcOnly() && !connector.isConfigured()) throw storageAuth.notConnected(`HQ ${connector.name}`);
 }
 
 /** Open an SSE stream and return a `send(event, data)` writer. */
@@ -81,6 +87,7 @@ router.post('/:provider/discover', async (req, res) => {
   const send = openStream(res);
   try {
     const { source: src, connector } = await resolve(req.params.provider);
+    assertConnected(connector);
     const result = await sync.discover(src.id, connector, {
       full: req.body?.full === true,
       onProgress: p => send('progress', p),
@@ -149,6 +156,7 @@ router.post('/:provider/sync', async (req, res) => {
   try {
     const { itemIds = null, kind = null, filters = null, label = null } = req.body || {};
     const { source: src, connector } = await resolve(req.params.provider);
+    assertConnected(connector);
 
     const ids = Array.isArray(itemIds) && itemIds.length
       ? itemIds

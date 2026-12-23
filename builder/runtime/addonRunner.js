@@ -48,6 +48,8 @@ const { mergeMetadata } = require('./conversationMeta');
 const { assemblePrompt } = require('./promptAssembler');
 const { getPlugin } = require('./pluginRegistry');
 const builderMemory = require('./builderMemory');
+const fieldHandling = require('./fieldHandling');
+const messageHandling = require('./messageHandling');
 const errorCenter = require('../services/errorCenter');
 const addonRunsStore = require('./addonRunsStore');
 const historyService = require('./historyService');
@@ -56,6 +58,7 @@ const { isMultiField, valuesOf, orderByEnum } = require('./multiValue');
 const { chosenLimitOf, outputLimitOf, STREAM_ABOVE } = require('./outputLimit');
 const { webSearchFor, withWebSearchRule, promptAsShown } = require('../../services/webSearch');
 const modelRoute = require('../../services/modelRoute');
+const refusalTurn = require('./refusalTurn');
 
 /** `{}`, `[]`, or blank text — a value that says nothing. */
 function isEmptyValue(v) {
@@ -342,6 +345,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       thinkingDomainList,
       retrievalValueOf,
       fieldValueOf,
+      fieldReaders:     ctx.fieldReaders,
+      // {{live:KEY}} (#1058) — the agent's live texts, read once per turn.
+      liveValueOf:      ctx.liveValueOf,
       extractorFields,
       parameters:       agentParameters,
       enums:            agentEnums,
@@ -365,7 +371,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
           text,
         });
       },
-      onDcResolved: ({ fieldName, section, matched, text, values, multiple }) => {
+      onDcResolved: ({ fieldName, section, matched, text, values, multiple, withheld }) => {
         emit('dc.resolved', {
           instanceId: instance.instanceId,
           fieldName,
@@ -373,6 +379,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
           matched,
           text,
           ...(multiple ? { values, multiple: true } : {}),
+          ...(withheld ? { withheld: true } : {}),
         });
         if (!targetedKb.some(r => r.fieldName === fieldName && r.section === section)) {
           targetedKb.push({
@@ -382,6 +389,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
             injected: matched === null || matched === undefined ? [] : (Array.isArray(matched) ? matched : [String(matched)]),
             text: text || '',
             ...(multiple ? { multiple: true } : {}),
+            ...(withheld ? { withheld: true } : {}),
           });
         }
       },
@@ -499,6 +507,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
   // (the streaming Talker logs itself) carry the route too.
   const route = modelRoute.routeOfAgentBody(runnable?.agent?.body);
   const routeOpt = route === 'vertex' ? { modelRoute: route } : {};
+  // Usage rows name the person by their internal number (#1029): an external
+  // id may hold a phone, and a row logged after they were deleted would keep it.
+  const usageUser = userId ?? null;
   const outputLimit = outputLimitOf(instance);
   const chosenLimit = chosenLimitOf(instance);
   const modelCalls = { count: 0, cutOff: 0 };
@@ -511,6 +522,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       maxTokens,
       ...(maxTokens > STREAM_ABOVE ? { stream: true } : {}),
       withMeta: true,
+      userId: usageUser,
+      // The error center: a provider refusal here is `model_refusal` (llm.js).
+      builderRuntime: true,
       ...routeOpt,
     });
     if (!r || typeof r !== 'object' || !('stopReason' in r)) return r; // tool-use shape
@@ -520,9 +534,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     return opts.withMeta ? r : r.text;
   };
   addonLlm.sendMessageStreamWithPrompt = (message, convId, config = {}) =>
-    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, ...routeOpt });
-  const addonLogUsage = route === 'vertex' && typeof logUsage === 'function'
-    ? row => logUsage({ ...row, route })
+    llm.sendMessageStreamWithPrompt(message, convId, { ...config, maxTokens: chosenLimit ?? config.maxTokens ?? outputLimit, userId: usageUser, builderRuntime: true, ...routeOpt });
+  const addonLogUsage = typeof logUsage === 'function'
+    ? row => logUsage({ ...row, userId: usageUser, ...(route === 'vertex' ? { route } : {}) })
     : logUsage;
 
   // ── Call the plugin. The plugin owns LLM-call shape + parsing. ──
@@ -560,6 +574,10 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       // after it, so nothing streams to the customer until it decided.
       reply: typeof ctx.replySoFar === 'string' ? ctx.replySoFar : '',
       holdTokens: ctx.holdReply === true,
+      // A provider refusal on a Builder user turn → the Talker sends the fixed
+      // reply (builder/runtime/refusalTurn.js). Unset = fail as before.
+      refusalFallback: ctx.refusalFallback === true,
+      uiLang: ctx.lang || null,
       // Agent-wide static parameters. Plugins that evaluate conditions
       // (Rules, Transition Router) pass these through so `#name`
       // operands resolve (task #826).
@@ -620,6 +638,11 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     }
     return { result: null, didTransition: false, broke: false };
   }
+
+  // ── The provider refused and the Talker sent the fixed reply ──
+  // (refusalTurn.js): recorded once in the error center as a handled refusal.
+  // The runner marks the turn so later turns leave it out of the history.
+  if (result.refusal) refusalTurn.recordHandled(result.refusal, { instanceId: instance.instanceId, model: modelString });
 
   // ── Merge memory writes + persist. Writes are visible to ──
   // downstream addons this same turn (readers close over `memory`).
@@ -705,7 +728,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       }
       if (wrong.length > 0) {
         rejectedWrites.push({ field: w.field, value: wrong, allowed });
-        console.warn(`⚠️ [addonRunner] rejected values for "${w.field}": ${JSON.stringify(wrong)} — not in [${allowed.join(', ')}] (addon: ${meta.label})`);
+        console.warn(`⚠️ [addonRunner] rejected ${wrong.length} value(s) for "${w.field}" — not in [${allowed.join(', ')}] (addon: ${meta.label})`);
       }
       const list = orderByEnum(kept, en);
       if (list.length > 0) {
@@ -725,12 +748,25 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
       memoryWrites.push(canonical === w.value ? w : { ...w, value: canonical });
     } else {
       rejectedWrites.push({ field: w.field, value: w.value, allowed });
-      console.warn(`⚠️ [addonRunner] rejected field write: "${w.field}" = ${JSON.stringify(w.value)} — not one of [${allowed.join(', ')}] (addon: ${meta.label})`);
+      console.warn(`⚠️ [addonRunner] rejected field write: "${w.field}" (${typeof w.value}, ${raw.length} chars) — not one of [${allowed.join(', ')}] (addon: ${meta.label})`);
     }
   }
 
-  if (memoryWrites.length > 0) {
-    builderMemory.applyWrites(memory, memoryWrites);
+  // ── Field setup (#1022): the one door of a handled field into the ──
+  // memory. What we showed a model in place of a value never comes back as
+  // the value; a refusal is on the run card. No handled field = the same list.
+  const accepted = fieldHandling.accept(memory, memoryWrites, {
+    defs: fieldPool,
+    source: instance.pluginId === 'rules' ? 'rule' : 'model',
+  });
+  if (accepted.rejected.length > 0) rejectedWrites.push(...accepted.rejected);
+  const appliedWrites = accepted.writes;
+  if (accepted.changes.length > 0) {
+    await messageHandling.note(ctx, accepted.changes, { instanceId: instance.instanceId });
+  }
+
+  if (appliedWrites.length > 0) {
+    builderMemory.applyWrites(memory, appliedWrites);
   }
 
   // ── Bump the per-instance run counter on the brain blob. Drives ──
@@ -768,7 +804,7 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     prompt:        shownPrompt,
     rawOutput:    result.rawOutput ?? '',
     parsedOutput: result.parsedOutput ?? null,
-    memoryWrites,
+    memoryWrites: appliedWrites,
     tokens:       result.tokens || { input: 0, output: 0, total: 0 },
     durationMs:   result.durationMs ?? (Date.now() - addonStart),
     // History resolution mirrors what we emitted on addon.prompt so a
@@ -789,6 +825,9 @@ async function runAddonInner({ ctx, instance, addonStart = Date.now() }) {
     // Guardrail (#963): its verdict, what was applied, why — run card,
     // export, conversation state, simulated-turn digest.
     ...(result.guardrail ? { guardrail: result.guardrail } : {}),
+    // A provider refusal (refusalTurn.js): who refused, why, the fixed reply
+    // that was sent instead — run card, export, MCP.
+    ...(result.refusal ? { refusal: result.refusal } : {}),
     // The lane is in addon.start.meta — surfacing it on addon.output
     // too means the UserChat history view can colour offline runs
     // even when rehydrating from `addon_runs.run_data` without the

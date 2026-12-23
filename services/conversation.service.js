@@ -4,6 +4,7 @@ const { eq, and, desc, asc } = require('drizzle-orm');
 const querySignature = require('./query-signature.service');
 // Merge-in-the-database writes for conversations.metadata (#968).
 const { mergeMetadata } = require('../builder/runtime/conversationMeta');
+const { isV1Sql } = require('./v1Conversations');
 
 /**
  * Strip UI element markup (e.g. [buttons: a | b]) from message content
@@ -341,7 +342,7 @@ class ConversationService {
    * @param {string} agentName - Optional agent name filter
    * @returns {Promise<Array>} - Array of conversations with metadata
    */
-  async getUserConversations(userExternalId, agentName = null) {
+  async getUserConversations(userExternalId, agentName = null, { v1Only = false } = {}) {
     if (!this.drizzle) this.initialize();
 
     // Get user
@@ -372,7 +373,8 @@ class ConversationService {
       .where(
         and(
           eq(conversations.userId, user[0].id),
-          eq(conversations.status, 'active')
+          eq(conversations.status, 'active'),
+          v1Only ? isV1Sql() : undefined
         )
       )
       .orderBy(desc(conversations.updatedAt));
@@ -383,7 +385,8 @@ class ConversationService {
         and(
           eq(conversations.userId, user[0].id),
           eq(conversations.status, 'active'),
-          eq(agents.name, agentName)
+          eq(agents.name, agentName),
+          v1Only ? isV1Sql() : undefined
         )
       );
     }
@@ -693,7 +696,7 @@ class ConversationService {
    * @param {string} agentName - Agent name to filter conversations
    * @returns {Promise<Object>} - { deletedCount, conversationIds }
    */
-  async deleteAllConversations(userExternalId, agentName) {
+  async deleteAllConversations(userExternalId, agentName, { v1Only = false } = {}) {
     if (!this.drizzle) this.initialize();
     const { inArray } = require('drizzle-orm');
 
@@ -727,7 +730,8 @@ class ConversationService {
         and(
           eq(conversations.userId, user[0].id),
           eq(conversations.agentId, agent[0].id),
-          eq(conversations.status, 'active')
+          eq(conversations.status, 'active'),
+          v1Only ? isV1Sql() : undefined
         )
       );
 

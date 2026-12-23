@@ -45,7 +45,8 @@
 const contextService = require('../../services/context.service');
 const db = require('../../services/db.pg');
 const { contextData } = require('../../db/schema');
-const { eq, and } = require('drizzle-orm');
+const { eq, and, sql } = require('drizzle-orm');
+const fieldHandling = require('./fieldHandling');
 
 const NAMESPACE = 'builder_memory';
 const GENERAL_KEY = '_general';
@@ -99,6 +100,9 @@ function sectionKey(kind) {
  * many times an addon may run per conversation. Lives outside the
  * three semantic sections because it's runtime bookkeeping, not
  * authored content.
+ *
+ * `handled` (#1022) is present only when a field with field setup was
+ * collected: see fieldHandling.js.
  */
 function normalizeBlob(raw) {
   const empty = () => ({
@@ -125,6 +129,7 @@ function normalizeBlob(raw) {
       [SECTION_PANELS]:    raw[SECTION_PANELS]    && typeof raw[SECTION_PANELS]    === 'object' ? raw[SECTION_PANELS]    : {},
       [SECTION_PROFILER_PANELS]: raw[SECTION_PROFILER_PANELS] && typeof raw[SECTION_PROFILER_PANELS] === 'object' ? raw[SECTION_PROFILER_PANELS] : {},
       runCounts:           raw.runCounts && typeof raw.runCounts === 'object' ? raw.runCounts : {},
+      ...(raw.handled && typeof raw.handled === 'object' && Object.keys(raw.handled).length > 0 ? { handled: raw.handled } : {}),
     };
   }
   // Legacy shape: domains at the root → treat as memory only.
@@ -154,7 +159,8 @@ async function saveMemory(userId, conversationId, blob) {
   // contextService.saveContext, without its read-before-write — the caller
   // already holds the blob, and this runs after every add-on of every turn.
   // Errors are logged and swallowed, as saveContext does.
-  const data = normalizeBlob(blob);
+  // Field setup (#1022): what is kept of a field may be less than the turn has.
+  const data = normalizeBlob(fieldHandling.persist(blob));
   try {
     const d = db.getDrizzle();
     const updated = await d.update(contextData)
@@ -166,10 +172,15 @@ async function saveMemory(userId, conversationId, blob) {
       ))
       .returning({ id: contextData.id });
     if (updated.length === 0) {
-      await d.insert(contextData).values({
-        userId, conversationId, namespace: NAMESPACE, data,
-        createdAt: new Date(), updatedAt: new Date(),
-      });
+      // Only while the conversation exists (#1029): a turn still running must
+      // not recreate the memory of a deleted one. FOR KEY SHARE waits for a
+      // delete in progress.
+      const now = sql.param(new Date(), contextData.createdAt);
+      await d.execute(sql`
+        WITH conv AS (SELECT id FROM conversations WHERE id = ${Number(conversationId)}::int FOR KEY SHARE)
+        INSERT INTO context_data (user_id, conversation_id, namespace, data, created_at, updated_at)
+        SELECT ${Number(userId)}::int, conv.id, ${NAMESPACE}, ${sql.param(data, contextData.data)}::jsonb, ${now}::timestamp, ${now}::timestamp
+          FROM conv`);
     }
   } catch (error) {
     console.error(`❌ Error saving builder memory (userId=${userId}, conversationId=${conversationId}):`, error.message);
@@ -394,6 +405,7 @@ function listDomainsWithValues(blob, section = SECTION_MEMORY) {
  * in place. Returns true if anything was removed.
  */
 function clearField(blob, fieldName, section = SECTION_MEMORY) {
+  if (sectionKey(section) === SECTION_MEMORY) fieldHandling.forget(blob, fieldName);
   const sec = blob?.[sectionKey(section)];
   if (!sec) return false;
   let removed = false;
@@ -424,7 +436,17 @@ function setField(blob, fieldName, value, domain, section = SECTION_MEMORY) {
   return blob;
 }
 
+/** A conversation's fields as they are — what field setup (#1022) wraps for prompts. */
+function rawReaders(blob) {
+  return {
+    fieldValueOf:         name   => findFieldValue(blob, name, SECTION_MEMORY),
+    memoryValuesByDomain: domain => valuesForDomain(blob, domain, SECTION_MEMORY),
+    memoryDomainList:     ()     => listDomainsWithValues(blob, SECTION_MEMORY),
+  };
+}
+
 module.exports = {
+  rawReaders,
   loadMemory,
   saveMemory,
   applyWrites,

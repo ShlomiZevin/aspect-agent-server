@@ -120,8 +120,27 @@ if (process.env.NODE_ENV === 'development') {
   }));
 }
 
+// ─── The access lock (Lybi environments only) ──────────────────────
+// Off unless the environment sets LYBI_ACCESS — then nothing below exists
+// except GET /api/access/config. On, every request passes the gate, before
+// its body is read. See access/ and docs/guides/BUILDER_ACCESS.md.
+const access = require('./access');
+access.settings.check();
+if (access.settings.enabled()) app.use(access.gate);
+app.use('/api/access', access.router);
+// Flood protection for the public customer chat (#1039): per visitor IP,
+// how often and how big. Off unless LYBI_PUBLIC_LIMITS=on (and the lock is
+// on); before the 50 MB parsers below, so its small body limit holds.
+require('./access/publicLimits').mount(app);
+// WhatsApp Cloud API webhook (#1037) — before the body parsers: Meta signs the raw bytes.
+app.use('/api/whatsapp', require('./whatsappWebhook/route'));
+
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
+// Live voice with a Builder agent (ElevenLabs Custom LLM + the page's session) — voiceChannel/README.md.
+app.use('/api/voice', require('./voiceChannel/route'));
+// With the lock: the V1 chats stay open, and never reach a Builder conversation.
+if (access.settings.enabled()) app.use(access.v1Guard);
 app.use(express.static('public'));
 
 // Health check endpoint for App Engine Flexible
@@ -151,6 +170,9 @@ app.use('/api/builder/ai-bundle', require('./builder/routes/aiBundleRoute'));
 // install, no folder, no connector. Mounted OUTSIDE /api deliberately —
 // this URL is typed and pasted by people, so it stays short.
 // See builder/routes/mcpRoute.js.
+// With the lock: each person's own link is the same door under their key,
+// so every address the pages print carries it (access/gate.js checks it).
+if (access.settings.enabled()) app.use('/builder/mcp/k/:key', require('./builder/routes/mcpRoute'));
 app.use('/builder/mcp', require('./builder/routes/mcpRoute'));
 // The Spec — project spec text + files attached to an agent's Spec (#870).
 app.use('/api/builder', require('./builder/routes/specRoute'));
@@ -161,6 +183,12 @@ app.use('/api/builder', require('./builder/routes/projectsRoute'));
 // future customer-facing v2 chat can call the same endpoints with
 // version: 'active'. Today only the builder UI calls these (with
 // version: 'viewing'). See docs/guides/BUILDER_V2_RUNTIME_PLAN.md.
+// With the lock: whose conversation it is, and what an outsider may ask of
+// it — in front of every router on this prefix.
+if (access.settings.enabled()) app.use('/api/agents', access.runtimeGuard);
+// …and what a customer's page needs to know about an agent before it starts
+// (without the lock those pages read the Builder's own document, as before).
+if (access.settings.enabled()) app.use('/api/agents', require('./builder/routes/chatInfoRoute'));
 // Triggers (proactive) — mounted BEFORE runtimeRoute on the same
 // prefix. Its paths (/:slug/triggers/*) don't collide with any runtime
 // path today, but ordering it first keeps it that way if runtimeRoute
@@ -179,6 +207,10 @@ app.use('/api/simulations', require('./builder/routes/simulationsRoute'));
 // Load tests — several simulations released together, shown as one run
 // (task #902). See builder/services/loadTests.js.
 app.use('/api/load-tests', require('./builder/routes/loadTestsRoute'));
+// Live data (#1058) — per-agent live sources (news feeds…) that bring
+// information in on a schedule; the agent reads them as {{live:KEY}}.
+// Its tick is its own Cloud Scheduler job. See liveData/README.md.
+app.use('/api/live-data', require('./liveData/route'));
 // Error center — errors on the conversation path, grouped; read by
 // Admin → Errors (task #903). See builder/services/errorCenter.js.
 app.use('/api/errors', require('./builder/routes/errorsRoute'));
@@ -186,12 +218,11 @@ app.use('/api/errors', require('./builder/routes/errorsRoute'));
 // plain Hebrew (task #985). Google sign-in + per-agent grants
 // (manage_access); see builder/routes/manageRoute.js.
 app.use('/api/manage', require('./builder/routes/manageRoute'));
+// Lybi Gate (beta) — side project, gate_* tables only; see gate/index.js.
+app.use('/api/gate', require('./gate'));
 // LLM usage — every model call by add-on and interaction; read by
 // Builder Admin → LLM Usage (task #953). See builder/services/llmUsageReport.js.
 app.use('/api/llm-usage', require('./builder/routes/llmUsageRoute'));
-// pgvector proof of concept — one KB searched in Pinecone and in this
-// environment's own Postgres side by side (/:agent/pgvector-poc). See kb-pgvector/.
-app.use('/api/kb-pgvector', require('./kb-pgvector/routes'));
 
 // ─── Aspect BI ─────────────────────────────────────────────────────
 // Standalone Qlik-style BI layer over customer data schemas (hypertoy
@@ -946,6 +977,8 @@ app.post('/api/auth/login', async (req, res) => {
       userId: user.externalId,
       name: user.name,
       phone: user.phone,
+      // With the lock: the customer's proof on every later call (access/customer.js).
+      ...(access.settings.enabled() ? { token: await require('./access/customer').issue(user.externalId) } : {}),
     });
   } catch (err) {
     console.error('❌ Error during login:', err.message);
@@ -990,7 +1023,7 @@ app.post('/api/user/link-phone', async (req, res) => {
     }
 
     // Get conversations for this user
-    const userConversations = await conversationService.getUserConversations(user.externalId, agentName || null);
+    const userConversations = await conversationService.getUserConversations(user.externalId, agentName || null, { v1Only: !!req.v1Only });
 
     res.json({
       userId: user.externalId,
@@ -1065,7 +1098,7 @@ app.get('/api/user/:userId/conversations', async (req, res) => {
   const { agentName } = req.query;
 
   try {
-    const conversations = await conversationService.getUserConversations(userId, agentName);
+    const conversations = await conversationService.getUserConversations(userId, agentName, { v1Only: !!req.v1Only });
     res.json({
       userId,
       count: conversations.length,
@@ -1132,7 +1165,7 @@ app.delete('/api/user/:userId/conversations', async (req, res) => {
   }
 
   try {
-    const result = await conversationService.deleteAllConversations(userId, agentName);
+    const result = await conversationService.deleteAllConversations(userId, agentName, { v1Only: !!req.v1Only });
     res.json({ success: true, ...result });
   } catch (err) {
     console.error('❌ Error deleting all conversations:', err.message);
@@ -3265,6 +3298,7 @@ const RERUN_POOL_GETTERS = {
 };
 
 async function runBiSql(schema, sql, sig) {
+  if (require('./services/biData').off()) throw require('./services/biData').refused();
   const getPool = RERUN_POOL_GETTERS[schema];
   if (!getPool) throw Object.assign(new Error('Unknown or unsupported schema: ' + schema), { status: 400 });
   if (typeof sql !== 'string' || !sql.trim()) throw Object.assign(new Error('sql is required'), { status: 400 });
@@ -3298,7 +3332,7 @@ async function runBiSql(schema, sql, sig) {
 // step's {schema, sql} the same way /rerun and /export-excel do.
 app.set('runBiSql', runBiSql);
 
-app.post('/api/data-query/rerun', async (req, res) => {
+app.post('/api/data-query/rerun', require('./services/biData').only, async (req, res) => {
   try {
     const { schema, sql, sig } = req.body || {};
     const result = await runBiSql(schema, sql, sig);
@@ -3330,7 +3364,7 @@ app.post('/api/data-query/rerun', async (req, res) => {
 // clear failure, never a silently partial file. If this becomes a real
 // problem for a specific huge table, revisit with the user rather than
 // truncating silently.
-app.post('/api/data-query/export-excel', async (req, res) => {
+app.post('/api/data-query/export-excel', require('./services/biData').only, async (req, res) => {
   try {
     const { schema, sql, sig, displayColumns, title } = req.body || {};
     if (!Array.isArray(displayColumns) || displayColumns.length === 0) {
@@ -3804,7 +3838,7 @@ app.get('/api/admin/optimization-jobs/:id', async (req, res) => {
 // Create and execute an optimization job
 // Runs DDL on the clients' database, so only with the super-admin key (the
 // Query Optimizer page sends it once unlocked).
-app.post('/api/admin/optimization-jobs', require('./services/super-admin').requireSuperAdmin, async (req, res) => {
+app.post('/api/admin/optimization-jobs', require('./services/biData').only, require('./services/super-admin').requireSuperAdmin, async (req, res) => {
   try {
     const { slowQueryId, agentName, schemaName, jobType, description, sql, createdBy } = req.body;
     if (!agentName || !schemaName || !sql) {
@@ -4044,7 +4078,7 @@ app.get('/api/admin/cloud-run-logs', async (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.code === 'not_connected' ? err.status : 500).json({ error: err.message });
   }
 });
 
@@ -4418,7 +4452,10 @@ app.post('/api/admin/triggers/tick', async (req, res) => {
     const triggerClock = require('./services/trigger-clock.service');
     const result = await triggerClock.runTick({ holder: 'cloud-scheduler' });
     if (result.fired) console.log(`[triggers] tick done — ${result.fired} nudge(s) from ${result.triggers} trigger(s) across ${result.agents} agent(s)`);
-    res.json(result);
+    // A wrapper, not the clock: carry trigger messages written on WhatsApp
+    // conversations to the person's phone (#1087). Never throws.
+    const whatsapp = await require('./whatsappWebhook/outbox').deliver();
+    res.json({ ...result, whatsapp });
   } catch (err) {
     console.error('❌ triggers tick error:', err.message);
     res.status(500).json({ error: err.message });
@@ -4607,8 +4644,9 @@ app.patch('/api/admin/users/:userId', async (req, res) => {
 // Create new user manually
 app.post('/api/admin/users', async (req, res) => {
   try {
-    const userData = req.body;
-    const newUser = await adminService.createUser(userData);
+    const { privateId: _ignored, ...userData } = req.body || {};
+    // On a Lybi environment a new account's id never holds the phone number.
+    const newUser = await adminService.createUser({ ...userData, privateId: access.settings.enabled() });
     res.status(201).json(newUser);
   } catch (err) {
     console.error('❌ Error creating user:', err.message);
@@ -6274,11 +6312,16 @@ app.put('/api/admin/test-runs/config/:agentName', async (req, res) => {
   }
 });
 
-// ========== LIBRARY ENDPOINTS (Pinecone vector search — isolated from existing KB system) ==========
+// ========== LIBRARY ENDPOINTS (KB V2 — vector search, isolated from the old KB system) ==========
+//
+// The vectors live in this environment's own Postgres (pgvector, table
+// kb_vectors — services/kb.vectorStore.service, board #1014). Until 2026-11
+// they lived in Pinecone; the /api/pinecone/* paths keep that name so the
+// KB screens did not change, but nothing here talks to Pinecone.
 
 const chunkerService = require('./services/kb.chunker.service');
 const embeddingService = require('./services/kb.embedding.service');
-const pineconeService = require('./services/kb.pinecone.service');
+const vectorStore = require('./services/kb.vectorStore.service');
 const kbLibrary = require('./services/kbLibrary.service');
 const { libraryFiles, kbLinks, builderAgents, builderAgentVersions } = require('./db/schema');
 const { eq, and: drizzleAnd, desc: drizzleDesc } = require('drizzle-orm');
@@ -6287,63 +6330,41 @@ const { eq, and: drizzleAnd, desc: drizzleDesc } = require('drizzle-orm');
  * Multer decodes multipart filenames as latin1, which mangles UTF-8
  * names (Hebrew, Arabic, accents…) into mojibake — e.g. "הסכם.docx"
  * becomes "×××¡×.docx". Re-decode the bytes as UTF-8 so the real name
- * flows through to the preview title, the DB, and Pinecone metadata.
+ * flows through to the preview title, the DB, and the stored chunks.
  */
 function fixUploadName(name) {
   try { return Buffer.from(name, 'latin1').toString('utf8'); }
   catch { return name; }
 }
 
-// Connection status (no API call — just checks env vars)
-app.get('/api/pinecone/status', (req, res) => {
-  res.json(pineconeService.getConnectionStatus());
+/** A store error carries its HTTP status (503 = migration 075 not run here). */
+const kbErrorStatus = err => (err instanceof vectorStore.KbStoreError ? err.status : 500);
+
+// Is the knowledge store usable here? `hasApiKey` / `indexName` keep the
+// shape the KB screens read (they predate pgvector).
+app.get('/api/pinecone/status', async (req, res) => {
+  const s = await vectorStore.getStatus();
+  res.json({ configured: s.configured, hasApiKey: s.configured, indexName: s.library, store: s.store, ...(s.error ? { error: s.error } : {}) });
 });
 
-// List all indexes in the Pinecone account
+// The store, described the way the old index list was: one per environment.
 app.get('/api/pinecone/indexes', async (req, res) => {
-  try {
-    const indexes = await pineconeService.listIndexes();
-    res.json({ indexes, activeIndex: process.env.PINECONE_INDEX_NAME || null });
-  } catch (err) {
-    console.error('❌ List indexes error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
+  const s = await vectorStore.getStatus();
+  res.json({
+    indexes: [{ name: s.library, dimension: vectorStore.DIMENSIONS, metric: 'cosine', host: 'postgres (pgvector)', status: s.configured ? 'ready' : 'not set up', cloud: 'this environment', region: 'this environment' }],
+    activeIndex: s.library,
+  });
 });
 
-// Create a new Pinecone index
-app.post('/api/pinecone/indexes', async (req, res) => {
-  try {
-    const { name, dimension = 1536, metric = 'cosine', cloud = 'aws', region = 'us-east-1' } = req.body;
-    if (!name) return res.status(400).json({ error: 'Index name is required' });
-    await pineconeService.createIndex(name, dimension, metric, cloud, region);
-    res.json({ success: true, message: `Index "${name}" created`, name, dimension, metric });
-  } catch (err) {
-    console.error('❌ Create index error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
+// Index create / delete / activate were Pinecone account operations. The
+// store is part of the environment's database — there is nothing to create
+// or switch.
+const noIndexOps = (req, res) => res.status(410).json({
+  error: 'Knowledge bases are stored in this environment\'s database (pgvector) — there are no indexes to create, delete or switch.',
 });
-
-// Delete a Pinecone index
-app.delete('/api/pinecone/indexes/:name', async (req, res) => {
-  try {
-    await pineconeService.deleteIndex(req.params.name);
-    res.json({ success: true, message: `Index "${req.params.name}" deleted` });
-  } catch (err) {
-    console.error('❌ Delete index error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Set the active index
-app.post('/api/pinecone/indexes/:name/activate', async (req, res) => {
-  try {
-    pineconeService.setActiveIndex(req.params.name);
-    res.json({ success: true, activeIndex: req.params.name });
-  } catch (err) {
-    console.error('❌ Activate index error:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
+app.post('/api/pinecone/indexes', noIndexOps);
+app.delete('/api/pinecone/indexes/:name', noIndexOps);
+app.post('/api/pinecone/indexes/:name/activate', noIndexOps);
 
 // Preview chunks for a file (no persistence — just extract + chunk)
 app.post('/api/pinecone/preview-chunks', upload.single('file'), async (req, res) => {
@@ -6404,7 +6425,7 @@ app.post('/api/pinecone/preview-embeddings', upload.single('file'), async (req, 
   }
 });
 
-// Index a single file to Pinecone (full pipeline: chunk → embed → upsert)
+// Index a single file into a numbered KB (kb-<id>) — full pipeline: chunk → embed → store
 app.post('/api/pinecone/index-file', upload.single('file'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
@@ -6427,8 +6448,8 @@ app.post('/api/pinecone/index-file', upload.single('file'), async (req, res) => 
     // Step 3: generate a file ID (use timestamp + random for now since this is isolated)
     const fileId = Date.now();
 
-    // Step 4: index to Pinecone
-    const { vectorCount, namespace } = await pineconeService.indexFile({
+    // Step 4: store the vectors
+    const { vectorCount, namespace } = await vectorStore.indexFile({
       kbId: parseInt(kbId),
       fileId,
       fileName: req.file.originalname,
@@ -6449,11 +6470,11 @@ app.post('/api/pinecone/index-file', upload.single('file'), async (req, res) => 
     });
   } catch (err) {
     console.error('❌ Index file error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// Bulk index multiple files to Pinecone
+// Bulk index multiple files into a KB (namespace)
 app.post('/api/pinecone/index-bulk', upload.array('files', 200), async (req, res) => {
   try {
     if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
@@ -6512,102 +6533,102 @@ app.post('/api/pinecone/index-bulk', upload.array('files', 200), async (req, res
   }
 });
 
-// Get Pinecone index stats
+// Every KB with its chunk count
 app.get('/api/pinecone/stats', async (req, res) => {
   try {
-    const stats = await pineconeService.getIndexStats();
-    res.json(stats);
+    res.json(await vectorStore.getStats());
   } catch (err) {
-    console.error('❌ Pinecone stats error:', err.message);
-    res.status(500).json({ error: err.message });
+    console.error('❌ KB stats error:', err.message);
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// List vectors in a namespace (supports both kb ID and raw namespace name)
+// A KB's chunks (supports both kb ID and raw namespace name); a file's, in order, with ?fileId=
 app.get('/api/pinecone/namespace/:namespace/vectors', async (req, res) => {
   try {
     const namespace = req.params.namespace;
-    const fileId = req.query.fileId ? parseInt(req.query.fileId) : undefined;
+    const fileId = req.query.fileId ? String(req.query.fileId) : undefined;
     const limit = parseInt(req.query.limit) || 100;
-    const vectors = await pineconeService.listVectors(namespace, { fileId, limit });
+    const vectors = await vectorStore.listVectors(namespace, { fileId, limit });
     res.json({ namespace, vectors, count: vectors.length });
   } catch (err) {
     console.error('❌ List vectors error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// Delete file vectors from Pinecone
+// Delete a numbered KB's file vectors (legacy kb-<id> path)
 app.delete('/api/pinecone/file/:kbId/:fileId', async (req, res) => {
   try {
     const kbId = parseInt(req.params.kbId);
-    const fileId = parseInt(req.params.fileId);
-    await pineconeService.deleteFile(kbId, fileId);
-    res.json({ success: true, message: `Deleted vectors for file ${fileId} from kb-${kbId}` });
+    const fileId = req.params.fileId;
+    const removed = await vectorStore.deleteFile(kbId, fileId);
+    res.json({ success: true, message: `Deleted ${removed} vectors of file ${fileId} from kb-${kbId}` });
   } catch (err) {
     console.error('❌ Delete file error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// Delete entire namespace
+// Delete a numbered KB (legacy kb-<id> path)
 app.delete('/api/pinecone/namespace/:kbId', async (req, res) => {
   try {
     const kbId = parseInt(req.params.kbId);
-    await pineconeService.deleteNamespace(kbId);
+    await vectorStore.deleteNamespace(kbId);
     res.json({ success: true, message: `Deleted namespace kb-${kbId}` });
   } catch (err) {
     console.error('❌ Delete namespace error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// Delete an entire knowledge base by its raw namespace name (V2 workbench):
-// wipes its vectors AND its DB file rows so the two stay in sync.
+// Delete an entire knowledge base by its name (V2 workbench): its vectors
+// AND its file records, in one transaction.
 app.delete('/api/pinecone/kb/:namespace', async (req, res) => {
   try {
     const ns = req.params.namespace;
-    // Vectors first. An empty/never-indexed namespace 404s on deleteAll —
-    // that's fine, treat it as already-clean.
-    try {
-      await pineconeService.deleteNamespaceByName(ns);
-    } catch (pineErr) {
-      console.warn(`⚠️ deleteKB vectors note for "${ns}":`, pineErr.message);
-    }
-    // DB file rows for this namespace.
-    const drizzle = db.getDrizzle();
-    if (drizzle) {
-      await drizzle.delete(libraryFiles).where(eq(libraryFiles.namespace, ns));
-    }
-    res.json({ success: true, message: `Deleted knowledge base "${ns}"` });
+    const gone = await kbLibrary.deleteKb(ns);
+    res.json({ success: true, message: `Deleted knowledge base "${ns}" (${gone.files} files, ${gone.vectors} chunks)` });
   } catch (err) {
     console.error('❌ Delete KB error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// Query Pinecone (retrieval tester) — accepts namespace names or KB IDs
+// A KB's vectors, paged, for copying an agent's knowledge into another
+// environment (builder/services/agentCopy.js readFromApi). Read-only.
+app.get('/api/library/kbs/:namespace/vectors', async (req, res) => {
+  try {
+    const page = await vectorStore.exportVectors(req.params.namespace, { after: req.query.after || '', limit: req.query.limit });
+    res.json({ namespace: req.params.namespace, dimensions: vectorStore.DIMENSIONS, ...page });
+  } catch (err) {
+    console.error('❌ Export vectors error:', err.message);
+    res.status(kbErrorStatus(err)).json({ error: err.message });
+  }
+});
+
+// Search (retrieval tester) — accepts namespace names or KB IDs
 app.post('/api/pinecone/query', async (req, res) => {
   try {
     const { namespaces, kbIds, query: queryText, topK, scoreThreshold, maxTokens } = req.body;
     const nsInput = namespaces || kbIds;
     if (!nsInput || !queryText) return res.status(400).json({ error: 'namespaces and query are required' });
 
-    const results = await pineconeService.query(
+    const results = await vectorStore.query(
       Array.isArray(nsInput) ? nsInput : [nsInput],
       queryText,
       { topK, scoreThreshold, maxTokens }
     );
 
-    const formattedPrompt = pineconeService.formatForPrompt(results.results);
+    const formattedPrompt = vectorStore.formatForPrompt(results.results);
 
     res.json({
       ...results,
       formattedPrompt,
     });
   } catch (err) {
-    console.error('❌ Pinecone query error:', err.message);
-    res.status(500).json({ error: err.message });
+    console.error('❌ KB query error:', err.message);
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
@@ -6620,7 +6641,7 @@ app.get('/api/library/files', async (req, res) => {
     const drizzle = db.getDrizzle();
     if (!drizzle) return res.json({ files: [], source: 'unavailable' });
 
-    const idx = indexName || process.env.PINECONE_INDEX_NAME || 'default';
+    const idx = indexName || vectorStore.KB_LIBRARY;
     const files = await drizzle
       .select()
       .from(libraryFiles)
@@ -6641,7 +6662,7 @@ app.get('/api/library/stats', async (req, res) => {
     const drizzle = db.getDrizzle();
     if (!drizzle) return res.json({ stats: [] });
     const { sql } = require('drizzle-orm');
-    const idx = req.query.indexName || process.env.PINECONE_INDEX_NAME || 'default';
+    const idx = req.query.indexName || vectorStore.KB_LIBRARY;
     const rows = await drizzle
       .select({
         namespace: libraryFiles.namespace,
@@ -6660,12 +6681,12 @@ app.get('/api/library/stats', async (req, res) => {
 });
 
 // ─── KB↔agent visibility links (many-to-many) ─────────────────────────
-// A KB is a Pinecone namespace (global). These endpoints record which
-// builder agents a namespace is "related to" so the builder shows only
-// the relevant KBs per agent. Pure visibility — no owner, no copies.
-const KB_ACTIVE_INDEX = () => process.env.PINECONE_INDEX_NAME || 'lybi';
+// A KB is a namespace of this environment's vector store. These endpoints
+// record which builder agents a namespace is "related to" so the builder
+// shows only the relevant KBs per agent. Pure visibility — no owner, no copies.
+const KB_ACTIVE_INDEX = () => vectorStore.KB_LIBRARY;
 
-// Scoped KB list. Merges Pinecone namespaces (live vector counts) +
+// Scoped KB list. Merges the store's namespaces (live vector counts) +
 // library_files aggregates (file count / cost) + this agent's links.
 //   scope='linked' (default when agentId given) → only the agent's KBs.
 //   scope='all'                                  → every KB + a `linked` flag.
@@ -6676,12 +6697,8 @@ app.get('/api/library/kbs', async (req, res) => {
     const agentId = req.query.agentId ? String(req.query.agentId) : null;
     const scope = req.query.scope === 'all' ? 'all' : (agentId ? 'linked' : 'all');
 
-    // Pinecone namespaces — authoritative existence + live vector counts.
-    let nsStats = [];
-    try {
-      const s = await pineconeService.getIndexStats();
-      nsStats = Array.isArray(s.namespaces) ? s.namespaces : [];
-    } catch (_) { nsStats = []; }
+    // The store's namespaces — authoritative existence + live vector counts.
+    const nsStats = (await vectorStore.getStats()).namespaces;
 
     // DB aggregates per namespace (file count / chunk / cost).
     const byNs = new Map();
@@ -6704,7 +6721,7 @@ app.get('/api/library/kbs', async (req, res) => {
       for (const l of links) linkedSet.add(l.namespace);
     }
 
-    // Union of pinecone + db + linked names (a link may point at a
+    // Union of store + db + linked names (a link may point at a
     // namespace whose vectors are gone — still surface it so it can be
     // fixed, matching the picker's "missing" handling).
     const names = new Set([...nsStats.map(n => n.name), ...byNs.keys(), ...linkedSet]);
@@ -6725,7 +6742,7 @@ app.get('/api/library/kbs', async (req, res) => {
     res.json({ kbs, scope, indexName: idx });
   } catch (err) {
     console.error('❌ KB list error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
@@ -6786,29 +6803,15 @@ app.get('/api/library/namespace/:namespace/agents', async (req, res) => {
   }
 });
 
-// Delete a file from library (DB + Pinecone vectors)
+// Delete a file from the library — its vectors and its record, in one transaction
 app.delete('/api/library/files/:id', async (req, res) => {
   try {
-    const drizzle = db.getDrizzle();
-    if (!drizzle) return res.status(500).json({ error: 'Database not available' });
-
-    // Get file record
-    const [file] = await drizzle.select().from(libraryFiles).where(eq(libraryFiles.id, parseInt(req.params.id)));
-    if (!file) return res.status(404).json({ error: 'File not found' });
-
-    // Delete vectors from Pinecone
-    try {
-      await pineconeService.deleteFile(file.namespace, parseInt(file.fileId));
-    } catch (pineconeErr) {
-      console.warn('⚠️ Could not delete vectors from Pinecone:', pineconeErr.message);
-    }
-
-    // Delete from DB
-    await drizzle.delete(libraryFiles).where(eq(libraryFiles.id, parseInt(req.params.id)));
-    res.json({ success: true, fileName: file.fileName });
+    const gone = await kbLibrary.deleteFileByRowId(req.params.id);
+    if (!gone) return res.status(404).json({ error: 'File not found' });
+    res.json({ success: true, fileName: gone.fileName });
   } catch (err) {
     console.error('❌ Delete library file error:', err.message);
-    res.status(500).json({ error: err.message });
+    res.status(kbErrorStatus(err)).json({ error: err.message });
   }
 });
 
@@ -6875,8 +6878,10 @@ async function startServer() {
       console.error('[taskboard] could not seed people (non-fatal):', err.message);
     }
 
-    // Configure GCS CORS for direct browser uploads (podcast signed URLs)
-    try {
+    // Configure GCS CORS for direct browser uploads (podcast signed URLs).
+    // Not in adc mode: that identity holds files, not bucket settings — the
+    // environment's bucket gets its CORS when it is created.
+    if (!require('./services/storageAuth').adcOnly()) try {
       const storageService = require('./services/storage.service');
       await storageService.getBucket().setCorsConfiguration([{
         maxAgeSeconds: 3600,
@@ -6956,6 +6961,10 @@ async function startServer() {
         : '⏰ Local trigger clock: following the interval set in the Triggers screen');
       console.log('   Still gated by the clock\'s own on/off switch — this only permits it to run.');
     }
+
+    // Data retention: on Cloud Run only, a check every 15 min that sweeps when a period is set
+    // and the last sweep is 6 h old — one copy at a time (builder/services/dataRetention.js).
+    require('./builder/services/dataRetention').startAutoSweep();
 
     // Start Express server
     app.listen(PORT, () => {

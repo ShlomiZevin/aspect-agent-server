@@ -538,33 +538,35 @@ async function nextAgentWideNumber(agentId) {
   return Math.max(Number(a?.n) || 0, Number(c?.n) || 0) + 1;
 }
 
-async function saveAgentVersionAs({ agentId, versionId, body, description, number }) {
-  const d = drizzle();
-  await d.transaction(async tx => {
-    // Compute next version number atomically by counting existing.
-    const existing = await tx.select({ number: builderAgentVersions.number })
-      .from(builderAgentVersions)
-      .where(eq(builderAgentVersions.agentId, agentId))
-      .orderBy(desc(builderAgentVersions.number))
-      .limit(1);
-    // A whole-agent save passes the shared number (#923); never reuse one.
-    const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
-    await tx.insert(builderAgentVersions).values({
-      id:          versionId,
-      agentId,
-      number:      nextNumber,
-      description: description || null,
-      body,
-    });
-    // Task #873: a new version becomes BOTH the one being edited and the
-    // active one. Moving only viewing left every save-as pointing the
-    // Builder at vN while a reload (which opens ACTIVE) brought back the
-    // old one — so the author had to walk every crew clicking "Set as
-    // active". Same transaction, so the two pointers can't drift apart.
-    await tx.update(builderAgents)
-      .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
-      .where(eq(builderAgents.id, agentId));
+/** Insert a new version and make it the active one, inside the caller's transaction. */
+async function insertAgentVersion(tx, { agentId, versionId, body, description, number }) {
+  // Compute next version number atomically by counting existing.
+  const existing = await tx.select({ number: builderAgentVersions.number })
+    .from(builderAgentVersions)
+    .where(eq(builderAgentVersions.agentId, agentId))
+    .orderBy(desc(builderAgentVersions.number))
+    .limit(1);
+  // A whole-agent save passes the shared number (#923); never reuse one.
+  const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
+  await tx.insert(builderAgentVersions).values({
+    id:          versionId,
+    agentId,
+    number:      nextNumber,
+    description: description || null,
+    body,
   });
+  // Task #873: a new version becomes BOTH the one being edited and the
+  // active one. Moving only viewing left every save-as pointing the
+  // Builder at vN while a reload (which opens ACTIVE) brought back the
+  // old one — so the author had to walk every crew clicking "Set as
+  // active". Same transaction, so the two pointers can't drift apart.
+  await tx.update(builderAgents)
+    .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
+    .where(eq(builderAgents.id, agentId));
+}
+
+async function saveAgentVersionAs(args) {
+  await drizzle().transaction(tx => insertAgentVersion(tx, args));
 }
 
 async function setAgentActive({ agentId, versionId }) {
@@ -671,32 +673,34 @@ async function saveCrewVersion({ crewId, versionId, body }) {
     ));
 }
 
-async function saveCrewVersionAs({ crewId, versionId, body, description, number }) {
-  const d = drizzle();
-  await d.transaction(async tx => {
-    const existing = await tx.select({ number: builderCrewVersions.number })
-      .from(builderCrewVersions)
-      .where(eq(builderCrewVersions.crewId, crewId))
-      .orderBy(desc(builderCrewVersions.number))
-      .limit(1);
-    // A whole-agent save passes the shared number (#923); never reuse one.
-    const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
-    await tx.insert(builderCrewVersions).values({
-      id:          versionId,
-      crewId,
-      number:      nextNumber,
-      description: description || null,
-      body,
-    });
-    // Task #873: a new version becomes BOTH the one being edited and the
-    // active one. Moving only viewing left every save-as pointing the
-    // Builder at vN while a reload (which opens ACTIVE) brought back the
-    // old one — so the author had to walk every crew clicking "Set as
-    // active". Same transaction, so the two pointers can't drift apart.
-    await tx.update(builderCrews)
-      .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
-      .where(eq(builderCrews.id, crewId));
+/** Insert a new version and make it the active one, inside the caller's transaction. */
+async function insertCrewVersion(tx, { crewId, versionId, body, description, number }) {
+  const existing = await tx.select({ number: builderCrewVersions.number })
+    .from(builderCrewVersions)
+    .where(eq(builderCrewVersions.crewId, crewId))
+    .orderBy(desc(builderCrewVersions.number))
+    .limit(1);
+  // A whole-agent save passes the shared number (#923); never reuse one.
+  const nextNumber = Math.max((existing[0]?.number || 0) + 1, Number(number) || 0);
+  await tx.insert(builderCrewVersions).values({
+    id:          versionId,
+    crewId,
+    number:      nextNumber,
+    description: description || null,
+    body,
   });
+  // Task #873: a new version becomes BOTH the one being edited and the
+  // active one. Moving only viewing left every save-as pointing the
+  // Builder at vN while a reload (which opens ACTIVE) brought back the
+  // old one — so the author had to walk every crew clicking "Set as
+  // active". Same transaction, so the two pointers can't drift apart.
+  await tx.update(builderCrews)
+    .set({ viewingVersionId: versionId, activeVersionId: versionId, updatedAt: new Date() })
+    .where(eq(builderCrews.id, crewId));
+}
+
+async function saveCrewVersionAs(args) {
+  await drizzle().transaction(tx => insertCrewVersion(tx, args));
 }
 
 async function setCrewActive({ crewId, versionId }) {
@@ -857,6 +861,29 @@ async function deleteProject({ projectId }) {
       }
       await tx.delete(builderCrews).where(eq(builderCrews.agentId, a.id));
       await tx.delete(builderAgentVersions).where(eq(builderAgentVersions.agentId, a.id));
+    }
+    // Live sources (#1058) and their runs go with the agent — they are its
+    // setup, and an orphan source would keep running on the tick. Checked
+    // for first: an environment without migration 081 has none.
+    if (agentRows.length && (await tx.execute(sql`SELECT to_regclass('live_sources') AS t`)).rows[0].t) {
+      for (const a of agentRows) {
+        await tx.execute(sql`DELETE FROM live_source_runs WHERE agent_id = ${a.id}`);
+        await tx.execute(sql`DELETE FROM live_sources WHERE agent_id = ${a.id}`);
+      }
+    }
+    // A WhatsApp number this agent answered (#1037) goes back to the default
+    // reply, with a change row so the number's history says why.
+    if (agentRows.length && (await tx.execute(sql`SELECT to_regclass('whatsapp_numbers') AS t`)).rows[0].t) {
+      const { newChangeId } = require('../../whatsappWebhook/numbers');
+      for (const a of agentRows) {
+        const held = (await tx.execute(sql`SELECT phone_number_id, display_phone FROM whatsapp_numbers WHERE agent_id = ${a.id} FOR UPDATE`)).rows;
+        for (const n of held) {
+          await tx.execute(sql`UPDATE whatsapp_numbers SET agent_id = NULL, connected_by = NULL, connected_at = NULL, updated_at = now()
+            WHERE phone_number_id = ${n.phone_number_id}`);
+          await tx.execute(sql`INSERT INTO whatsapp_number_changes (id, phone_number_id, display_phone, from_agent_id, to_agent_id, changed_by, via)
+            VALUES (${newChangeId()}, ${n.phone_number_id}, ${n.display_phone}, ${a.id}, NULL, NULL, 'agent-deleted')`);
+        }
+      }
     }
     await tx.delete(builderAgents).where(eq(builderAgents.projectId, projectId));
     await tx.delete(builderProjects).where(eq(builderProjects.id, projectId));
@@ -1238,8 +1265,8 @@ async function duplicateProject({ projectId, newSlug, newName, workspaceId }) {
 
     // ── KB links ────────────────────────────────────────────────────
     // Copy the SOURCE agent's KB↔agent visibility links to the NEW agent
-    // so the clone sees the same KBs (Pinecone namespaces) with zero
-    // vector copying — links are by name. Same index_name/namespace,
+    // so the clone sees the same KBs (namespaces of this environment's
+    // vector store) with zero vector copying — links are by name. Same index_name/namespace,
     // new agent_id. Best-effort: a fresh agent simply has no links.
     const srcLinks = await tx.select({ indexName: kbLinks.indexName, namespace: kbLinks.namespace })
       .from(kbLinks).where(eq(kbLinks.agentId, srcAgent.id));
@@ -1247,6 +1274,18 @@ async function duplicateProject({ projectId, newSlug, newName, workspaceId }) {
       await tx.insert(kbLinks)
         .values(srcLinks.map(l => ({ indexName: l.indexName, namespace: l.namespace, agentId: newAgentId })))
         .onConflictDoNothing();
+    }
+
+    // ── Live sources (#1058) ────────────────────────────────────────
+    // Their SETTINGS only, switched OFF on the copy (it should not start
+    // spending on model calls by itself) — no text, no runs. Checked for
+    // first, so an environment without migration 081 never fails here.
+    const hasLive = (await tx.execute(sql`SELECT to_regclass('live_sources') AS t`)).rows[0].t;
+    if (hasLive) {
+      await tx.execute(sql`
+        INSERT INTO live_sources (id, agent_id, key, name, type_id, settings, schedule, max_chars, enabled, created_by)
+        SELECT 'lsrc_' || substr(md5(random()::text || id), 1, 14), ${newAgentId}, key, name, type_id, settings, schedule, max_chars, false, 'duplicate'
+          FROM live_sources WHERE agent_id = ${srcAgent.id}`);
     }
   });
 
@@ -1270,11 +1309,14 @@ module.exports = {
   setAgentCrewTree,
   nextAgentWideNumber,
   saveAgentVersionAs,
+  insertAgentVersion,
+  newVersionId: () => genId('ver'),
   setAgentActive,
   setAgentPublished,
   setAgentViewing,
   saveCrewVersion,
   saveCrewVersionAs,
+  insertCrewVersion,
   setCrewActive,
   setCrewPublished,
   setCrewViewing,

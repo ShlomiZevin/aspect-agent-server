@@ -31,6 +31,7 @@ const fs = require('fs');
 const { Pool } = require('pg');
 const { ENVIRONMENTS } = require('../builder/environments');
 const agentCopy = require('../builder/services/agentCopy');
+require('./lib/envKey').exportEnvKeys(); // a locked environment is read with its service key
 
 const ROOT = path.join(__dirname, '..');
 const ids = ENVIRONMENTS.map(e => e.id);

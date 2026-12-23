@@ -242,6 +242,32 @@ function sseEvents(text) {
   check('the record never holds the text', !JSON.stringify(dbCalls.queries.map(q => q.params)).includes('123456782'));
   check('no conversation event, no auto-name on a block', !evs.some(e => e.type === 'conversation') && dbCalls.updates.length === 0);
 
+  for (const odd of [{ a: '123456782' }, ['my id is 123456782'], 123456782, true]) {
+    reset();
+    const r400 = await send({ userMessage: odd });
+    check(`a message that is not text (${JSON.stringify(odd).slice(0, 24)}) is refused, nothing saved or run`,
+      r400.status === 400 && runOnceCalls.length === 0 && dbCalls.inserts.length === 0, `${r400.status}`);
+  }
+  let threw = false;
+  try { await require(path.join(ROOT, 'builder/protection')).checkMessage({ a: '123456782' }, {}, {}, 'he'); } catch { threw = true; }
+  check('checkMessage refuses anything but text', threw);
+  {
+    const ec = require(path.join(ROOT, 'builder/services/errorCenter'));
+    const appB = express();
+    appB.use(express.json());
+    appB.post('/x', (_q, s) => s.json({}));
+    appB.use(ec.expressCatchAll());
+    let seen = null;
+    appB.use((err, _q, s, _n) => { seen = err; s.status(err.status || 500).end(); });
+    const { server: srvB, base: baseB } = await startServer(appB);
+    reset();
+    const rb = await fetch(`${baseB}/x`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"m": 123456782oops}' });
+    await new Promise(r => setTimeout(r, 50));
+    const all = `${seen && seen.message}${seen && seen.stack}${JSON.stringify(dbCalls.queries.map(q => q.params))}`;
+    check('a malformed body: same status, none of its text in the error or the record', rb.status === 400 && !!seen && !/123456782|oops/.test(all), all.slice(0, 200));
+    srvB.close();
+  }
+
   reset();
   state.failEventInsert = true;
   out = await send({ userMessage: '4111 1111 1111 1111' });

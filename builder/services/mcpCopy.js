@@ -22,6 +22,7 @@
  */
 
 const environments = require('../environments');
+const outgoing = require('../../access/outgoing');
 const agentCopy = require('./agentCopy');
 const builderProjects = require('./builderProjects');
 const db = require('../../services/db.pg');
@@ -121,23 +122,35 @@ function carriedLine(plan, b) {
     n(plan.agentVersions, 'agent version'),
     n(plan.crews, 'crew'),
     n(plan.crewVersions, 'crew version'),
-    `${n(plan.kbLinks, 'knowledge-base link')}${kbs.length ? ` (${kbs.join(', ')} — same Pinecone, nothing re-uploaded)` : ''}`,
+    `${n(plan.kbLinks, 'knowledge-base link')}${kbs.length ? ` (${kbs.join(', ')})` : ''}`,
     n(plan.libraryFiles, 'KB file record'),
+    `${n(plan.kbVectors, 'KB chunk')}${plan.kbVectors ? ' (with their embeddings — nothing re-uploaded or re-embedded)' : ''}`,
     n(plan.agentLog, 'change-history entry'),
+    `${n(plan.liveSources || 0, 'live source')}${plan.liveSources ? ' (settings only, switched off here)' : ''}`,
   ].join(', ');
 }
 
-const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files.';
+const NOT_CARRIED = 'Not carried (data, per environment): conversations, messages, add-on runs, memory, customer users, feedback, trigger state, Spec files, live data texts and runs, WhatsApp numbers (each environment connects its own).';
 
 // ─── GET /environments/:env/agents ─────────────────────────────────
+
+/** One JSON read of another environment's server — with our read key for it, when it needs one. */
+async function readEnv(env, pathAndQuery) {
+  const r = await fetch(`${env.server}${pathAndQuery}`, { signal: AbortSignal.timeout(30000), headers: outgoing.headersFor(env) });
+  if (r.status === 401 || r.status === 403) {
+    throw new Error(`it needs a read key this server does not have (or an outdated one) — tell the person to ask Shlomi`);
+  }
+  if (!r.ok) throw new Error(`it answered ${r.status}`);
+  return r.json();
+}
 
 async function listAgentsText({ envId, origin, base }) {
   const { env } = sourceOf(envId, origin);
   let list; let ws;
   try {
     [list, ws] = await Promise.all([
-      fetch(`${env.server}/api/builder/projects/list?ownerUserId=copy`, { signal: AbortSignal.timeout(30000) }).then(r => r.json()),
-      fetch(`${env.server}/api/builder/workspaces`, { signal: AbortSignal.timeout(30000) }).then(r => r.json()),
+      readEnv(env, '/api/builder/projects/list?ownerUserId=copy'),
+      readEnv(env, '/api/builder/workspaces'),
     ]);
   } catch (err) {
     throw new CopyRefused(502, `Could not read ${env.name}'s agent list: ${err.message}.`);
@@ -279,7 +292,7 @@ async function copyHere({ envId, slug, workspace, refresh, origin, base }) {
       ? `VERIFIED — it loads here exactly as it does on ${env.name} (${check.crews.map(c => `✓ ${c.name || c.id}`).join(', ')}).`
       : `NOT IDENTICAL — ${check.why || `crews: ${check.crews.map(c => `${c.same ? '✓' : '✗'} ${c.name || c.id}`).join(', ')}`}. Tell the person; the copy is saved, compare ${base}/agents/${slug} with ${env.server}/api/builder/projects?agentSlug=${slug}&ownerUserId=x.`,
     `Placed in: ${where}.`,
-    `Carried: ${carriedLine(plan, bundle)}${written.libraryFiles < plan.libraryFiles ? ` (${plan.libraryFiles - written.libraryFiles} file record(s) were already here)` : ''}.`,
+    `Carried: ${carriedLine(plan, bundle)}${written.libraryFiles < plan.libraryFiles ? ` (${plan.libraryFiles - written.libraryFiles} file record(s) were already here)` : ''}${written.kbVectors < plan.kbVectors ? ` (${plan.kbVectors - written.kbVectors} KB chunk(s) were already here)` : ''}.`,
     `Published: ${doc.agents[0].publishedVersionId ? `the same version as on ${env.name} — nothing new reaches a customer, but this agent's customer chat here serves that version` : 'nothing (not published on the source either)'}.`,
     NOT_CARRIED,
     ...bundle.notes.map(x => `Note: ${x}.`),

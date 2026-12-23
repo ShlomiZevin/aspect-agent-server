@@ -78,25 +78,29 @@ Dates are YYYY-MM-DD, months YYYY-MM. Text values are Hebrew and must be sent ex
 
 Reading (GET)
 - /me — who I am and my permissions
-- /dashboard/cockpit — management dashboard (KPIs, risks)        /portal — my own page (my tasks, hours, notifications)
+- /dashboard/cockpit?dept=<department name>&emp=<employee id> — management dashboard: header counts, hours this week / last week / month per person (dept/emp narrow the hours part),
+  active projects with budget burn and next milestone, the next 14 days, late tasks, money (finance), over-budget projects and hour banks, insights, sales reminders (sales)
+- /portal — my own page: all my open tasks most urgent first, alerts (late / due soon / missing hours / over estimate), my projects, my hours, what waits for my approval
 - /customers, /customers/<id>        /projects, /projects/<id>        /partners — the sales channels (who a customer came through)
 - /tasks?view=open|mine|team|late|critical|waiting_customer|waiting_management|unassigned|stale|done|all&customerId=&projectId=&ownerId=&priority=&status=&q=<text>
 - /tasks/<id> — with comments and history
 - /time?employeeId=<id or me>&from=&to=&status=pending|approved|rejected&projectId= — hour reports
-- /time/report?month=YYYY-MM&groupBy=customer|partner|project|employee|task|type        /time/controls — missing/duplicate reports        /time/banks — hour banks
+- /time/report?month=YYYY-MM&groupBy=customer|partner|project|employee|task|type (with a 4-month trend)        /time/controls — missing/duplicate reports        /time/banks — hour banks (remaining, monthly pace)
+- /me/week?employeeId=&date= — a person's week: hours vs their weekly target        /report/options?employeeId= — what the quick report screen offers
 - /employees, /employees/<id>        /resources/recommendations — who is free for what
 - /finance/profitability — by project, by customer, by partner        /audit?limit=300 — who did what
 - /sales/leads — each with its next step and its activity log        /sales/opportunities        /sales/quotations
-- /admin/users — people, their role and login        /admin/permissions — what each role may do
-- /export/tasks.csv | time.csv | customers.csv | projects.csv — a CSV (text)
+- /admin/users — people, their card, role and login        /admin/permissions — what each role may do        /admin/access-requests — people who tried to sign in but have no user yet
+- /export/tasks.csv (same filters as /tasks) | time.csv?month=YYYY-MM | customers.csv | projects.csv — a CSV (text)
 
 Changing (POST = new, PATCH = change some fields, DELETE = remove)
-- POST /customers {name, engagementModel, partnerId? (a /partners id; left out = the default, direct channel), industry?, status?, accountManagerId?, sla?, products?: [..], notes?}
-  engagementModel: פרויקט | בנק שעות | ריטיינר | SaaS | פנימי        status: פעיל | בסיכון | לא פעיל
+- POST /customers {name, engagementModel, partnerId? (a /partners id; left out = the default, direct channel), industry?, status?, accountManagerId?, sla?, products?: [..], notes?, rate?, monthly?, bank? (finance), contact?: {name, role?, email?} | null}
+  engagementModel: פרויקט | בנק שעות | ריטיינר | SaaS | פנימי        status: פעיל | בסיכון | לא פעיל | פנימי
+- DELETE /customers/<id> — only when nothing points at it (409 otherwise: set "לא פעיל")
 - PATCH /customers/<id> {any of the above}
 - POST /projects {name, customerId, type, description?, pmId?, startDate?, endDate?, status?, progress? 0-100, team?: [employeeId], price?, costBudget?, hoursBudget?}
   status: טרם התחיל | בתכנון | בביצוע | ממתין ללקוח | ממתין לגורם פנימי | בבדיקות | לקראת עלייה לאוויר | הושלם | מוקפא | בוטל
-- PATCH /projects/<id> {any of the above}
+- PATCH /projects/<id> {any of the above}        DELETE /projects/<id> — only when it has no hours, tasks or revenue (409 otherwise: set "בוטל")
 - POST /projects/<id>/milestones {name, dueDate, billingAmount?}        PATCH /milestones/<id> {name?, dueDate?, done?}
 - POST /tasks {title, description?, customerId?, projectId?, ownerId?, priority?, status?, startDate?, dueDate?, estimateHours?, percent?, blockers?, billable?, category?, participants?: [employeeId], dependsOn?: [taskId]}
   status: ${TASK_STATUSES.join(' | ')}        priority: ${PRIORITIES.join(' | ')}
@@ -106,26 +110,32 @@ Changing (POST = new, PATCH = change some fields, DELETE = remove)
   activityType: ${ACTIVITY_TYPES.join(' | ')}
 - PATCH /time/<id> {any of the above}        DELETE /time/<id>
 - POST /time/decide {ids: [..], decision: approved|rejected, note?} — approve/reject hour reports
+- POST /time/remind {employeeIds?: [..], weekStart?} — remind whoever did not complete the week (default: last week, everyone missing) → {sent, names, skipped}
 - POST /time/locks/<YYYY-MM> — lock a month        DELETE /time/locks/<YYYY-MM> — reopen it
 - POST /finance/revenue {customerId, projectId?, month, amount, kind}
-- POST /sales/leads {company, contact?, industry?, source?, need?, potential?, interest?, status?, nextActionType?, nextAction?, nextActionDue?, nextActionTime? "HH:MM", nextStage?, notes?}        PATCH /sales/leads/<id>
+- POST /sales/leads {company, contact?, industry?, source?, need?, potential?, interest?, status?, nextActionType?, nextAction?, nextActionDue?, nextActionTime? "HH:MM", nextStage?, notes?, ownerId?, products?, lastActivityAt?}        PATCH /sales/leads/<id>        DELETE /sales/leads/<id> (409 if it has a deal)
   status and nextStage: ליד חדש | נוצר קשר | בתהליך בירור צרכים | פגישה ראשונית | הדגמת מערכת | אפיון ראשוני | הועברה הצעת מחיר | משא ומתן | זכייה | הפסד | מוקפא
   nextActionType: שיחת טלפון | פגישה | הדגמה | שליחת חומרים | הצעת מחיר | מייל | Follow-up | אחר        nextStage = where the lead moves if the next step succeeds
 - POST /sales/leads/<id>/activities {type, note?, date?, stage?, next: {type, action?, due, time?, stage?} or null} — something was DONE on a lead:
   logs it, moves the lead to \`stage\` and sets the next step, in one call. \`type\` as nextActionType. Ask for the next step if they did not say; null = there is none.
-- POST /sales/opportunities {name, stage, leadId?, customerId?, product?, setupAmount?, mrr?, probability?, expectedClose?, nextAction?, blockers?, competitors?, lostReason?}        PATCH /sales/opportunities/<id>
+- POST /sales/opportunities {name, stage, leadId?, customerId?, product?, setupAmount?, mrr?, probability?, expectedClose?, nextAction?, blockers?, competitors?, lostReason?, lastActivityAt?}        PATCH /sales/opportunities/<id>        DELETE /sales/opportunities/<id> (409 if it has a quote)
   stage: בתהליך בירור צרכים | פגישה ראשונית | הדגמת מערכת | אפיון ראשוני | הועברה הצעת מחיר | משא ומתן | זכייה | הפסד
-- POST /sales/quotations {opportunityId?, items: [{desc, qty, price, recurring}], notes?}        PATCH /sales/quotations/<id> {items?, notes?, status?: טיוטה|נשלחה|אושרה|נדחתה}
-  POST /sales/quotations/<id>/version — a new version        /approve — approve it        /convert — turn the won quote into a customer + project
-- POST /admin/people {name, email, title?, systemRole?, password?} — a new person with a login; the answer holds the password ONCE
+- POST /sales/quotations {opportunityId?, items: [{desc, qty, price, recurring}], notes?}        PATCH /sales/quotations/<id> {items?, notes?, status?: טיוטה|נשלחה|אושרה|נדחתה, opportunityId?}
+  POST /sales/quotations/<id>/version — a new version        /approve — approve it        /convert — turn the won quote into a customer + project        /outcome {result: won|lost} — a sent quote was won or lost (moves its deal too)
+- POST /admin/people {name, email, title?, systemRole?, password?, department?, managerId?, startDate?, hoursPerWeek?, fte? 1-100, skills?: [..], costPerHour?, billRate?} — a new person with a login; the answer holds the password ONCE. Cost and billRate need finance permission
+- PATCH /admin/employees/<employeeId> {name?, title?, department?, managerId?, startDate?, hoursPerWeek?, fte?, skills?, systemRole?, costPerHour?, billRate?, active?} — edit a person's card; a new cost applies from today on
+- PUT /admin/employees/<employeeId>/email {email} — change a person's sign-in email (a new login, password shown ONCE)        DELETE /admin/employees/<employeeId> — only when nothing points at them (409 otherwise: set active false)
+- DELETE /admin/users/<id> — remove a login, keep the employee        DELETE /admin/access-requests/<id> — dismiss a sign-in request
+- POST /admin/import/employees {rows: [{name, title?, department?, manager?, startDate?, fte?, hoursPerWeek?, role?, costPerHour?, billRate?, skills?, email?}]}        POST /admin/import/customers {rows: [{name, partner?, industry?, status?, model?, rate?, monthly?, bank?, accountManager?, contactName?, contactRole?, contactEmail?, products?, notes?}]} — bulk add/update by name
   systemRole: ceo | admin | dept | pm | emp | finance | sales
 - PATCH /admin/users/<id> {active?: false|true, systemRole?, extraPermissions?, deniedPermissions?}        POST /admin/users/<id>/password {password?} — a new password (shown once)
-- POST /admin/partners {name}        PATCH /admin/partners/<id> {name?, isDirect?: true = the default channel}        DELETE /admin/partners/<id> — its customers move to the default channel
+- POST /admin/partners {name}        PATCH /admin/partners/<id> {name?, isDirect?: true = the default channel}        POST /admin/partners/<id>/up — move up (top = default)        DELETE /admin/partners/<id> — its customers move to the default channel
 - PUT /admin/roles/<role> {permissions: [..]} — what a role may do
 
 How "delete" works here (the screens do the same):
-- a customer: PATCH status "לא פעיל"        a project: PATCH status "בוטל"
+- a customer: PATCH status "לא פעיל" (DELETE only works when nothing points at it)        a project: PATCH status "בוטל" (same)
 - a person: PATCH /admin/users/<id> {active: false} — they can no longer sign in; their hours and tasks stay
+- a lead / deal: DELETE works only without a deal / quote; otherwise move it to הפסד
 - a task: DELETE /tasks/<id> (if hours were reported on it, it is closed instead)        an hour report: DELETE /time/<id>`;
 
 function guide(u, { forFetch = false } = {}) {

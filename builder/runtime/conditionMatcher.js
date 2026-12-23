@@ -25,6 +25,7 @@
  */
 
 const builderMemory = require('./builderMemory');
+const fieldHandling = require('./fieldHandling');
 
 /** How the ops read on a multi-value field's list (#947) — the same words
  *  the condition editor shows (ConditionsEditor MULTI_OP_LABELS). */
@@ -149,6 +150,8 @@ function evaluateCondition(blob, condition, ctx) {
       if (fields.length === 0) return { ok: false, why: 'no fields configured' };
       const missing = fields.filter(name => {
         const v = builderMemory.findFieldValue(blob, name, 'memory');
+        // Collected, though nothing of it was kept (#1022).
+        if (fieldHandling.isCollected(blob, name)) return false;
         return v === undefined || v === null || v === ''
           || (Array.isArray(v) && v.length === 0);   // empty selection (#947)
       });
@@ -190,12 +193,15 @@ function evaluateCondition(blob, condition, ctx) {
       // match a never-collected field (every other op requires a
       // value to exist). '' counts as empty, same as fields-collected.
       if (op === 'is-null' || op === 'is-not-null') {
-        const empty = v === undefined || v === null || v === ''
-          || (Array.isArray(v) && v.length === 0);
+        const kept = !(v === undefined || v === null || v === ''
+          || (Array.isArray(v) && v.length === 0));
+        const collected = !kept && !isParamRef(condition.field) && fieldHandling.isCollected(blob, condition.field);
+        const empty = !kept && !collected;
         const ok = op === 'is-null' ? empty : !empty;
         return {
           ok,
-          why: empty ? `${subject.label} is empty` : `${subject.label} has a value (${shown})`,
+          why: empty ? `${subject.label} is empty`
+            : collected ? `${subject.label} was collected (not saved)` : `${subject.label} has a value (${shown})`,
         };
       }
       // `in` / `not-in` use the `values` array; everything else uses

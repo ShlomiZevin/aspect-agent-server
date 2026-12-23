@@ -127,6 +127,7 @@ router.post('/chats', async (req, res) => {
     const created = await alfredChats.createChat({ agentSlug, ownerUserId });
     res.json({ chatId: created.id });
   } catch (err) {
+    if (err.code === 'account_not_found') return res.status(404).json({ error: err.message, code: err.code });
     console.error('[alfred] POST /chats failed:', err);
     res.status(500).json({ error: err.message });
   }
@@ -163,7 +164,7 @@ router.patch('/chats/:chatId', async (req, res) => {
 
 router.delete('/chats/:chatId', async (req, res) => {
   try {
-    await alfredChats.deleteChat(req.params.chatId);
+    if (!(await alfredChats.deleteChat(req.params.chatId))) return res.status(404).json({ error: 'Chat not found' });
     res.json({ ok: true });
   } catch (err) {
     console.error('[alfred] DELETE /chats/:id failed:', err);

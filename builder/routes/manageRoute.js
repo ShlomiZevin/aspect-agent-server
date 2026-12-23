@@ -34,6 +34,28 @@
  *       (404 'no_user' if not a user of that agent; 409 'user_shared' when
  *       the person belongs to other agents too — the actions act on the person)
  *   GET    /api/manage/users[?agent=<slug>]             every agent's users (every-agent grant only)
+ *   GET    /api/manage/agents/:slug/field-setup         every field's setup (#1022) + canEdit
+ *   POST   /api/manage/agents/:slug/field-setup         { token, changes: [{ field, crewId, handling }] } — a new version
+ *          (403 'read_only' without an every-agent grant; 409 'changed' when the agent changed since `token`)
+ *   GET    /api/manage/team                      the "צוות" page: who opens the Builder, who manages every agent
+ *   POST   /api/manage/team                      { email, builder: bool, manage: bool } — add a person
+ *   PATCH  /api/manage/team/:email               { builder: bool } or { manage: bool } — one switch
+ *   DELETE /api/manage/team/:email               both switches off (per-agent grants stay)
+ *          every-agent grant only (403 'not_all'); each write answers with the whole list;
+ *          refusals carry a Hebrew `error` the page shows: 400 'bad_email' | 'domain_not_email' |
+ *          'nothing_chosen' | 'bad_change', 403 'own_switch', 404 'not_in_team',
+ *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
+ *          (builder/services/manageTeam.js)
+ *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
+ *                                                where it shows, its alert setting, 30-day counts
+ *   PUT    /api/manage/error-center/kinds/:kind  { recipients?: [email], minSeverity?: critical|high|medium|low|off }
+ *   DELETE /api/manage/error-center/kinds/:kind  back to the default (high and up, to ERROR_ALERT_EMAIL)
+ *          every-agent grant only (403 'not_all'); each answers with the whole overview;
+ *          refusals: 400 'unknown_kind' | 'bad_severity' | 'bad_recipients' | 'empty_setting'
+ *          (builder/services/errorCenterOverview.js, errorAlertSettings.js)
+ *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
+ *          data retention for the whole environment — retentionRoute.js (anyone reads;
+ *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -46,6 +68,13 @@ const manageAccess = require('../services/manageAccess');
 const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
 const manageUsers = require('../services/manageUsers');
+const fieldSetup = require('../services/fieldSetup');
+const manageTeam = require('../services/manageTeam');
+const errorAlertSettings = require('../services/errorAlertSettings');
+const errorCenterOverview = require('../services/errorCenterOverview');
+const { safeError } = require('../../services/safeError');
+const access = require('../../access');
+const people = require('../../access/people');
 
 // Loaded on first use: it pulls the Aspect sign-in stack (modules,
 // conversations, insights) that nothing else here needs. We use only its
@@ -81,6 +110,8 @@ router.post('/auth/google', async (req, res) => {
       // Say which address it was, so a wrong Google account is obvious.
       return res.status(403).json({ error: 'No access for this address', code: 'no_access', email: identity.email });
     }
+    // One sign-in for both: someone the Builder also lets in (#1027) is remembered there too.
+    if (access.settings.enabled() && await people.allowedBy(identity)) await people.recordSignIn(identity);
     const { token, expiresAt } = await manageSession.issue(identity);
     res.json({ token, expiresAt, me: await meOf({ ...identity, ...grants }) });
   } catch (err) {
@@ -133,6 +164,9 @@ async function meOf(user) {
 }
 
 router.use(requireManageUser);
+
+// Data retention — the environment's periods and the automatic deletion (retentionRoute.js).
+router.use('/retention', require('./retentionRoute'));
 
 router.get('/me', async (req, res) => {
   try {
@@ -190,6 +224,41 @@ function userFail(res, err, what) {
   if (err instanceof manageUsers.UserActionError) return res.status(err.status).json({ error: err.message, code: err.code });
   return fail(res, err, what);
 }
+
+// ─── Field setup (task #1022) ──────────────────────────────────────
+// builder/services/fieldSetup.js — the Builder MCP's too. Whoever may open the
+// agent reads it; only the Lybi team (an every-agent grant) changes it, and
+// only what they saw: without the token of what was read there is no write.
+
+function fieldSetupFail(res, err, what) {
+  if (err instanceof fieldSetup.FieldSetupError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/agents/:slug/field-setup', requireAgentAccess, async (req, res) => {
+  try {
+    res.json({ ...(await fieldSetup.read({ slug: req.params.slug })), canEdit: !!req.manageUser.all });
+  } catch (err) {
+    fieldSetupFail(res, err, 'read the field setup');
+  }
+});
+
+router.post('/agents/:slug/field-setup', requireAgentAccess, async (req, res) => {
+  try {
+    if (!req.manageUser.all) return res.status(403).json({ error: 'Read only', code: 'read_only' });
+    const { token, changes } = req.body || {};
+    if (typeof token !== 'string' || !token) return res.status(400).json({ error: 'The token of what was read is missing', code: 'bad_change' });
+    const list = (Array.isArray(changes) ? changes : []).map(c => ({ field: c && c.field, crewId: (c && c.crewId) || null, handling: c && c.handling }));
+    const out = await fieldSetup.change({
+      slug: req.params.slug, changes: list, token,
+      description: `Field setup, management center (${req.manageUser.name || req.manageUser.email})`,
+    });
+    res.json({ ...out, canEdit: true });
+  } catch (err) {
+    fieldSetupFail(res, err, 'change the field setup');
+  }
+});
 
 router.get('/agents/:slug/users', requireAgentAccess, async (req, res) => {
   try {
@@ -251,7 +320,9 @@ router.post('/agents/:slug/users/:userId/real-customer', requireAgentAccess, asy
 
 router.delete('/agents/:slug/users/:userId', requireAgentAccess, async (req, res) => {
   try {
-    res.json(await manageUsers.deleteUser({ slug: req.params.slug, userId: req.params.userId }));
+    res.json(await manageUsers.deleteUser({
+      slug: req.params.slug, userId: req.params.userId, actor: require('../services/customerDeletion').actorOf(req),
+    }));
   } catch (err) {
     userFail(res, err, 'delete user');
   }
@@ -264,6 +335,89 @@ router.get('/users', requireAll, async (req, res) => {
     res.json({ scope: 'all', agentSlug: null, filter: agent, ...data });
   } catch (err) {
     fail(res, err, 'all users');
+  }
+});
+
+// ─── The team ("צוות") ──────────────────────────────────────────────
+// builder/services/manageTeam.js: who may open the Builder (an `email` rule)
+// and who manages every agent. Every-agent managers only, the same data in
+// either scope; every write answers with the whole list again.
+
+function teamFail(res, err, what) {
+  if (err instanceof manageTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/team', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.list());
+  } catch (err) {
+    teamFail(res, err, 'read the team');
+  }
+});
+
+router.post('/team', requireAll, async (req, res) => {
+  try {
+    const b = req.body || {};
+    res.status(201).json(await manageTeam.add({ email: b.email, builder: b.builder, manage: b.manage }, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'add a person');
+  }
+});
+
+router.patch('/team/:email', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.set(req.params.email, req.body || {}, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'change a switch');
+  }
+});
+
+router.delete('/team/:email', requireAll, async (req, res) => {
+  try {
+    res.json(await manageTeam.remove(req.params.email, req.manageUser));
+  } catch (err) {
+    teamFail(res, err, 'remove a person');
+  }
+});
+
+// ─── The error center ("מרכז התקלות", #1046) ────────────────────────
+// Every kind of error, where it shows, and per kind who gets the email and
+// from which severity (builder/services/errorRegistry.js, errorAlertSettings.js).
+// The setting is the environment's, the same in every scope: every-agent
+// managers only. Every write answers with the whole overview again.
+
+function alertFail(res, err, what) {
+  if (err instanceof errorAlertSettings.AlertSettingsError) return res.status(err.status).json({ error: err.message, code: err.code });
+  console.error(`[manage] ${what} failed:`, safeError(err));
+  return res.status(500).json({ error: `Could not ${what}` });
+}
+
+router.get('/error-center', requireAll, async (req, res) => {
+  try {
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'read the error center');
+  }
+});
+
+router.put('/error-center/kinds/:kind', requireAll, async (req, res) => {
+  try {
+    const b = req.body || {};
+    await errorAlertSettings.set(req.params.kind, { recipients: b.recipients, minSeverity: b.minSeverity }, req.manageUser.email);
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'save the alert setting');
+  }
+});
+
+router.delete('/error-center/kinds/:kind', requireAll, async (req, res) => {
+  try {
+    await errorAlertSettings.reset(req.params.kind);
+    res.json(await errorCenterOverview.overview());
+  } catch (err) {
+    alertFail(res, err, 'reset the alert setting');
   }
 });
 
@@ -287,6 +441,134 @@ router.get('/customer-problems', requireAll, async (req, res) => {
     res.json({ scope: 'all', agent: null, filter: agent, ...view, agents: everyone.agents });
   } catch (err) {
     fail(res, err, 'all customer problems');
+  }
+});
+
+// ─── Live data (#1058) — "מידע חי" ─────────────────────────────────
+// What the agent knows right now, whether each source is healthy, and the
+// runs. Read + "run now"; setting sources up is the Builder's (and the MCP's).
+// Same service as the Builder: liveData/service.js + executor.js.
+
+const liveData = require('../../liveData/service');
+const liveDataExecutor = require('../../liveData/executor');
+
+function liveFail(res, err, what) {
+  if (err instanceof liveData.LiveDataError) return res.status(err.status).json({ error: err.message, code: err.code });
+  return fail(res, err, what);
+}
+
+router.get('/agents/:slug/live-data', requireAgentAccess, async (req, res) => {
+  try {
+    const [{ agent, sources }, { runs }] = await Promise.all([
+      liveData.listSources(req.params.slug),
+      liveData.listRuns(req.params.slug, { limit: Number(req.query.limit) || 50 }),
+    ]);
+    res.json({ scope: 'agent', agent, sources, runs });
+  } catch (err) {
+    liveFail(res, err, 'live data');
+  }
+});
+
+router.post('/agents/:slug/live-data/:key/run', requireAgentAccess, async (req, res) => {
+  try {
+    const { agent, row } = await liveData.getSource(req.params.slug, req.params.key);
+    res.json(await liveDataExecutor.startRun(row, { trigger: 'manual', actor: req.manageUser.email, agentSlug: agent.slug }));
+  } catch (err) {
+    liveFail(res, err, 'live data run');
+  }
+});
+
+/** One run with its log — only of an agent this person may open. */
+router.get('/live-data/runs/:runId', async (req, res) => {
+  try {
+    const run = await liveData.getRun(req.params.runId);
+    const { allowed } = await manageAccess.canOpen(req.manageUser, run.agentSlug);
+    if (!allowed) return res.status(404).json({ error: `No live data run "${req.params.runId}".`, code: 'run_not_found' });
+    res.json({ run });
+  } catch (err) {
+    liveFail(res, err, 'live data run');
+  }
+});
+
+router.get('/live-data', requireAll, async (req, res) => {
+  try {
+    const [sources, runs] = await Promise.all([
+      liveData.listAllSources(),
+      liveData.listAllRuns({ limit: Number(req.query.limit) || 100 }),
+    ]);
+    res.json({ scope: 'all', sources, runs });
+  } catch (err) {
+    liveFail(res, err, 'all live data');
+  }
+});
+
+// ─── WhatsApp (#1037) — which agent answers each number ────────────
+// Every-agent only. The numbers are read live from Meta; the rule (one agent
+// per number, confirm before taking a number from an agent) and its warning
+// live in whatsappWebhook/numbers.js — the same for the Builder MCP.
+
+const waNumbers = require('../../whatsappWebhook/numbers');
+const waTeam = require('../../whatsappWebhook/team');
+const waTemplates = require('../../whatsappWebhook/templates');
+
+function waFail(res, err, what) {
+  if (err instanceof waNumbers.NumbersError) {
+    return res.status(err.status).json({
+      error: err.message, code: err.code,
+      ...(err.warning ? { warning: err.warning, current: err.current, next: err.next } : {}),
+    });
+  }
+  return fail(res, err, what);
+}
+
+router.get('/whatsapp', requireAll, async (req, res) => {
+  try {
+    const [view, agents, team, templates] = await Promise.all([
+      waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser), waTeam.getTeam({ fresh: true }).catch(() => null),
+      waTemplates.view().catch(() => null),
+    ]);
+    res.json({ ...view, team, templates, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+  } catch (err) {
+    waFail(res, err, 'WhatsApp numbers');
+  }
+});
+
+// Our team's phones — the only ones whose "#reset" starts a fresh conversation (#1077).
+router.put('/whatsapp/team', requireAll, async (req, res) => {
+  try {
+    res.json(await waTeam.setTeam((req.body || {}).phones, { actor: req.manageUser.email }));
+  } catch (err) {
+    if (err instanceof waTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
+    fail(res, err, 'saving the team phones');
+  }
+});
+
+// The templates a number may send when the customer hasn't written for over a day (#1094).
+router.put('/whatsapp/numbers/:phoneNumberId/templates', requireAll, async (req, res) => {
+  try {
+    res.json(await waTemplates.setChoices(req.params.phoneNumberId, (req.body || {}).templates, { actor: req.manageUser.email }));
+  } catch (err) {
+    if (err instanceof waTemplates.TemplatesError) return res.status(err.status).json({ error: err.message, code: err.code });
+    fail(res, err, 'saving the WhatsApp templates');
+  }
+});
+
+router.post('/whatsapp/numbers/:phoneNumberId/connect', requireAll, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json(await waNumbers.connect(req.params.phoneNumberId, { agentId: body.agentId, agentSlug: body.agent },
+      { actor: req.manageUser.email, via: 'manage', confirm: body.confirm === true }));
+  } catch (err) {
+    waFail(res, err, 'connecting a WhatsApp number');
+  }
+});
+
+router.post('/whatsapp/numbers/:phoneNumberId/disconnect', requireAll, async (req, res) => {
+  try {
+    res.json(await waNumbers.disconnect(req.params.phoneNumberId,
+      { actor: req.manageUser.email, via: 'manage', confirm: (req.body || {}).confirm === true }));
+  } catch (err) {
+    waFail(res, err, 'disconnecting a WhatsApp number');
   }
 });
 

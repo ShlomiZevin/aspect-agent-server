@@ -14,6 +14,7 @@ const modelRoute = require('./modelRoute');
  */
 const errorCenter = require('../builder/services/errorCenter');
 const errorRules = require('../builder/services/errorRules');
+const providerRefusal = require('./providerRefusal');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -39,9 +40,13 @@ function checkRoute(options, model) {
  * provider kind, and say whether to try again. Returns the wait in ms
  * before the next try, or null to give up (rethrow). Never throws itself.
  */
-function noteModelError(err, model, call, attempt, canRetry) {
+function noteModelError(err, model, call, attempt, canRetry, builderRuntime = false) {
   try {
     let kind = errorCenter.classify(err);
+    // A provider refusal (services/providerRefusal.js) is its own kind for
+    // Builder runtime calls only (addonRunner passes `builderRuntime`);
+    // V1 / Aspect calls are classified exactly as before.
+    if (builderRuntime && providerRefusal.detect(err)) kind = 'model_refusal';
     if (!kind.startsWith('model_')) kind = 'model_other';
     const retry = errorRules.ruleFor(kind).retry;
     const willRetry = !!(canRetry && retry && attempt < retry.times);
@@ -151,7 +156,11 @@ class LLMService {
         }
         return;
       } catch (err) {
-        const waitMs = noteModelError(err, config.model, 'stream', attempt, !yielded);
+        // A provider refusal (services/providerRefusal.js) for a caller that
+        // handles it itself — the Builder Talker sends a fixed reply and
+        // records it as handled. Not recorded here, never retried.
+        if (config.handlesRefusal && providerRefusal.detect(err)) throw err;
+        const waitMs = noteModelError(err, config.model, 'stream', attempt, !yielded, config.builderRuntime === true);
         if (waitMs == null) throw err;
         await sleep(waitMs);
       }
@@ -225,7 +234,7 @@ class LLMService {
         result = await provider.sendOneShot(instructions, message, options);
         break;
       } catch (err) {
-        const waitMs = noteModelError(err, options.model, options.context || 'one-shot', attempt, true);
+        const waitMs = noteModelError(err, options.model, options.context || 'one-shot', attempt, true, options.builderRuntime === true);
         if (waitMs == null) throw err;
         await sleep(waitMs);
       }
