@@ -225,7 +225,15 @@ facts runs past the timeout. The view holds them with the same column names as f
   show NULL for it (\`NULLIF(TO_DATE(...), DATE '1988-01-01')\` or a CASE on the year), never 1988.
   A list of PO lines uses these output names: purchase_order, supplier_name, item_code, item_name,
   order_status, po_qty, qty_arrived (po_qty - po_balance), open_qty (po_balance), open_value
-  (po_balance_value), requested_arrival_date. Do NOT repeat PO counts or totals on every line with
+  (po_balance_value), requested_arrival_date. Counts and totals use open_po_count
+  (COUNT(DISTINCT purchase_order)), open_line_count, item_count (COUNT(DISTINCT item_code)),
+  total_open_qty, total_open_value. A list per item always shows item_name. PO rows carry no
+  supplier: for POs by supplier (or any products column) join products (DISTINCT ON item_code) to the
+  PO LINES, then COUNT(DISTINCT purchase_order) — never SUM per-item PO counts (one PO spans many
+  items, so the sum counts it many times). Only ~8.6K open lines, so this join is cheap.
+  "Which items / לאילו פריטים" wants one row per item (item_code, item_name, open_po_count, open_qty,
+  open_value), not only the grand total. po_currency is a numeric rate (e.g. 3.26), not a currency name: leave it out
+  unless the user asks about currency. Do NOT repeat PO counts or totals on every line with
   window functions (COUNT(*) OVER () etc.): the totals over all returned lines are computed for you.
 - **Item orders, retail channel** (\`row_kind = 'item_order'\`): qty_ordered, qty_arrived, qty_outstanding
   (outstanding = not arrived yet). No purchase_order, no date.
@@ -417,6 +425,25 @@ SELECT COALESCE(t.warehouse_code, j.warehouse_code) AS warehouse_code, j.store_n
        t.signup_target, j.signups
 FROM targets t FULL OUTER JOIN joins j USING (warehouse_code)
 ORDER BY j.signups DESC NULLS LAST
+\`\`\`
+
+**Open purchase orders by supplier (count POs on the lines, never sum per-item counts):**
+\`\`\`sql
+WITH prod AS (
+  SELECT DISTINCT ON (item_code) item_code, item_name, supplier_name, family_code
+  FROM ${s}.products ORDER BY item_code
+)
+SELECT p.supplier_name,
+       COUNT(DISTINCT n.purchase_order) AS open_po_count,
+       COUNT(*)                         AS open_line_count,
+       COUNT(DISTINCT n.item_code)      AS item_count,
+       SUM(n.po_balance)                AS total_open_qty,
+       SUM(n.po_balance_value)          AS total_open_value
+FROM ${s}.mv_facts_nonsales n
+LEFT JOIN prod p USING (item_code)
+WHERE n.row_kind = 'purchase_order' AND n.po_balance > 0
+GROUP BY p.supplier_name
+ORDER BY total_open_value DESC NULLS LAST
 \`\`\`
 `;
 }
