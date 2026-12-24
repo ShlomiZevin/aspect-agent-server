@@ -219,7 +219,10 @@ facts runs past the timeout. The view holds them with the same column names as f
   **still open = po_balance (units) and po_balance_value (value)** — open lines are \`po_balance > 0\`.
   order_status, order_season, order_year, requested_arrival_date describe the PO.
   qty_ordered / qty_arrived / qty_outstanding are NOT PO columns (always empty on PO rows) — never use
-  them with purchase orders.
+  or show them with purchase orders. Arrived so far on a PO = po_qty - po_balance.
+  PO dates (requested_arrival_date, requested_supply_date, stock_entry_date) are TEXT 'DD/MM/YYYY':
+  parse with TO_DATE(col, 'DD/MM/YYYY'). Year 1988 is the source's "no date" placeholder (~1% of lines) —
+  show NULL for it (\`NULLIF(TO_DATE(...), DATE '1988-01-01')\` or a CASE on the year), never 1988.
 - **Item orders, retail channel** (\`row_kind = 'item_order'\`): qty_ordered, qty_arrived, qty_outstanding
   (outstanding = not arrived yet). No purchase_order, no date.
 - **Targets** (\`row_kind = 'target'\`): RULE 7.
