@@ -123,6 +123,7 @@ const HE_WORD_MAP = {
 // client's vocabulary never shows up in another's ("total apartments" on a
 // flower chain, 2026-12-17). Keyed by the schema the crew passes in.
 const AGENT_LABELS = {
+  bigud: require('./table-labels/bigud'),
   realestate: require('./table-labels/realestate'),
   zolstock: require('./table-labels/zolstock'),
 };

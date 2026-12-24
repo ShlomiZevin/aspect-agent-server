@@ -155,7 +155,12 @@ One row per (warehouse_code, item_code) — store or warehouse:
 Typical measures: weeks of cover = stock_qty / NULLIF(qty_sold_30d / 30.0 * 7, 0); sell-through 30d =
 qty_sold_30d / NULLIF(qty_sold_30d + stock_qty, 0); dead stock = stock_qty > 0 AND qty_sold_90d <= 0.
 Chain-level (all stores) = SUM over warehouse_code. A store = \`location_kind = 'חנות'\`.
-For other windows (e.g. last 14 days, chain-wide only) join mv_sales_daily_item by item_code.
+**Item sales per store come ONLY from this view's 7/30/90-day columns.** Never group facts by store and
+item (any window, YTD included): it scans millions of lines and times out. If the user asks for a longer
+window per store and item, use qty_sold_90d and say the window is the last 90 days.
+For other windows chain-wide (no store), join mv_sales_daily_item by item_code.
+Slow-mover rankings: qty_sold_90d below 0 means more returns than sales — exclude those rows from
+"slowest" lists (or list them separately as net returns).
 Item names, model, price: join products AFTER filtering/aggregating, through the DISTINCT ON CTE (RULE 4),
 and exclude the non-merchandise codes there for any ranking.
 - **Main-warehouse stock = \`products.main_warehouse_balance\`** (per item, through the DISTINCT ON
@@ -197,7 +202,9 @@ last_purchase_date.
   that CTE.
 - No names (RULE 3): show customer_code. Facts by customer_code only for ONE customer's detail in a
   narrow date range.
-- Per-customer category mix is not in the view; answer it for one customer only, or say so.
+- **Per-customer category mix (favourite category, category affinity) is NOT available for segments.**
+  Never compute it from facts grouped by customer_code (it times out). Segment on spend, frequency and
+  recency only, and say in the explanation that category mix per customer is not available.
 
 ### Reference examples
 
