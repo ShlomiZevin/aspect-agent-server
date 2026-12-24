@@ -73,7 +73,8 @@ const STATS_KEY_RE = /z[_-]?score|deviation|std[_-]?dev|variance/i;
 // quantities — must never get thousands separators or be summed (a SKU like
 // "44471" must render as "44471", not "44,471", and summing part numbers is
 // meaningless). Deliberately broad since every BI schema has these.
-const ID_KEY_RE = /^(id|code|sku|part|barcode|year|month|quarter|week|day|phone|fax|zip|zipcode|postal)$|_(id|code|number|no|num|phone|fax|zip)$/i;
+// "order_year" is a date-part too, but "revenue_last_year" is money - so only named years.
+const ID_KEY_RE = /^(id|code|sku|part|barcode|year|month|quarter|week|day|phone|fax|zip|zipcode|postal)$|_(id|code|number|no|num|phone|fax|zip)$|^(order|fiscal|calendar)_year$/i;
 // The same, for Hebrew column labels (an attached file's own headers — task
 // #100): barcode, catalogue number (מק"ט), phone, "code …".
 const HEBREW_ID_KEY_RE = /ברקוד|מק["״׳']?ט|טלפון|^קוד/;
@@ -102,7 +103,7 @@ const HE_WORD_MAP = {
   avg: 'ממוצע', average: 'ממוצע', percent: 'אחוז', percentage: 'אחוז',
   city: 'עיר', cities: 'ערים', barcode: 'ברקוד', supplier: 'ספק',
   inventory: 'מלאי', balance: 'יתרה', value: 'שווי', target: 'יעד',
-  actual: 'בפועל', year: 'שנה', month: 'חודש', week: 'שבוע', day: 'יום',
+  actual: 'בפועל', year: 'שנה', ly: 'שנה שעברה', ty: 'השנה', yoy: 'שינוי משנה שעברה', month: 'חודש', week: 'שבוע', day: 'יום',
   quarter: 'רבעון', employee: 'עובד', cashier: 'קופאי', register: 'קופה',
   campaign: 'קמפיין', discount: 'הנחה', credit: 'זיכוי', franchisee: 'זכיין',
   company: 'חברה', order: 'הזמנה', orders: 'הזמנות', branches: 'סניפים',
@@ -140,7 +141,10 @@ function isHebrewText(str) {
 
 /** @param {string} [schema] the agent's schema — its own words and headers apply on top of the shared ones. */
 function prettifyLabel(key, hebrew = false, schema = null) {
+  // "revenue_last_year" is one Hebrew phrase ("שנה שעברה"), not "last" + "year".
   const words = String(key)
+    .replace(hebrew ? /(^|_)(last|prev|previous|prior)_year(?=_|$)/gi : /$^/, '$1ly')
+    .replace(hebrew ? /(^|_)(this|current)_year(?=_|$)/gi : /$^/, '$1ty')
     .replace(/_/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .split(' ')

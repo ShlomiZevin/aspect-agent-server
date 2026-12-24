@@ -223,6 +223,10 @@ facts runs past the timeout. The view holds them with the same column names as f
   PO dates (requested_arrival_date, requested_supply_date, stock_entry_date) are TEXT 'DD/MM/YYYY':
   parse with TO_DATE(col, 'DD/MM/YYYY'). Year 1988 is the source's "no date" placeholder (~1% of lines) —
   show NULL for it (\`NULLIF(TO_DATE(...), DATE '1988-01-01')\` or a CASE on the year), never 1988.
+  A list of PO lines uses these output names: purchase_order, supplier_name, item_code, item_name,
+  order_status, po_qty, qty_arrived (po_qty - po_balance), open_qty (po_balance), open_value
+  (po_balance_value), requested_arrival_date. Do NOT repeat PO counts or totals on every line with
+  window functions (COUNT(*) OVER () etc.): the totals over all returned lines are computed for you.
 - **Item orders, retail channel** (\`row_kind = 'item_order'\`): qty_ordered, qty_arrived, qty_outstanding
   (outstanding = not arrived yet). No purchase_order, no date.
 - **Targets** (\`row_kind = 'target'\`): RULE 7.

@@ -13,6 +13,7 @@ module.exports = {
     '7d': '7 ימים', '30d': '30 ימים', '90d': '90 ימים',
     ordered: 'שהוזמנה', arrived: 'שהגיעה', open: 'פתוחה', outstanding: 'פתוחה', expected: 'צפוי',
     delivery: 'אספקה', arrival: 'הגעה', requested: 'מבוקש', po: 'הזמנת רכש', lines: 'שורות',
+    received: 'שהתקבלה', currency: 'מטבע',
   },
 
   columns: {
@@ -49,6 +50,15 @@ module.exports = {
     requested_supply_date: 'תאריך אספקה מבוקש',
     order_status: 'סטטוס הזמנה',
     order_season: 'עונת הזמנה',
+    order_year: 'שנת הזמנה',
+    po_currency: 'מטבע הזמנה',
+    qty_arrived: 'כמות שהגיעה',
+    open_order_value: 'שווי פתוח',
+    open_po_count: 'הזמנות רכש פתוחות',
+    open_lines: 'שורות פתוחות',
+    open_line_count: 'שורות פתוחות',
+    total_open_qty: 'סה"כ כמות פתוחה',
+    total_open_value: 'סה"כ שווי פתוח',
     inv_min: 'מלאי מינימום',
     inv_max: 'מלאי מקסימום',
   },
