@@ -412,9 +412,16 @@ class DispatcherService {
     // Get collected fields from context service
     const collectedFields = await agentContextService.getCollectedFields(conversationId);
 
-    // Set context user for crew's getContext/writeContext methods
+    // Set context user for crew's getContext/writeContext methods. An anonymous
+    // chat (no userId — the public Intelligence chat Itzik used on 2026-12-23)
+    // still gets the conversation and agent: tools need them for thinking steps,
+    // usage logging and the data-query long run. getContext/writeContext guard
+    // on the missing userId themselves.
     if (conversation?.userId) {
       crew.setContextUser(conversation.userId, conversation.id, conversationId);
+      crew._agentName = agentName;
+    } else {
+      crew.setContextUser(null, conversation?.id ?? null, conversationId);
       crew._agentName = agentName;
     }
 
