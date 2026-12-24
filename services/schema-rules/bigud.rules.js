@@ -39,13 +39,13 @@ MIN(transaction_date) from mv_sales_daily rather than assuming it.
 **Tables**: facts (wide, mixed record kinds), products (~49K items),
 stores (~70 rows), warehouses (15 warehouses x 74 stores), item_promotions,
 calendar; MVs mv_sales_daily, mv_sales_daily_store, mv_sales_daily_category,
-mv_sales_daily_item.
+mv_sales_daily_item, mv_inventory_current (RULE 6), mv_club_customer_monthly (RULE 9).
 
 ### RULE 1 — facts mixes EIGHT kinds of row. Always say which one you want.
 | kind | how to select it | dated? | measures |
 |---|---|---|---|
 | sales lines (96% of rows) | \`record_type = 'מכירות'\` | yes | qty_sold, sales_ex_vat, sales_inc_vat, cogs, profit, qty_returned |
-| inventory snapshot (current) | \`record_type = 'מלאי'\` | NO | inventory_balance, inventory_value, inventory_balance_all_channels, warehouse_location |
+| inventory snapshot (current) | \`record_type = 'מלאי'\` — query mv_inventory_current instead (RULE 6) | NO | inventory_balance, inventory_value, inventory_balance_all_channels, warehouse_location |
 | store targets (monthly) | \`line_type = 'יעדים'\` | yes, 1st of month | sales_target, qty_target, target_standard_hours, club_signup_target |
 | purchase orders | \`purchase_order IS NOT NULL\` | yes (order date) | po_qty, po_balance, po_unit_price, po_total_price, po_balance_value, order_status |
 | item orders (retail channel) | \`sales_channel IS NOT NULL\` | NO | qty_ordered, qty_arrived, qty_outstanding |
@@ -74,8 +74,11 @@ correct — a receipt belongs to one day and one store — but it cannot be spli
 Go to raw facts only for what the views do not carry (seller, hour, promotion, voucher, model,
 customer_code, member-only item breakdowns).
 
-**Category (קטגוריה)** = the \`category\` column of facts and mv_sales_daily_category. products has NO
-category column — the same value there is \`products.department\`.
+**Category (קטגוריה) = department (מחלקה)**: the \`category\` column of facts and mv_sales_daily_category.
+products has NO category column — the same value there is \`products.department\`. Any sales question by
+department or category (incl. "vs last year", by store, one department such as בייבי) reads
+mv_sales_daily_category filtered on \`category\`. NEVER join facts to products to group sales by
+department: it scans millions of lines and times out.
 
 ### RULE 3 — Measures and their meaning
 - Revenue = \`sales_ex_vat\` (ex VAT) unless the user asks for incl. VAT (\`sales_inc_vat\`).
@@ -136,12 +139,25 @@ WITH prod AS (
 - Inventory, item orders, main-warehouse stock and min/max rows are CURRENT snapshots with no date —
   never filter them by date and never present them as history.
 
-### RULE 6 — Inventory
-- Current stock by store / warehouse: \`SUM(inventory_balance)\`, value \`SUM(inventory_value)\`
-  from \`record_type = 'מלאי'\`, grouped by warehouse_code; \`location_kind\` says 'חנות' (store) or
-  'מחסן' (warehouse).
-- Stock by category: inventory rows carry \`category\` themselves — \`GROUP BY category\` on facts, no
-  products join.
+### RULE 6 — Inventory: ALWAYS \`${s}.mv_inventory_current\`, NEVER facts \`record_type = 'מלאי'\`
+The inventory lines are scattered across the whole facts table: any query on them, even for one store
+and one category, runs past the timeout. The view holds the same current snapshot.
+One row per (warehouse_code, item_code) — store or warehouse:
+- \`store_name\`, \`category\` (= department), \`location_kind\` ('חנות' store / 'מחסן' warehouse;
+  NULL = no stock line at all, i.e. out of stock).
+- \`stock_qty\`, \`stock_value\`, \`stock_qty_all_channels\` — current stock (0 = out of stock).
+- That item's NET units sold AT THAT store: \`qty_sold_7d\`, \`qty_sold_30d\`, \`qty_sold_90d\`, and
+  \`revenue_ex_vat_30d\`, \`revenue_ex_vat_90d\`; \`last_sale_date\` (NULL = no sale there in the loaded
+  24 months).
+- \`data_as_of\` — the last sales date loaded; the 7/30/90-day windows end there. Say "as of <data_as_of>".
+- Rows exist for every pair in stock and for every pair sold in the last 90 days (those with
+  stock_qty 0 are the out-of-stock items that sell).
+Typical measures: weeks of cover = stock_qty / NULLIF(qty_sold_30d / 30.0 * 7, 0); sell-through 30d =
+qty_sold_30d / NULLIF(qty_sold_30d + stock_qty, 0); dead stock = stock_qty > 0 AND qty_sold_90d <= 0.
+Chain-level (all stores) = SUM over warehouse_code. A store = \`location_kind = 'חנות'\`.
+For other windows (e.g. last 14 days, chain-wide only) join mv_sales_daily_item by item_code.
+Item names, model, price: join products AFTER filtering/aggregating, through the DISTINCT ON CTE (RULE 4),
+and exclude the non-merchandise codes there for any ranking.
 - **Main-warehouse stock = \`products.main_warehouse_balance\`** (per item, through the DISTINCT ON
   CTE; \`in_main_warehouse_stock\` = 'כן' when there is any). NEVER use facts.main_warehouse_stock: the
   same rows of each item are repeated on every one of 64 store codes, so any SUM over it is 64x too big.
@@ -165,6 +181,23 @@ WITH prod AS (
 ### RULE 8 — Same store
 \`same_store = 'Same Store'\` marks lines of stores that count for like-for-like comparison. Use it when
 the user asks for "same store" / "חנויות זהות" growth.
+
+### RULE 9 — Club customers: \`${s}.mv_club_customer_monthly\`
+Any per-customer question (top customers, segments, frequency, spend bands, lapsed / active members,
+RFM) reads this view, never facts grouped by customer_code. One row per (month, customer_code), club
+members only; \`month\` is the 1st of the month (a DATE).
+Columns: revenue_ex_vat, revenue_inc_vat, profit, total_qty, invoice_count, visit_days, store_count,
+main_warehouse_code (store where most lines were bought that month), first_purchase_date,
+last_purchase_date.
+- Period totals: SUM over the months of the period, per customer_code. invoice_count and visit_days are
+  additive over months; store_count is not (use MAX, or say "stores in the busiest month").
+- The current month is partial — "this month to date" is \`month = DATE_TRUNC('month', CURRENT_DATE)\`.
+- A season (e.g. winter Dec-Feb) = the list of its months.
+- Segments: aggregate per customer in a CTE, then bucket with CASE or NTILE / PERCENTILE_CONT over
+  that CTE.
+- No names (RULE 3): show customer_code. Facts by customer_code only for ONE customer's detail in a
+  narrow date range.
+- Per-customer category mix is not in the view; answer it for one customer only, or say so.
 
 ### Reference examples
 
@@ -216,6 +249,82 @@ WHERE m.transaction_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 mont
   AND m.transaction_date <  DATE_TRUNC('month', CURRENT_DATE)
 GROUP BY m.warehouse_code, st.store_name, m.category
 ORDER BY m.warehouse_code, revenue DESC
+\`\`\`
+
+**Department revenue, this year to date vs the same days last year, one store:**
+\`\`\`sql
+WITH st AS (SELECT warehouse_code FROM ${s}.stores WHERE store_name ILIKE '%מול החוף%' LIMIT 1)
+SELECT m.category AS department,
+       SUM(m.revenue_ex_vat) FILTER (WHERE m.transaction_date >= DATE_TRUNC('year', CURRENT_DATE)) AS revenue_this_year,
+       SUM(m.revenue_ex_vat) FILTER (WHERE m.transaction_date <  DATE_TRUNC('year', CURRENT_DATE)) AS revenue_last_year
+FROM ${s}.mv_sales_daily_category m
+WHERE m.warehouse_code IN (SELECT warehouse_code FROM st)
+  AND ((m.transaction_date >= DATE_TRUNC('year', CURRENT_DATE) AND m.transaction_date < CURRENT_DATE)
+    OR (m.transaction_date >= DATE_TRUNC('year', CURRENT_DATE) - INTERVAL '1 year'
+        AND m.transaction_date < CURRENT_DATE - INTERVAL '1 year'))
+GROUP BY m.category
+ORDER BY revenue_this_year DESC NULLS LAST
+\`\`\`
+
+**Inventory problems at one store — out of stock or under two weeks of cover on items that sell:**
+\`\`\`sql
+WITH prod AS (
+  SELECT DISTINCT ON (item_code) item_code, item_name, model, family_code FROM ${s}.products ORDER BY item_code
+)
+SELECT i.item_code, p.item_name, i.category, i.stock_qty, i.qty_sold_30d,
+       ROUND((i.stock_qty / NULLIF(i.qty_sold_30d / 30.0 * 7, 0))::numeric, 1) AS weeks_of_cover,
+       i.data_as_of
+FROM ${s}.mv_inventory_current i
+LEFT JOIN prod p USING (item_code)
+WHERE i.warehouse_code = (SELECT warehouse_code FROM ${s}.stores WHERE store_name ILIKE '%יהוד%' LIMIT 1)
+  AND i.qty_sold_30d > 0
+  AND i.stock_qty < i.qty_sold_30d / 30.0 * 14
+  AND p.family_code IS DISTINCT FROM '989'
+  AND i.item_code NOT IN ('1001111', '1001212', '1001619', '000')
+ORDER BY i.qty_sold_30d DESC
+LIMIT 30
+\`\`\`
+
+**Dead stock chain-wide — highest stock value with no sale in 90 days:**
+\`\`\`sql
+WITH prod AS (
+  SELECT DISTINCT ON (item_code) item_code, item_name, model, family_code FROM ${s}.products ORDER BY item_code
+), agg AS (
+  SELECT item_code, MAX(category) AS category, SUM(stock_qty) AS stock_qty, SUM(stock_value) AS stock_value,
+         SUM(qty_sold_90d) AS qty_sold_90d, MAX(last_sale_date) AS last_sale_date, MAX(data_as_of) AS data_as_of
+  FROM ${s}.mv_inventory_current
+  GROUP BY item_code
+  HAVING SUM(stock_qty) > 0 AND SUM(qty_sold_90d) <= 0
+)
+SELECT a.item_code, p.item_name, a.category, a.stock_qty, a.stock_value, a.last_sale_date, a.data_as_of
+FROM agg a LEFT JOIN prod p USING (item_code)
+WHERE p.family_code IS DISTINCT FROM '989'
+  AND a.item_code NOT IN ('1001111', '1001212', '1001619', '000')
+ORDER BY a.stock_value DESC
+LIMIT 20
+\`\`\`
+
+**Club members, last winter (Dec-Feb), four segments by spend and visits:**
+\`\`\`sql
+WITH c AS (
+  SELECT customer_code, SUM(revenue_ex_vat) AS revenue, SUM(invoice_count) AS receipts
+  FROM ${s}.mv_club_customer_monthly
+  WHERE month IN (DATE '2025-12-01', DATE '2026-01-01', DATE '2026-02-01')
+  GROUP BY customer_code
+), med AS (
+  SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY revenue) AS mr,
+         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY receipts) AS mf
+  FROM c
+)
+SELECT CASE WHEN c.revenue >= med.mr AND c.receipts >= med.mf THEN 'high spend, frequent'
+            WHEN c.revenue >= med.mr THEN 'high spend, rare'
+            WHEN c.receipts >= med.mf THEN 'low spend, frequent'
+            ELSE 'low spend, rare' END AS segment,
+       COUNT(*) AS customers, SUM(c.revenue) AS revenue,
+       SUM(c.revenue) / NULLIF(SUM(c.receipts), 0) AS avg_receipt_ex_vat
+FROM c CROSS JOIN med
+GROUP BY 1
+ORDER BY revenue DESC
 \`\`\`
 
 **Store targets vs actual this month (prorated):**

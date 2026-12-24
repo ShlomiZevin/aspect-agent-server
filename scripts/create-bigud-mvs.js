@@ -16,7 +16,8 @@
  *
  * Building logic lives in scripts/lib/mv-builder.js; this file is the list.
  *
- * Run: node scripts/create-bigud-mvs.js
+ * Run: node scripts/create-bigud-mvs.js                 (all views)
+ *      node scripts/create-bigud-mvs.js mv_inventory_current   (named views only)
  */
 
 require('dotenv').config();
@@ -116,19 +117,134 @@ function mvs(schema) {
         { name: 'idx_mv_sales_daily_item_item', col: 'item_code' },
       ],
     },
+
+    // ── mv_inventory_current — item x store/warehouse (~400K rows) ─────────
+    // The ~300K inventory lines ('מלאי') are scattered across the 7.5 GB facts
+    // heap, so even the narrowest inventory question (one category, one store)
+    // pulls ~300K random pages and runs past 15s — every inventory question
+    // Itzik asked on 2026-12-23 timed out. This view is the current snapshot
+    // summed over bin locations (stores hold one 'RC' location, warehouses many),
+    // with each pair's sales velocity next to it, so "low / slow / dead stock"
+    // is one read of this view instead of two facts scans.
+    //
+    // FULL OUTER JOIN keeps pairs that sold in the last 90 days but have no
+    // inventory line: those are out of stock (stock_qty 0), the core of any
+    // "low stock on items that sell" question. Windows end at data_as_of (the
+    // last sales date loaded), not CURRENT_DATE — the data lands a day late.
+    {
+      name: 'mv_inventory_current',
+      sql: `
+        WITH asof AS (
+          SELECT MAX(transaction_date) AS d FROM ${schema}.facts WHERE record_type = 'מכירות'
+        ), inv AS (
+          SELECT
+            warehouse_code,
+            item_code,
+            MAX(store_name)                      AS store_name,
+            MAX(category)                        AS category,
+            MAX(location_kind)                   AS location_kind,
+            SUM(inventory_balance)               AS stock_qty,
+            SUM(inventory_value)                 AS stock_value,
+            SUM(inventory_balance_all_channels)  AS stock_qty_all_channels
+          FROM ${schema}.facts
+          WHERE record_type = 'מלאי' AND item_code IS NOT NULL AND item_code <> ''
+          GROUP BY warehouse_code, item_code
+        ), sales AS (
+          SELECT
+            f.warehouse_code,
+            f.item_code,
+            MAX(f.store_name)                                                       AS store_name,
+            MAX(f.category)                                                         AS category,
+            SUM(f.qty_sold)     FILTER (WHERE f.transaction_date > a.d - 7)         AS qty_sold_7d,
+            SUM(f.qty_sold)     FILTER (WHERE f.transaction_date > a.d - 30)        AS qty_sold_30d,
+            SUM(f.qty_sold)     FILTER (WHERE f.transaction_date > a.d - 90)        AS qty_sold_90d,
+            SUM(f.sales_ex_vat) FILTER (WHERE f.transaction_date > a.d - 30)        AS revenue_ex_vat_30d,
+            SUM(f.sales_ex_vat) FILTER (WHERE f.transaction_date > a.d - 90)        AS revenue_ex_vat_90d,
+            MAX(f.transaction_date) FILTER (WHERE f.qty_sold > 0)                   AS last_sale_date
+          FROM ${schema}.facts f CROSS JOIN asof a
+          WHERE f.record_type = 'מכירות' AND f.item_code IS NOT NULL AND f.item_code <> ''
+          GROUP BY f.warehouse_code, f.item_code
+        )
+        SELECT
+          COALESCE(i.warehouse_code, s.warehouse_code)  AS warehouse_code,
+          COALESCE(i.item_code, s.item_code)            AS item_code,
+          COALESCE(i.store_name, s.store_name)          AS store_name,
+          COALESCE(i.category, s.category)              AS category,
+          i.location_kind,
+          COALESCE(i.stock_qty, 0)                      AS stock_qty,
+          COALESCE(i.stock_value, 0)                    AS stock_value,
+          COALESCE(i.stock_qty_all_channels, 0)         AS stock_qty_all_channels,
+          COALESCE(s.qty_sold_7d, 0)                    AS qty_sold_7d,
+          COALESCE(s.qty_sold_30d, 0)                   AS qty_sold_30d,
+          COALESCE(s.qty_sold_90d, 0)                   AS qty_sold_90d,
+          COALESCE(s.revenue_ex_vat_30d, 0)             AS revenue_ex_vat_30d,
+          COALESCE(s.revenue_ex_vat_90d, 0)             AS revenue_ex_vat_90d,
+          s.last_sale_date,
+          (SELECT d FROM asof)                          AS data_as_of
+        FROM inv i
+        FULL OUTER JOIN sales s
+          ON s.warehouse_code = i.warehouse_code AND s.item_code = i.item_code
+        WHERE i.item_code IS NOT NULL OR s.qty_sold_90d <> 0
+      `,
+      indexes: [
+        { name: 'idx_mv_inventory_current_key',  col: 'warehouse_code, item_code', unique: true },
+        { name: 'idx_mv_inventory_current_item', col: 'item_code' },
+        { name: 'idx_mv_inventory_current_cat',  col: 'category' },
+      ],
+    },
+
+    // ── mv_club_customer_monthly — month x club member ─────────────────────
+    // Segmentation, top customers and frequency questions group facts by
+    // customer_code over months of club sales (~12M lines) — a scan that never
+    // fits in 15s. invoice_count and visit_days are distinct counts per month;
+    // summing them over months is correct (a receipt and a day belong to one
+    // month), store_count is not additive.
+    {
+      name: 'mv_club_customer_monthly',
+      sql: `
+        SELECT
+          DATE_TRUNC('month', transaction_date)::date  AS month,
+          customer_code,
+          SUM(sales_ex_vat)                            AS revenue_ex_vat,
+          SUM(sales_inc_vat)                           AS revenue_inc_vat,
+          SUM(profit)                                  AS profit,
+          SUM(qty_sold)                                AS total_qty,
+          COUNT(DISTINCT invoice_number)               AS invoice_count,
+          COUNT(DISTINCT transaction_date)             AS visit_days,
+          COUNT(DISTINCT warehouse_code)               AS store_count,
+          MODE() WITHIN GROUP (ORDER BY warehouse_code) AS main_warehouse_code,
+          MIN(transaction_date)                        AS first_purchase_date,
+          MAX(transaction_date)                        AS last_purchase_date
+        FROM ${schema}.facts
+        WHERE record_type = 'מכירות' AND member_status = 'חבר מועדון'
+          AND customer_code IS NOT NULL AND customer_code <> ''
+        GROUP BY DATE_TRUNC('month', transaction_date)::date, customer_code
+      `,
+      indexes: [
+        { name: 'idx_mv_club_customer_monthly_key',  col: 'month, customer_code', unique: true },
+        { name: 'idx_mv_club_customer_monthly_cust', col: 'customer_code' },
+      ],
+    },
   ];
 }
 
-async function createMVs(targetSchema, emitLog) {
+// `only` (CLI: view names as arguments) builds just those views, so a new view
+// can be added to the live schema without rebuilding the others.
+async function createMVs(targetSchema, emitLog, only = []) {
   const schema = targetSchema || SCHEMA;
   const log = emitLog
     ? (msg) => emitLog('creating_views', msg)
     : (msg) => console.log(msg);
 
+  const list = mvs(schema).filter(m => !only.length || only.includes(m.name));
+  if (only.length && list.length !== only.length) {
+    throw new Error(`Unknown view name in: ${only.join(', ')}`);
+  }
+
   await createMVsForSchema({
     pool: getPool(),
     schema,
-    mvs: mvs(schema),
+    mvs: list,
     statementTimeoutMs: 3600000, // 60 min per MV — biggest aggregates over ~19M lines
     log,
   });
@@ -137,7 +253,7 @@ async function createMVs(targetSchema, emitLog) {
 }
 
 if (require.main === module) {
-  createMVs().catch(e => { console.error(e.message); process.exit(1); });
+  createMVs(null, null, process.argv.slice(2)).catch(e => { console.error(e.message); process.exit(1); });
 }
 
 module.exports = { createMVs };
