@@ -162,6 +162,9 @@ window per store and item, use qty_sold_90d and say the window is the last 90 da
 For other windows chain-wide (no store), join mv_sales_daily_item by item_code.
 Slow-mover rankings: qty_sold_90d below 0 means more returns than sales — exclude those rows from
 "slowest" lists (or list them separately as net returns).
+"Inventory issues" questions that want counts AND examples: return ONE result set — one row per issue
+type (count, units, value) OR the item rows with an issue_type column. Never UNION summary rows with
+detail rows of different columns.
 Item names, model, price: join products AFTER filtering/aggregating, through the DISTINCT ON CTE (RULE 4),
 and exclude the non-merchandise codes there for any ranking.
 - **Main-warehouse stock = \`products.main_warehouse_balance\`** (per item, through the DISTINCT ON
@@ -288,6 +291,21 @@ WHERE m.warehouse_code IN (SELECT warehouse_code FROM st)
         AND m.transaction_date < CURRENT_DATE - INTERVAL '1 year'))
 GROUP BY m.category
 ORDER BY revenue_this_year DESC NULLS LAST
+\`\`\`
+
+**One department by store, last full month vs the month before** (mv_sales_daily_category has NO
+store_name — names come from stores):
+\`\`\`sql
+SELECT m.warehouse_code, st.store_name,
+       SUM(m.revenue_ex_vat) FILTER (WHERE m.transaction_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month') AS revenue_last_month,
+       SUM(m.revenue_ex_vat) FILTER (WHERE m.transaction_date <  DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month') AS revenue_month_before
+FROM ${s}.mv_sales_daily_category m
+LEFT JOIN ${s}.stores st ON st.warehouse_code = m.warehouse_code
+WHERE m.category = 'בייבי'
+  AND m.transaction_date >= DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '2 months'
+  AND m.transaction_date <  DATE_TRUNC('month', CURRENT_DATE)
+GROUP BY m.warehouse_code, st.store_name
+ORDER BY revenue_last_month DESC NULLS LAST
 \`\`\`
 
 **Inventory problems at one store — out of stock or under two weeks of cover on items that sell:**
