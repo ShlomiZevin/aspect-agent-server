@@ -193,6 +193,43 @@ function mvs(schema) {
       ],
     },
 
+    // ── mv_facts_nonsales — the small row kinds of facts (~330K rows) ──────
+    // Purchase orders, retail-channel item orders, store targets and min/max
+    // levels all carry record_type NULL and are scattered across the 7.5 GB
+    // heap like the inventory lines: 9 of 20 questions on them timed out by
+    // 2026-12-24. Same columns and names as facts, plus row_kind, so the rules
+    // read "use this view instead of facts" with no other change. The
+    // main-warehouse stock rows are left out — RULE 6 forbids them anyway.
+    {
+      name: 'mv_facts_nonsales',
+      sql: `
+        SELECT
+          CASE
+            WHEN purchase_order IS NOT NULL                 THEN 'purchase_order'
+            WHEN sales_channel IS NOT NULL                  THEN 'item_order'
+            WHEN line_type = 'יעדים'                        THEN 'target'
+            WHEN inv_min IS NOT NULL OR inv_max IS NOT NULL THEN 'min_max'
+          END AS row_kind,
+          item_code, warehouse_code, store_name, transaction_date, period, category, location_kind,
+          line_type, sales_target, qty_target, target_standard_hours, club_signup_target,
+          purchase_order, order_status, po_qty, po_balance, po_unit_price, po_currency,
+          po_balance_value, po_total_price, po_details, order_year, order_season,
+          order_year_season, order_season_summer_winter,
+          requested_supply_date, stock_entry_date, requested_order_date, requested_arrival_date,
+          sales_channel, qty_ordered, qty_arrived, qty_outstanding,
+          inv_min, inv_max
+        FROM ${schema}.facts
+        WHERE record_type IS NULL
+          AND (purchase_order IS NOT NULL OR sales_channel IS NOT NULL
+               OR line_type = 'יעדים' OR inv_min IS NOT NULL OR inv_max IS NOT NULL)
+      `,
+      indexes: [
+        { name: 'idx_mv_facts_nonsales_kind', col: 'row_kind, transaction_date' },
+        { name: 'idx_mv_facts_nonsales_item', col: 'item_code' },
+        { name: 'idx_mv_facts_nonsales_wh',   col: 'warehouse_code' },
+      ],
+    },
+
     // ── mv_club_customer_monthly — month x club member ─────────────────────
     // Segmentation, top customers and frequency questions group facts by
     // customer_code over months of club sales (~12M lines) — a scan that never

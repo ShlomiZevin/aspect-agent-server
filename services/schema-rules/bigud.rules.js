@@ -39,18 +39,19 @@ MIN(transaction_date) from mv_sales_daily rather than assuming it.
 **Tables**: facts (wide, mixed record kinds), products (~49K items),
 stores (~70 rows), warehouses (15 warehouses x 74 stores), item_promotions,
 calendar; MVs mv_sales_daily, mv_sales_daily_store, mv_sales_daily_category,
-mv_sales_daily_item, mv_inventory_current (RULE 6), mv_club_customer_monthly (RULE 9).
+mv_sales_daily_item, mv_inventory_current (RULE 6), mv_club_customer_monthly (RULE 9),
+mv_facts_nonsales (RULE 10).
 
 ### RULE 1 — facts mixes EIGHT kinds of row. Always say which one you want.
 | kind | how to select it | dated? | measures |
 |---|---|---|---|
 | sales lines (96% of rows) | \`record_type = 'מכירות'\` | yes | qty_sold, sales_ex_vat, sales_inc_vat, cogs, profit, qty_returned |
 | inventory snapshot (current) | \`record_type = 'מלאי'\` — query mv_inventory_current instead (RULE 6) | NO | inventory_balance, inventory_value, inventory_balance_all_channels, warehouse_location |
-| store targets (monthly) | \`line_type = 'יעדים'\` | yes, 1st of month | sales_target, qty_target, target_standard_hours, club_signup_target |
-| purchase orders | \`purchase_order IS NOT NULL\` | yes (order date) | po_qty, po_balance, po_unit_price, po_total_price, po_balance_value, order_status |
-| item orders (retail channel) | \`sales_channel IS NOT NULL\` | NO | qty_ordered, qty_arrived, qty_outstanding |
+| store targets (monthly) | \`row_kind = 'target'\` in mv_facts_nonsales (RULE 10) | yes, 1st of month | sales_target, qty_target, target_standard_hours, club_signup_target |
+| purchase orders | \`row_kind = 'purchase_order'\` in mv_facts_nonsales (RULE 10) | yes (order date) | po_qty, po_balance, po_unit_price, po_total_price, po_balance_value, order_status |
+| item orders (retail channel) | \`row_kind = 'item_order'\` in mv_facts_nonsales (RULE 10) | NO | qty_ordered, qty_arrived, qty_outstanding |
 | main-warehouse stock rows | \`main_warehouse_stock IS NOT NULL\` | NO | DO NOT USE — see RULE 6 |
-| min / max stock levels | \`inv_min IS NOT NULL OR inv_max IS NOT NULL\` | NO | inv_min, inv_max |
+| min / max stock levels | \`row_kind = 'min_max'\` in mv_facts_nonsales (RULE 10) | NO | inv_min, inv_max |
 | Qlik link rows (~350, item_code like '0_0') | — | — | none; never select them |
 
 Default for any sales / revenue / profit / units / customers question:
@@ -168,7 +169,8 @@ and exclude the non-merchandise codes there for any ranking.
   same rows of each item are repeated on every one of 64 store codes, so any SUM over it is 64x too big.
 
 ### RULE 7 — Targets
-- One row per store per month: \`line_type = 'יעדים'\`, dated the 1st of the month.
+- One row per store per month: \`row_kind = 'target'\` in \`${s}.mv_facts_nonsales\` (RULE 10), dated the
+  1st of the month.
 - **\`sales_target\` is INCL. VAT** — compare it with revenue_inc_vat / sales_inc_vat, never with the
   ex-VAT revenue (that understates attainment by ~15 points). Say "incl. VAT" in the answer.
 - Target vs actual: aggregate targets and actuals in two CTEs and FULL OUTER JOIN on
@@ -205,6 +207,21 @@ last_purchase_date.
 - **Per-customer category mix (favourite category, category affinity) is NOT available for segments.**
   Never compute it from facts grouped by customer_code (it times out). Segment on spend, frequency and
   recency only, and say in the explanation that category mix per customer is not available.
+
+### RULE 10 — Purchase orders, item orders, targets, min/max: \`${s}.mv_facts_nonsales\`, NEVER facts
+These rows are scattered across the whole facts table exactly like inventory, so any query on them in
+facts runs past the timeout. The view holds them with the same column names as facts, plus
+\`row_kind\`: 'purchase_order' | 'item_order' | 'target' | 'min_max'. Always filter on row_kind.
+- **Purchase orders** (\`row_kind = 'purchase_order'\`): one row per PO line. Ordered = po_qty / po_total_price;
+  **still open = po_balance (units) and po_balance_value (value)** — open lines are \`po_balance > 0\`.
+  order_status, order_season, order_year, requested_arrival_date describe the PO.
+  qty_ordered / qty_arrived / qty_outstanding are NOT PO columns (always empty on PO rows) — never use
+  them with purchase orders.
+- **Item orders, retail channel** (\`row_kind = 'item_order'\`): qty_ordered, qty_arrived, qty_outstanding
+  (outstanding = not arrived yet). No purchase_order, no date.
+- **Targets** (\`row_kind = 'target'\`): RULE 7.
+- **Min / max levels** (\`row_kind = 'min_max'\`): inv_min, inv_max per item and warehouse_code.
+Item names / supplier: join products after aggregating (RULE 4).
 
 ### Reference examples
 
@@ -338,8 +355,8 @@ ORDER BY revenue DESC
 \`\`\`sql
 WITH targets AS (
   SELECT warehouse_code, SUM(sales_target) AS target
-  FROM ${s}.facts
-  WHERE line_type = 'יעדים' AND transaction_date = DATE_TRUNC('month', CURRENT_DATE)::date
+  FROM ${s}.mv_facts_nonsales
+  WHERE row_kind = 'target' AND transaction_date = DATE_TRUNC('month', CURRENT_DATE)::date
   GROUP BY warehouse_code
 ), actuals AS (
   SELECT warehouse_code, MAX(store_name) AS store_name, SUM(revenue_inc_vat) AS actual_inc_vat
@@ -359,8 +376,8 @@ ORDER BY a.actual_inc_vat DESC NULLS LAST
 \`\`\`sql
 WITH targets AS (
   SELECT warehouse_code, SUM(club_signup_target) AS signup_target
-  FROM ${s}.facts
-  WHERE line_type = 'יעדים'
+  FROM ${s}.mv_facts_nonsales
+  WHERE row_kind = 'target'
     AND transaction_date = (DATE_TRUNC('month', CURRENT_DATE) - INTERVAL '1 month')::date
   GROUP BY warehouse_code
 ), joins AS (
