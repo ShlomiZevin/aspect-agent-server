@@ -38,7 +38,7 @@ class SlowQueryService {
    * @param {string} opts.sql             - generated SQL (may be null on early errors)
    * @param {number} opts.durationMs      - how long it ran before completing/failing
    * @param {number} [opts.rowsReturned]  - rows returned (slow queries only)
-   * @param {'slow'|'error'|'timeout'} [opts.queryType='slow'] - entry type
+   * @param {'slow'|'long'|'error'|'timeout'} [opts.queryType='slow'] - entry type ('long' = answered only in the long run after the chat timeout)
    * @param {string} [opts.errorMessage]  - error text (error/timeout entries)
    */
   async logSlowQuery({ agentName, schemaName, question, sql, durationMs, rowsReturned, queryType = 'slow', errorMessage }) {

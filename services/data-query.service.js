@@ -8,6 +8,21 @@ const dataThrough = require('./data-through.service');
 const coverageService = require('./coverage.service');
 
 const QUERY_TIMEOUT_MS = parseInt(process.env.QUERY_TIMEOUT_MS || '15000');
+
+// Long run (task #134, Shlomi 2026-12-24: "identify long ones and run them as
+// a report"). A chat question that hits the 15s timeout gets ONE more run with
+// the Reports budget instead of a second 15s attempt. Guarded so it cannot
+// pile up on the shared, small data DB:
+//   - at most LONG_RUN_MAX_ACTIVE long runs per server instance at a time;
+//   - after a long run fails in a conversation, further timeouts there skip it
+//     for LONG_RUN_COOLDOWN_MS — on 2026-12-23 one answer fanned out into ten
+//     per-store queries and the user waited 8 minutes for "no data".
+const LONG_QUERY_TIMEOUT_MS = parseInt(process.env.LONG_QUERY_TIMEOUT_MS || '75000');
+const LONG_RUN_MAX_ACTIVE = 1;
+const LONG_RUN_COOLDOWN_MS = 5 * 60 * 1000;
+let longRunsActive = 0;
+const longRunFailedAt = new Map(); // conversationId -> ms of the last failed long run
+
 const SCHEMA_RE = /^[a-z0-9_]+$/i;
 const TABLE_RE  = /^[a-z0-9_]+$/i;
 
@@ -95,13 +110,18 @@ class DataQueryService {
   async queryByQuestion(question, customerSchema, options = {}) {
     const {
       maxRows = 1000000,
-      timeout = QUERY_TIMEOUT_MS,
       agentName = customerSchema,
       llmAgentName,
       usageContext,
       conversationId,
       userId,
     } = options;
+    let timeout = options.timeout ?? QUERY_TIMEOUT_MS;
+    // Chat (the default budget, with a conversation) gets the long run; Insights
+    // already runs under its own long budget, scripts and admin calls have no
+    // conversation.
+    const longRunAllowed = options.longRun ?? (timeout === QUERY_TIMEOUT_MS && !!conversationId);
+    let longRun = false;
 
     console.log(`Data Query: question for schema "${customerSchema}": "${question}"`);
 
@@ -153,172 +173,205 @@ class DataQueryService {
     const BUDGET_MULTIPLIER = 2.5; // total query-phase wall clock, as a multiple of one timeout
     let prevError = null, prevSql = null;
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      let sql, explanation, confidence;
+    try {
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        let sql, explanation, confidence;
 
-      // Step 1: Generate SQL — no DB connection held during the LLM call
-      try {
-        const generated = await sqlGeneratorService.generateSQL(question, customerSchema, {
-          agentName: llmAgentName || agentName,
-          usageContext,
-          conversationId,
-          userId,
-          previousError: attempt > 1 ? prevError : undefined,
-          previousSql: attempt > 1 ? prevSql : undefined,
-          // The date the data actually ends, so relative windows anchor to it
-          // instead of CURRENT_DATE — see _buildDataRecencySection.
-          dataThroughDate,
-        });
-        sql = generated.sql;
-        explanation = generated.explanation;
-        confidence = generated.confidence;
-        // Log the raw SQL BEFORE validation — otherwise a validation rejection
-        // (e.g. the forbidden-keyword guard) leaves no trace of what was
-        // actually generated, in either the console or the slow-query DB row,
-        // making false positives there un-debuggable after the fact.
-        console.log(`   [attempt ${attempt}] Generated SQL (confidence: ${confidence}): ${sql}`);
-        // Safety guard: sql-generator validates too, but enforce here as the last line of defence
-        this._validateSQL(sql);
-        // A fan-out self-join runs fine and returns plausible, multiplied
-        // numbers — nothing downstream can tell. Sent back for a rewrite while
-        // attempts remain; the last attempt runs as written rather than fail.
-        const selfJoin = findFanOutSelfJoin(sql);
-        if (selfJoin && attempt < MAX_ATTEMPTS) {
-          console.log(`   [attempt ${attempt}] Fan-out self-join on ${selfJoin}, asking for a rewrite`);
-          prevError = `Your query joins ${selfJoin} to itself on a key without matching dates, then aggregates. Every row of one side is repeated for every matching row of the other (a daily table: ~30x per month), so every SUM is multiplied. Aggregate each period on its own first — one CTE per period grouped by the key, then join the CTEs — or use one pass with SUM(x) FILTER (WHERE date BETWEEN ...) per period.`;
-          prevSql = sql;
-          continue;
-        }
-        // Ensure the query can't return more rows than the caller allows
-        sql = this._enforceLimit(sql, maxRows);
-      } catch (error) {
-        const duration = Date.now() - startTime;
-        // Real bug found 2026-08-07 via scripts/test-insights-battery.js: a
-        // GENERATION-step failure (most commonly the LLM's own JSON response
-        // being malformed — e.g. "Bad escaped character in JSON" from an
-        // unescaped backslash inside the "sql" string it wrote) used to
-        // return here immediately with ZERO retries, despite MAX_ATTEMPTS=3
-        // existing right here in this same loop and already being used for
-        // the EXECUTION-step error a few lines below. One JSON hiccup was
-        // killing the whole investigation outright even though attempts
-        // remained. Now retries the same way execution errors already do,
-        // reusing the identical previousError/previousSql self-correction
-        // channel sql-generator.service.js already reads — just fed a
-        // parse-failure message instead of a Postgres error message.
-        const canRetry = attempt < MAX_ATTEMPTS;
-        if (canRetry) {
-          console.log(`   [attempt ${attempt}] SQL generation failed, retrying: ${error.message}`);
-          prevError = `Your previous response could not be parsed as valid JSON: ${error.message}. Common cause: a literal backslash inside the "sql" string (e.g. a regex or LIKE pattern) written as \\d instead of \\\\d, or a raw line break instead of \\n. Re-check escaping and return valid JSON this time.`;
-          prevSql = null; // no valid SQL was produced — nothing real to show back
-          continue;
-        }
-        slowQueryService.logSlowQuery({
-          agentName, schemaName: customerSchema, question, sql: sql ?? '',
-          durationMs: duration, queryType: 'error', errorMessage: error.message,
-        }).catch(() => {});
-        return { error: true, timeout: false, message: error.message, sql: null, explanation: null, confidence: null, data: [], rowCount: 0 };
-      }
-
-      // Step 2: Execute — connection acquired only now
-      const client = await this.pool.connect();
-      try {
-        await client.query(`SET statement_timeout = ${timeout}`);
-        const result = await client.query(sql);
-        const duration = Date.now() - startTime;
-
-        console.log(`   Query done in ${duration}ms, ${result.rows.length} rows (attempt ${attempt})`);
-
-        if (duration > slowQueryService.threshold) {
+        // Step 1: Generate SQL — no DB connection held during the LLM call
+        try {
+          const generated = await sqlGeneratorService.generateSQL(question, customerSchema, {
+            agentName: llmAgentName || agentName,
+            usageContext,
+            conversationId,
+            userId,
+            previousError: attempt > 1 ? prevError : undefined,
+            previousSql: attempt > 1 ? prevSql : undefined,
+            // The date the data actually ends, so relative windows anchor to it
+            // instead of CURRENT_DATE — see _buildDataRecencySection.
+            dataThroughDate,
+          });
+          sql = generated.sql;
+          explanation = generated.explanation;
+          confidence = generated.confidence;
+          // Log the raw SQL BEFORE validation — otherwise a validation rejection
+          // (e.g. the forbidden-keyword guard) leaves no trace of what was
+          // actually generated, in either the console or the slow-query DB row,
+          // making false positives there un-debuggable after the fact.
+          console.log(`   [attempt ${attempt}] Generated SQL (confidence: ${confidence}): ${sql}`);
+          // Safety guard: sql-generator validates too, but enforce here as the last line of defence
+          this._validateSQL(sql);
+          // A fan-out self-join runs fine and returns plausible, multiplied
+          // numbers — nothing downstream can tell. Sent back for a rewrite while
+          // attempts remain; the last attempt runs as written rather than fail.
+          const selfJoin = findFanOutSelfJoin(sql);
+          if (selfJoin && attempt < MAX_ATTEMPTS) {
+            console.log(`   [attempt ${attempt}] Fan-out self-join on ${selfJoin}, asking for a rewrite`);
+            prevError = `Your query joins ${selfJoin} to itself on a key without matching dates, then aggregates. Every row of one side is repeated for every matching row of the other (a daily table: ~30x per month), so every SUM is multiplied. Aggregate each period on its own first — one CTE per period grouped by the key, then join the CTEs — or use one pass with SUM(x) FILTER (WHERE date BETWEEN ...) per period.`;
+            prevSql = sql;
+            continue;
+          }
+          // Ensure the query can't return more rows than the caller allows
+          sql = this._enforceLimit(sql, maxRows);
+        } catch (error) {
+          const duration = Date.now() - startTime;
+          // Real bug found 2026-08-07 via scripts/test-insights-battery.js: a
+          // GENERATION-step failure (most commonly the LLM's own JSON response
+          // being malformed — e.g. "Bad escaped character in JSON" from an
+          // unescaped backslash inside the "sql" string it wrote) used to
+          // return here immediately with ZERO retries, despite MAX_ATTEMPTS=3
+          // existing right here in this same loop and already being used for
+          // the EXECUTION-step error a few lines below. One JSON hiccup was
+          // killing the whole investigation outright even though attempts
+          // remained. Now retries the same way execution errors already do,
+          // reusing the identical previousError/previousSql self-correction
+          // channel sql-generator.service.js already reads — just fed a
+          // parse-failure message instead of a Postgres error message.
+          const canRetry = attempt < MAX_ATTEMPTS;
+          if (canRetry) {
+            console.log(`   [attempt ${attempt}] SQL generation failed, retrying: ${error.message}`);
+            prevError = `Your previous response could not be parsed as valid JSON: ${error.message}. Common cause: a literal backslash inside the "sql" string (e.g. a regex or LIKE pattern) written as \\d instead of \\\\d, or a raw line break instead of \\n. Re-check escaping and return valid JSON this time.`;
+            prevSql = null; // no valid SQL was produced — nothing real to show back
+            continue;
+          }
           slowQueryService.logSlowQuery({
-            agentName, schemaName: customerSchema, question, sql,
-            durationMs: duration, rowsReturned: result.rows.length, queryType: 'slow',
+            agentName, schemaName: customerSchema, question, sql: sql ?? '',
+            durationMs: duration, queryType: 'error', errorMessage: error.message,
           }).catch(() => {});
+          return { error: true, timeout: false, message: error.message, sql: null, explanation: null, confidence: null, data: [], rowCount: 0 };
         }
 
-        // Zero rows is ambiguous — a genuine "none" and an unsatisfiable
-        // predicate look identical to the caller. Probe for the second case
-        // so the answer can say which one it is. Only runs on empty results,
-        // so it costs nothing on the normal path.
-        let emptyReason = null;
-        if (result.rows.length === 0) {
-          emptyReason = await emptyResultDiagnosis
-            .diagnoseEmptyResult(this.pool, sql, { schemaHint: customerSchema })
-            .catch(() => null);
-          if (emptyReason) console.log(`   Empty result explained: ${emptyReason.relation}."${emptyReason.column}" is all-NULL`);
+        // Step 2: Execute — connection acquired only now
+        const client = await this.pool.connect();
+        try {
+          await client.query(`SET statement_timeout = ${timeout}`);
+          const result = await client.query(sql);
+          const duration = Date.now() - startTime;
+
+          console.log(`   Query done in ${duration}ms, ${result.rows.length} rows (attempt ${attempt}${longRun ? ', long run' : ''})`);
+
+          // A long run is always logged: it is the list of questions that need
+          // a summary or an index, whether or not it made it in time.
+          if (longRun || duration > slowQueryService.threshold) {
+            slowQueryService.logSlowQuery({
+              agentName, schemaName: customerSchema, question, sql,
+              durationMs: duration, rowsReturned: result.rows.length, queryType: longRun ? 'long' : 'slow',
+            }).catch(() => {});
+          }
+
+          // Zero rows is ambiguous — a genuine "none" and an unsatisfiable
+          // predicate look identical to the caller. Probe for the second case
+          // so the answer can say which one it is. Only runs on empty results,
+          // so it costs nothing on the normal path.
+          let emptyReason = null;
+          if (result.rows.length === 0) {
+            emptyReason = await emptyResultDiagnosis
+              .diagnoseEmptyResult(this.pool, sql, { schemaHint: customerSchema })
+              .catch(() => null);
+            if (emptyReason) console.log(`   Empty result explained: ${emptyReason.relation}."${emptyReason.column}" is all-NULL`);
+          }
+
+          // Structural, not prose: an answer whose newest period is four days
+          // long must say so in both surfaces, and a model cannot forget a field.
+          const coverage = periodCoverage.computeCoverage({ dataThroughDate, sql, rows: result.rows });
+
+          // Stage-2 answer-contract annotations (manifest datasets only) —
+          // deterministic facts the renderer MUST surface: measure basis,
+          // partial last day, known exclusions, entity/scope mismatches,
+          // unresolved vocabulary. Never blocks: a failure yields null.
+          const annotations = manifest
+            ? await this._buildAnnotations({ manifest, question, sql, dataThroughDate, unresolvedTerms: gateUnresolvedTerms })
+            : null;
+
+          return {
+            sql, explanation, confidence,
+            data: result.rows,
+            rowCount: result.rows.length,
+            duration,
+            columns: result.fields?.map(f => f.name) || [],
+            emptyReason,
+            dataThroughDate: dataThroughDate || null,
+            coverage,
+            annotations,
+            // Stage 3: lets the renderer apply manifest-gated presentation rules
+            // (answer-first line) even when nothing else was annotated.
+            manifestActive: !!manifest,
+          };
+
+        } catch (error) {
+          const duration = Date.now() - startTime;
+          const isTimeout = error.message?.includes('canceling statement due to statement timeout')
+            || error.message?.includes('Query read timeout')
+            || error.code === '57014';
+
+          let skippedLongRun = false;
+          if (isTimeout && longRunAllowed && !longRun) {
+            const failedAt = longRunFailedAt.get(conversationId);
+            if (failedAt && Date.now() - failedAt < LONG_RUN_COOLDOWN_MS) {
+              // A long run already failed in this conversation: answer now
+              // instead of making the user wait through another one.
+              skippedLongRun = true;
+            } else if (longRunsActive < LONG_RUN_MAX_ACTIVE) {
+              longRunsActive++;
+              longRun = true;
+              timeout = LONG_QUERY_TIMEOUT_MS;
+              console.log(`   [attempt ${attempt}] SQL timeout, retrying as a long run (${timeout}ms)`);
+              require('./thinking.service').addProcessingStep(
+                conversationId,
+                `Heavy question - running it longer than usual (up to ${Math.round(timeout / 1000)} seconds)`
+              );
+              prevError = await this._timeoutHint(customerSchema, QUERY_TIMEOUT_MS, { keepPeriod: true });
+              prevSql = sql;
+              continue;
+            }
+            // Another long run is in progress on this instance: the ordinary
+            // 15s retry below, so the shared DB never carries two at once.
+          }
+          if (isTimeout && longRun) longRunFailedAt.set(conversationId, Date.now());
+
+          // Retry on a fixable (non-timeout) error while attempts remain; timeouts get one
+          // retry too (the model may rewrite to a materialized view), but no more.
+          // A timeout retry is only worth taking if there is time left to take it.
+          // Two full 75s timeouts plus generation overhead is ~3 minutes of dead
+          // wall-clock for a question that is expensive for structural reasons —
+          // the budget stops that at the point it stops being a retry and starts
+          // being a second failure.
+          const budgetLeft = (Date.now() - startTime) + timeout <= timeout * BUDGET_MULTIPLIER;
+          const canRetry = !skippedLongRun && attempt < MAX_ATTEMPTS && (!isTimeout || (attempt < 2 && budgetLeft));
+          if (canRetry) {
+            console.log(`   [attempt ${attempt}] SQL ${isTimeout ? 'timeout' : 'error'}, retrying: ${error.message}`);
+            prevError = isTimeout ? await this._timeoutHint(customerSchema, timeout) : error.message;
+            prevSql = sql;
+            continue;
+          }
+
+          slowQueryService.logSlowQuery({
+            agentName, schemaName: customerSchema, question, sql: sql ?? '',
+            durationMs: duration, queryType: isTimeout ? 'timeout' : 'error',
+            errorMessage: longRun ? `Long run: ${error.message}`
+              : skippedLongRun ? `${error.message} (long run skipped: an earlier one in this conversation failed)`
+              : error.message,
+          }).catch(() => {});
+
+          return {
+            error: true, timeout: isTimeout,
+            // Report the timeout THIS query actually ran under, not the module
+            // default — Insights passes 75s, so a message saying "stopped after
+            // 15 seconds" sent anyone debugging it looking in the wrong place.
+            message: isTimeout ? this._getTimeoutMessage(timeout) : error.message,
+            sql, explanation, confidence, data: [], rowCount: 0,
+            // On failure, unresolved vocabulary is the most valuable thing we
+            // can say — "the field you named does not exist in this feed" ends
+            // a retry marathon; a bare SQL error invites another attempt.
+            annotations: gateUnresolvedTerms.length ? { unresolvedTerms: gateUnresolvedTerms } : null,
+          };
+
+        } finally {
+          await client.query('RESET statement_timeout').catch(() => {});
+          client.release();
         }
-
-        // Structural, not prose: an answer whose newest period is four days
-        // long must say so in both surfaces, and a model cannot forget a field.
-        const coverage = periodCoverage.computeCoverage({ dataThroughDate, sql, rows: result.rows });
-
-        // Stage-2 answer-contract annotations (manifest datasets only) —
-        // deterministic facts the renderer MUST surface: measure basis,
-        // partial last day, known exclusions, entity/scope mismatches,
-        // unresolved vocabulary. Never blocks: a failure yields null.
-        const annotations = manifest
-          ? await this._buildAnnotations({ manifest, question, sql, dataThroughDate, unresolvedTerms: gateUnresolvedTerms })
-          : null;
-
-        return {
-          sql, explanation, confidence,
-          data: result.rows,
-          rowCount: result.rows.length,
-          duration,
-          columns: result.fields?.map(f => f.name) || [],
-          emptyReason,
-          dataThroughDate: dataThroughDate || null,
-          coverage,
-          annotations,
-          // Stage 3: lets the renderer apply manifest-gated presentation rules
-          // (answer-first line) even when nothing else was annotated.
-          manifestActive: !!manifest,
-        };
-
-      } catch (error) {
-        const duration = Date.now() - startTime;
-        const isTimeout = error.message?.includes('canceling statement due to statement timeout')
-          || error.message?.includes('Query read timeout')
-          || error.code === '57014';
-
-        // Retry on a fixable (non-timeout) error while attempts remain; timeouts get one
-        // retry too (the model may rewrite to a materialized view), but no more.
-        // A timeout retry is only worth taking if there is time left to take it.
-        // Two full 75s timeouts plus generation overhead is ~3 minutes of dead
-        // wall-clock for a question that is expensive for structural reasons —
-        // the budget stops that at the point it stops being a retry and starts
-        // being a second failure.
-        const budgetLeft = (Date.now() - startTime) + timeout <= timeout * BUDGET_MULTIPLIER;
-        const canRetry = attempt < MAX_ATTEMPTS && (!isTimeout || (attempt < 2 && budgetLeft));
-        if (canRetry) {
-          console.log(`   [attempt ${attempt}] SQL ${isTimeout ? 'timeout' : 'error'}, retrying: ${error.message}`);
-          prevError = isTimeout ? await this._timeoutHint(customerSchema, timeout) : error.message;
-          prevSql = sql;
-          continue;
-        }
-
-        slowQueryService.logSlowQuery({
-          agentName, schemaName: customerSchema, question, sql: sql ?? '',
-          durationMs: duration, queryType: isTimeout ? 'timeout' : 'error',
-          errorMessage: error.message,
-        }).catch(() => {});
-
-        return {
-          error: true, timeout: isTimeout,
-          // Report the timeout THIS query actually ran under, not the module
-          // default — Insights passes 75s, so a message saying "stopped after
-          // 15 seconds" sent anyone debugging it looking in the wrong place.
-          message: isTimeout ? this._getTimeoutMessage(timeout) : error.message,
-          sql, explanation, confidence, data: [], rowCount: 0,
-          // On failure, unresolved vocabulary is the most valuable thing we
-          // can say — "the field you named does not exist in this feed" ends
-          // a retry marathon; a bare SQL error invites another attempt.
-          annotations: gateUnresolvedTerms.length ? { unresolvedTerms: gateUnresolvedTerms } : null,
-        };
-
-      } finally {
-        await client.query('RESET statement_timeout').catch(() => {});
-        client.release();
       }
+    } finally {
+      if (longRun) longRunsActive--;
     }
   }
 
@@ -431,7 +484,7 @@ class DataQueryService {
    * a per-client string — every dataset gets whatever it actually has, and a
    * schema with no views gets honest advice instead of a phantom table name.
    */
-  async _timeoutHint(customerSchema, timeout) {
+  async _timeoutHint(customerSchema, timeout, { keepPeriod = false } = {}) {
     let views = [];
     try {
       const { rows } = await this.pool.query(
@@ -442,13 +495,21 @@ class DataQueryService {
     } catch { /* the hint is best-effort; a failed lookup must not mask the timeout */ }
 
     const base = `Query timed out after ${timeout}ms. Do NOT re-send the same shape — it will time out again. Rewrite it to read less data.`;
+    // The long run answers the question as asked: narrowing the period there
+    // would return a different answer than the user requested, unannounced.
+    if (keepPeriod) {
+      const viewsLine = views.length
+        ? ` Pre-aggregated materialized views are far cheaper than the raw fact table: ${views.join(', ')}. Use the one whose grain matches the question.`
+        : '';
+      return `${base}${viewsLine} Keep EXACTLY the period, stores and filters the question asks for — never narrow them; the query now gets a longer time budget.`;
+    }
     return views.length
       ? `${base} This schema has pre-aggregated materialized views that are far cheaper than the raw fact table: ${views.join(', ')}. Use the one whose grain matches the question. If none matches the grain, aggregate from the closest coarser view rather than the fact table, or narrow the date range.`
       : `${base} There are no pre-aggregated views in this schema, so narrow the date range, reduce the number of grouping columns, or drop joins that are not needed for the answer.`;
   }
 
   _getTimeoutMessage(timeoutMs = QUERY_TIMEOUT_MS) {
-    return `The query took too long and was automatically stopped after ${Math.round(timeoutMs / 1000)} seconds.\n\nIt has been logged in the Query Optimizer dashboard where an admin can analyze it and create the necessary database indexes to make similar queries much faster.\n\nIn the meantime, try asking a more specific question or narrowing the time range (e.g. "last week" instead of "last year").`;
+    return `The query took too long and was automatically stopped after ${Math.round(timeoutMs / 1000)} seconds.\n\nIt has been logged in the Query Optimizer dashboard where an admin can analyze it and create the necessary database indexes to make similar queries much faster.\n\nTell the user this question reads more data than can be answered right now, and OFFER to run the same question for a shorter period (e.g. the last 3 months) or a narrower scope (one store, one category). Do NOT narrow it yourself and present that as the answer — ask first. Do NOT split it into many smaller data calls in this reply.`;
   }
 
   /**
