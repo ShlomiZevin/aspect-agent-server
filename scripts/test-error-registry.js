@@ -19,7 +19,9 @@
  *      real SQL — save, merge two kinds, reset, a broken read answers the default
  *   F. the doors, mounted alone: GET /api/errors/registry, the management
  *      center's /api/manage/error-center (every-agent only) and the Builder MCP's
- *      /error-center (changes only through a Lybi-team personal link)
+ *      /error-center (changes only through a Lybi-team personal link);
+ *      #1065: the handling statuses, and the cases behind a kind's count
+ *      (/api/manage/error-center/kinds/:kind/cases + the MCP's) on PGlite
  *
  * Add a section when you add to the registry's readers.
  */
@@ -110,6 +112,28 @@ check('describe() lists every kind with where it shows', () => {
 });
 
 // ─── B. Every report point is registered ───────────────────────────
+check('#1065: the handling statuses — the error groups\' four, plus "back", each with a Hebrew name', () => {
+  assert.deepStrictEqual(registry.STATUSES, ['new', 'looking', 'handled', 'ignored']);
+  assert.deepStrictEqual(errorCenter.STATUSES, registry.STATUSES);
+  for (const id of [...registry.STATUSES, 'back']) {
+    const st = registry.STATUS_NAMES[id];
+    assert.ok(st && /[\u0590-\u05FF]/.test(st.name) && st.label, id);
+  }
+  assert.deepStrictEqual(registry.describe().statuses.map(x => x.id).sort(), [...registry.STATUSES, 'back'].sort());
+});
+
+check('#1065: one occurrence\'s handling — handled before it happened = back; no decision = new, no note', () => {
+  const at = '2026-12-20T10:00:00Z';
+  const h = o => errorCenter.handlingOf({ at, ...o });
+  assert.strictEqual(h({ status: 'handled', statusAt: '2026-12-19T10:00:00Z' }).status, 'back');
+  assert.strictEqual(h({ status: 'handled', statusAt: '2026-12-21T10:00:00Z' }).status, 'handled');
+  assert.strictEqual(h({ status: 'looking', statusAt: '2026-12-19T10:00:00Z', note: 'n', by: 'noa@lybi.ai' }).by, 'noa@lybi.ai');
+  const none = h({ status: null, note: 'stale', by: 'x' });
+  assert.deepStrictEqual([none.status, none.note, none.by, none.at], ['new', null, null, null]);
+  assert.strictEqual(h({ status: 'weird' }).status, 'new');
+  assert.strictEqual(h({ status: 'ignored' }).name, registry.STATUS_NAMES.ignored.name);
+});
+
 section('B. every report point in the source code is registered');
 
 /** Every .js file under these roots (no node_modules). */
@@ -483,7 +507,7 @@ check('a fresh Postgres with provider_config and error_events; both doors mounte
     UPDATE error_events SET created_at = now() - interval '40 days' WHERE message = 'old';`);
   alertSettings._internal.clearCache();
   stubModule('builder/services/manageAccess.js', {
-    agentsFor: async () => [], canOpen: async () => ({ exists: true, allowed: true }), listGrants: async () => [],
+    agentsFor: async () => [{ slug: 'a', name: 'Agent A' }], canOpen: async () => ({ exists: true, allowed: true }), listGrants: async () => [],
     grantsFor: async email => (email === 'boss@lybi.ai' ? { email, all: true, agentIds: [] } : email === 'bank@bank.example' ? { email, all: false, agentIds: ['ag'] } : null),
   });
   stubModule('builder/services/manageSession.js', { verify: async () => (doors.me.signedIn ? { email: doors.me.email, name: 'X' } : null), fromRequest: () => 'x' });
@@ -583,6 +607,65 @@ check('MCP: the Lybi team changes one kind (saved in the link owner\'s name), a 
   t = await callMcp('POST', '/error-center/kinds/code', { reset: true });
   assert.strictEqual(t.status, 200);
   assert.strictEqual((await alertSettings.list()).kinds.find(k => k.kind === 'code').custom, false);
+});
+
+check('#1065: a kind\'s cases — newest first, 30 days, agent name, where, the detail line, handling (back / looking / new)', async () => {
+  await E.lite.exec(`CREATE TABLE conversations (id int PRIMARY KEY, metadata jsonb);
+    CREATE TABLE error_groups (agent_slug varchar(100) NOT NULL, fingerprint varchar(40) NOT NULL, status varchar(20), status_at timestamptz, note text, status_by varchar(200));
+    INSERT INTO conversations VALUES (7, '{"audience":"real"}'), (8, '{}');
+    INSERT INTO error_events (agent_slug, conversation_id, source, area, kind, message, fingerprint, detail, created_at) VALUES
+      ('a', 7, 'customer', 'addon', 'model_rate_limit', 'r', 'r1', '{"addon":{"label":"Motive discovery"}}', now() - interval '1 hour'),
+      ('a', NULL, 'builder', 'model', 'model_rate_limit', 'r', 'r2', '{}', now() - interval '3 hours'),
+      (NULL, NULL, NULL, 'server', 'model_rate_limit', 'r', 'r3', '{}', now() - interval '40 days'),
+      ('a', 8, 'customer', 'turn', 'model_rate_limit', 'r', 'r4', '{}', now() - interval '5 hours');
+    INSERT INTO error_groups VALUES ('a', 'r1', 'handled', now() - interval '2 hours', 'fixed the key', 'noa@lybi.ai'),
+      ('a', 'r2', 'looking', now() - interval '1 hour', NULL, 'hila@lybi.ai');`);
+  const { status, body } = await callManage('GET', '/error-center/kinds/model_rate_limit/cases');
+  assert.strictEqual(status, 200);
+  assert.deepStrictEqual([body.kind.id, body.kind.name, body.days, body.total], ['model_rate_limit', registry.KINDS.model_rate_limit.name, errorCenter.KEEP_DAYS, 3]);
+  const [c1, c2, c3] = body.cases;
+  assert.deepStrictEqual(body.cases.map(c => c.conversationId), [7, null, 8]);
+  assert.deepStrictEqual([c1.agentName, c1.source, c1.audience, c1.handling.status, c1.handling.note, c1.handling.by], ['Agent A', 'customer', 'real', 'back', 'fixed the key', 'noa@lybi.ai']);
+  assert.ok(/Motive discovery/.test(c1.detail), c1.detail);
+  assert.deepStrictEqual([c2.source, c2.audience, c2.handling.status, c2.handling.name], ['builder', null, 'looking', registry.STATUS_NAMES.looking.name]);
+  assert.deepStrictEqual([c3.audience, c3.handling.status, c3.handling.by], ['test', 'new', null]);
+  assert.ok(body.cases.every(c => !('message' in c) && !('fingerprint' in c) && !('code' in c)), 'no raw error text');
+});
+
+check('#1065: the cases door — every-agent only, an unknown kind → 400', async () => {
+  assert.deepStrictEqual([(await callManage('GET', '/error-center/kinds/nope/cases')).body.code], ['unknown_kind']);
+  doors.me.email = 'bank@bank.example';
+  const r = await callManage('GET', '/error-center/kinds/model_rate_limit/cases');
+  doors.me.email = 'boss@lybi.ai';
+  assert.deepStrictEqual([r.status, r.body.code], [403, 'not_all']);
+});
+
+check('#1065: MCP GET /error-center/kinds/:kind/cases — the same cases in words; the entry page lists it', async () => {
+  const t = await callMcp('GET', '/error-center/kinds/model_rate_limit/cases');
+  assert.strictEqual(t.status, 200);
+  assert.ok(/3 in all/.test(t.text) && /REAL customer/.test(t.text) && /conversation 7/.test(t.text) && /the Builder's test chat/.test(t.text), t.text.slice(0, 500));
+  assert.ok(t.text.includes(`${registry.STATUS_NAMES.back.name} (back)`) && /note: fixed the key/.test(t.text));
+  assert.ok(/which part and why: .*Motive discovery/.test(t.text));
+  assert.strictEqual((await callMcp('GET', '/error-center/kinds/nope/cases')).status, 404);
+  assert.ok((await callMcp('GET', '')).text.includes('/error-center/kinds/<kind>/cases'));
+});
+
+check('#1064: MCP GET /test-domains — each domain, test or not, with its agents at any depth; a bad change → 400', async () => {
+  await E.lite.exec(`CREATE TABLE builder_workspaces (id varchar(64) PRIMARY KEY, parent_id varchar(64), kind varchar(20), name text NOT NULL);
+    CREATE TABLE builder_agents (id varchar(64) PRIMARY KEY, slug varchar(100) NOT NULL, workspace_id varchar(64), active_version_id varchar(64), archived_at timestamp);
+    CREATE TABLE builder_agent_versions (id varchar(64) PRIMARY KEY, body jsonb);`);
+  await E.lite.exec(fs.readFileSync(path.join(ROOT, 'db/migrations/084_test_domains.sql'), 'utf8'));
+  await E.lite.exec(`INSERT INTO builder_workspaces VALUES ('ws_bank', NULL, 'domain', 'Banking', false), ('ws_cards', 'ws_bank', 'project', 'Cards', false),
+      ('ws_shlomi', NULL, 'domain', 'Shlomi', true), ('ws_lab', 'ws_shlomi', 'project', 'Lab', false);
+    INSERT INTO builder_agent_versions VALUES ('v1', '{"name":"Cards bot"}'), ('v2', '{"name":"Vertex Lab"}');
+    INSERT INTO builder_agents VALUES ('ag1', 'cards', 'ws_cards', 'v1', NULL), ('ag2', 'vertex-lab', 'ws_lab', 'v2', NULL), ('ag3', 'zz-test', 'ws_shlomi', NULL, now());`);
+  const t = await callMcp('GET', '/test-domains');
+  assert.strictEqual(t.status, 200);
+  assert.ok(/Test agents now: 2\./.test(t.text), t.text);
+  assert.ok(/- Banking — id `ws_bank` · regular · 1 agent\(s\): Cards bot \(cards\)/.test(t.text), t.text);
+  assert.ok(/- Shlomi — id `ws_shlomi` · TEST DOMAIN · 2 agent\(s\): Vertex Lab \(vertex-lab\), zz-test \(zz-test\) · archived/.test(t.text), t.text);
+  assert.strictEqual((await callMcp('POST', '/test-domains/ws_bank', { forTests: 'yes' })).status, 400);
+  assert.ok((await callMcp('GET', '')).text.includes('/test-domains'));
 });
 
 check('the doors close; the database goes', async () => {

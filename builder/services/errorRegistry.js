@@ -12,6 +12,9 @@
  *   CODES     the report points: each `code` a hook passes to
  *             errorCenter.record() is registered here, with what it means.
  *             scripts/test-error-registry.js fails on a code that isn't.
+ *   STATUSES  how far handling an error got (New → Looking at it → Handled,
+ *             or Ignored), in English for Admin and Hebrew for the
+ *             management center (#1065).
  *
  * Everything else is built from this file: errorCenter.KINDS / AREAS,
  * errorRules.RULES, customerProblems' tables, the alerts (errorAlerts.js), the
@@ -279,6 +282,23 @@ const CODES = {
   uncaught_exception: { about: 'The server crashed (uncaught exception) and restarted' },
 };
 
+/**
+ * The handling status of an error (#903 — decided per agent + group in
+ * Admin → Errors, kept in `error_groups`): New → Looking at it → Handled, or
+ * Ignored. `back` is never stored: it is a group marked Handled whose error
+ * happened again after that (errorCenter.statusOfOccurrence).
+ *   label   English — Admin → Errors
+ *   name    Hebrew — the management center's "סטטוס טיפול" (#1065)
+ */
+const STATUSES = ['new', 'looking', 'handled', 'ignored'];
+const STATUS_NAMES = {
+  new: { label: 'New', name: 'לא טופל' },
+  back: { label: 'Back after handled', name: 'חזר אחרי טיפול' },
+  looking: { label: 'Looking at it', name: 'בטיפול' },
+  handled: { label: 'Handled', name: 'טופל' },
+  ignored: { label: 'Ignored', name: 'לא מטפלים' },
+};
+
 /** Report points whose code carries a number. */
 const CODE_PATTERNS = [
   { pattern: /^http_\d{3}$/, about: 'A simulated turn got this HTTP status from the server', example: 'http_503' },
@@ -354,6 +374,7 @@ function whereItShows(id) {
 function describe() {
   return {
     severities: SEVERITIES.map(id => ({ id, ...SEVERITY_NAMES[id] })),
+    statuses: Object.keys(STATUS_NAMES).map(id => ({ id, ...STATUS_NAMES[id] })),
     kinds: KIND_IDS.map(id => {
       const k = KINDS[id];
       return {
@@ -371,6 +392,6 @@ function describe() {
 }
 
 module.exports = {
-  SEVERITIES, SEVERITY_NAMES, KINDS, KIND_IDS, AREAS, AREA_IDS, CODES, CODE_PATTERNS, DEFAULT_USER_MESSAGE,
+  SEVERITIES, SEVERITY_NAMES, STATUSES, STATUS_NAMES, KINDS, KIND_IDS, AREAS, AREA_IDS, CODES, CODE_PATTERNS, DEFAULT_USER_MESSAGE,
   kindOf, isRegisteredCode, severityRank, atLeast, isWhereCustomersAre, severityOf, whereItShows, describe,
 };

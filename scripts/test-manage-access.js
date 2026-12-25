@@ -123,8 +123,10 @@ const fakeDb = {
       return { rows: rows.filter(r => !params[0] || r.agent_id === null || r.slug === params[0]) };
     }
     if (/SELECT id FROM builder_agents WHERE slug/.test(sql)) return { rows: AGENTS.filter(a => a.slug === params[0]).map(a => ({ id: a.id })) };
-    if (/a\.id = ANY/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || params[0].includes(a.id)) };
-    if (/FROM builder_agents a/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || a.slug === params[0]) };
+    // #1064: 'other' sits in a test domain (answered when the SQL asks for the flag).
+    const testMark = a => (/for_tests/.test(sql) ? { ...a, for_tests: a.slug === 'other' } : a);
+    if (/a\.id = ANY/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || params[0].includes(a.id)).map(testMark) };
+    if (/FROM builder_agents a/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || a.slug === params[0]).map(testMark) };
     // The Users page (#999): builder/services/manageUsers.js
     if (/WITH live AS/.test(sql)) {
       const [slugs, one, id] = params;
@@ -261,6 +263,10 @@ function check(name, cond, extra = '') {
     check('/me: one agent → just that agent, all = false', meOne.status === 200 && meOne.json.all === false && meOne.json.agents.map(x => x.slug).join() === 'acme');
     const meTwo = await call('GET', '/api/manage/me', { token: twoT });
     check('/me: two agents → those two', meTwo.status === 200 && meTwo.json.all === false && meTwo.json.agents.length === 2);
+    const meAll = await call('GET', '/api/manage/me', { token: noaT });
+    check('/me (#1064): every agent says whether it is a test agent (the lists leave those out)',
+      meAll.status === 200 && meAll.json.agents.every(x => typeof x.test === 'boolean')
+      && meAll.json.agents.find(x => x.slug === 'other').test === true && meAll.json.agents.find(x => x.slug === 'acme').test === false, JSON.stringify(meAll.json.agents));
 
     // Revoke while the token is still valid → closed at once.
     const i = GRANTS.findIndex(g => g.email === 'super@acme.com');

@@ -14,6 +14,7 @@
 
 const db = require('../../services/db.pg');
 const { deleteUnlessLast } = require('../../access/lastRowGuard');
+const { TEST_AGENT_IDS_SQL } = require('./builderWorkspaces');
 
 /** Lowercased, trimmed — the shape the table's CHECK enforces. */
 function cleanEmail(email) {
@@ -40,23 +41,29 @@ async function grantsFor(email) {
   };
 }
 
-/** Builder agents with their display name (active version), all or some ids. */
+/**
+ * Builder agents with their display name (active version), all or some ids.
+ * `test` = the agent sits in a test domain (#1064, builderWorkspaces): the
+ * center's agent lists leave it out, but it is still reachable — a grant and
+ * the door (canOpen) never look at it.
+ */
 async function agentsById(ids) {
   const { rows } = await db.query(
-    `SELECT a.id, a.slug, COALESCE(NULLIF(v.body->>'name', ''), a.slug) AS name, a.archived_at
+    `SELECT a.id, a.slug, COALESCE(NULLIF(v.body->>'name', ''), a.slug) AS name, a.archived_at,
+            a.id IN (${TEST_AGENT_IDS_SQL}) AS for_tests
        FROM builder_agents a
        LEFT JOIN builder_agent_versions v ON v.id = a.active_version_id
       WHERE ($1::text[] IS NULL OR a.id = ANY($1::text[]))
       ORDER BY lower(COALESCE(NULLIF(v.body->>'name', ''), a.slug))`,
     [ids || null],
   );
-  return rows.map(r => ({ id: r.id, slug: r.slug, name: r.name, archived: !!r.archived_at }));
+  return rows.map(r => ({ id: r.id, slug: r.slug, name: r.name, archived: !!r.archived_at, test: !!r.for_tests }));
 }
 
 /**
  * What a person sees: every agent (all) or their own.
  * @param {{ all: boolean, agentIds: string[] }} grants
- * @returns {Promise<Array<{ id, slug, name, archived }>>}
+ * @returns {Promise<Array<{ id, slug, name, archived, test }>>}
  */
 async function agentsFor(grants) {
   if (!grants) return [];

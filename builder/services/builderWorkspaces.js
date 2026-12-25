@@ -60,6 +60,8 @@ async function listWorkspaces() {
     name:      r.name,
     parentId:  r.parentId || null,
     kind:      r.kind || 'domain',
+    // A domain of test agents (#1064) — only a domain carries it.
+    forTests:  !!r.forTests,
     createdAt: r.createdAt.toISOString(),
   }));
 }
@@ -115,6 +117,7 @@ async function createWorkspace({ id, ownerUserId, name, parentId, kind }) {
     name: row.name,
     parentId: row.parentId || null,
     kind: row.kind || 'domain',
+    forTests: !!row.forTests,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -213,10 +216,89 @@ async function deleteWorkspace({ id, cascade = 'orphan' }) {
   await d.delete(builderWorkspaces).where(eq(builderWorkspaces.id, id));
 }
 
+// ─── Test domains (#1064) ──────────────────────────────────────────
+// A domain marked "for tests" holds test agents: every agent in it, at any
+// depth (its projects and folders included), is left out of the management
+// center's agent lists. It still exists, runs and opens by its address.
+// The ONE rule for "is this a test agent" — manageAccess and customerProblems
+// read it from here (TEST_AGENT_IDS_SQL inside their own queries).
+
+/**
+ * Mark a domain as holding test agents (forTests = true) or not.
+ * @throws code 'not_found' (no such folder) | 'bad_input' (not a domain)
+ */
+async function setDomainForTests({ id, forTests }) {
+  const kind = await kindOf(id);
+  if (kind === null) { const e = new Error('Folder not found'); e.code = 'not_found'; throw e; }
+  if (kind !== 'domain') { const e = new Error('Only a domain can be marked as holding test agents'); e.code = 'bad_input'; throw e; }
+  await drizzle().update(builderWorkspaces)
+    .set({ forTests: !!forTests, updatedAt: new Date() })
+    .where(eq(builderWorkspaces.id, id));
+}
+
+/**
+ * SQL: the ids of every agent inside a test domain — the folder chain walked
+ * up from the agent's own folder (any depth). Use as
+ * `a.id NOT IN (${TEST_AGENT_IDS_SQL})` / `a.id IN (…)`.
+ */
+const TEST_AGENT_IDS_SQL = `WITH RECURSIVE up AS (
+      SELECT ba.id AS agent_id, w.id AS ws_id, w.parent_id, w.for_tests, 1 AS depth
+        FROM builder_agents ba JOIN builder_workspaces w ON w.id = ba.workspace_id
+      UNION ALL
+      SELECT up.agent_id, p.id, p.parent_id, p.for_tests, up.depth + 1
+        FROM up JOIN builder_workspaces p ON p.id = up.parent_id
+       WHERE up.depth < 50)
+    SELECT agent_id FROM up WHERE for_tests`;
+
+/**
+ * Every domain, whether it holds test agents, and the agents inside it at
+ * any depth (name from the active version) — the Builder MCP's /test-domains.
+ * @returns {Promise<Array<{ id, name, forTests, agents: Array<{ id, slug, name, archived }> }>>}
+ */
+async function listDomainsWithAgents() {
+  const { rows: domains } = await db.query(
+    `SELECT id, name, for_tests FROM builder_workspaces
+      WHERE COALESCE(kind, 'domain') = 'domain' AND parent_id IS NULL
+      ORDER BY lower(name)`,
+  );
+  const { rows: agents } = await db.query(
+    `WITH RECURSIVE up AS (
+       SELECT ba.id AS agent_id, w.id AS ws_id, w.parent_id, 1 AS depth
+         FROM builder_agents ba JOIN builder_workspaces w ON w.id = ba.workspace_id
+       UNION ALL
+       SELECT up.agent_id, p.id, p.parent_id, up.depth + 1
+         FROM up JOIN builder_workspaces p ON p.id = up.parent_id
+        WHERE up.depth < 50)
+     SELECT up.ws_id AS domain_id, a.id, a.slug, a.archived_at,
+            COALESCE(NULLIF(v.body->>'name', ''), a.slug) AS name
+       FROM up
+       JOIN builder_agents a ON a.id = up.agent_id
+       LEFT JOIN builder_agent_versions v ON v.id = a.active_version_id
+      WHERE up.parent_id IS NULL
+      ORDER BY lower(COALESCE(NULLIF(v.body->>'name', ''), a.slug))`,
+  );
+  return domains.map(d => ({
+    id: d.id,
+    name: d.name,
+    forTests: !!d.for_tests,
+    agents: agents.filter(a => a.domain_id === d.id).map(a => ({ id: a.id, slug: a.slug, name: a.name, archived: !!a.archived_at })),
+  }));
+}
+
+/** The ids of every test agent (see TEST_AGENT_IDS_SQL). */
+async function testAgentIds() {
+  const { rows } = await db.query(TEST_AGENT_IDS_SQL);
+  return new Set(rows.map(r => r.agent_id));
+}
+
 module.exports = {
   listWorkspaces,
   createWorkspace,
   renameWorkspace,
   moveWorkspace,
   deleteWorkspace,
+  setDomainForTests,
+  listDomainsWithAgents,
+  testAgentIds,
+  TEST_AGENT_IDS_SQL,
 };

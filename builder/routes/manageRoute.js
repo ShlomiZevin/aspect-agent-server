@@ -12,7 +12,8 @@
  * 'signed_out' without a valid one) AND a grant in `manage_access` (403
  * code 'no_access'), re-read on every request:
  *   GET /api/manage/me
- *       { email, name, picture, all, agents: [{ slug, name, archived }] }
+ *       { email, name, picture, all, agents: [{ slug, name, archived, test }] }
+ *       (test = in a test domain, #1064: left out of the agent lists, still openable)
  *   GET /api/manage/agents/:slug/customer-problems?range=today|week  (or ?from=YYYY-MM-DD&to=YYYY-MM-DD)
  *       one agent's customer-chat problems of the period
  *       (403 'no_agent_access' if not theirs; 400 'bad_range' for a bad period)
@@ -48,6 +49,9 @@
  *          (builder/services/manageTeam.js)
  *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
  *                                                where it shows, its alert setting, 30-day counts
+ *   GET    /api/manage/error-center/kinds/:kind/cases   the cases behind a kind's count (#1065): every time
+ *                                                it happened in 30 days, newest first (at most 100) — agent,
+ *                                                where, which part and why, handling status (400 'unknown_kind')
  *   PUT    /api/manage/error-center/kinds/:kind  { recipients?: [email], minSeverity?: critical|high|medium|low|off }
  *   DELETE /api/manage/error-center/kinds/:kind  back to the default (high and up, to ERROR_ALERT_EMAIL)
  *          every-agent grant only (403 'not_all'); each answers with the whole overview;
@@ -159,7 +163,7 @@ async function meOf(user) {
     name: user.name || user.email,
     picture: user.picture || null,
     all: !!user.all,
-    agents: agents.map(a => ({ slug: a.slug, name: a.name, archived: a.archived })),
+    agents: agents.map(a => ({ slug: a.slug, name: a.name, archived: a.archived, test: a.test })),
   };
 }
 
@@ -399,6 +403,17 @@ router.get('/error-center', requireAll, async (req, res) => {
     res.json(await errorCenterOverview.overview());
   } catch (err) {
     alertFail(res, err, 'read the error center');
+  }
+});
+
+// The cases behind one kind's count (#1065) — the window a click on a kind opens.
+router.get('/error-center/kinds/:kind/cases', requireAll, async (req, res) => {
+  try {
+    const data = await errorCenterOverview.kindCases(String(req.params.kind));
+    if (!data) return res.status(400).json({ error: `Unknown kind "${req.params.kind}"`, code: 'unknown_kind' });
+    res.json(data);
+  } catch (err) {
+    alertFail(res, err, 'read the cases');
   }
 });
 

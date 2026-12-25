@@ -19,8 +19,13 @@
  * conversations list (listConversations, its API + MCP pages) whose counts
  * match the problems page's tiles. And the conversation window: the whole
  * conversation, each problem under the message it happened on.
+ * #1064: "this week" = since Sunday 00:00 Israel time (the real SQL on PGlite
+ * when it is found), and the agents list = Builder agents, test ones marked.
+ * #1065: every problem's explanation (the registry's words) and handling
+ * status (its error group's decision; "back" when it happened again).
  */
 
+const fs = require('fs');
 const path = require('path');
 const express = require('express');
 
@@ -36,9 +41,11 @@ const ERRORS = [
   { agent_slug: 'acme', conversation_id: 10, message_id: 900, area: 'model', kind: 'model_rate_limit', created_at: ago(20) },
   { agent_slug: 'acme', conversation_id: 10, message_id: 900, area: 'turn', kind: 'model_rate_limit', created_at: ago(20) },
   // turn B (reply 950 has text → answered): a transient model error
-  { agent_slug: 'acme', conversation_id: 11, message_id: 950, area: 'model', kind: 'model_other', created_at: ago(30) },
+  { agent_slug: 'acme', conversation_id: 11, message_id: 950, area: 'model', kind: 'model_other', created_at: ago(30),
+    group_status: 'handled', group_status_at: ago(60), group_note: 'switched the model', group_status_by: 'noa@lybi.ai' },
   // turn C (reply 960 has text): background only
-  { agent_slug: 'acme', conversation_id: 12, message_id: 960, area: 'offline', kind: 'model_bad_answer', created_at: ago(40) },
+  { agent_slug: 'acme', conversation_id: 12, message_id: 960, area: 'offline', kind: 'model_bad_answer', created_at: ago(40),
+    group_status: 'looking', group_status_at: ago(45), group_status_by: 'hila@lybi.ai' },
   // an unknown kind, no answer, older than 24 h (this week, not new)
   { agent_slug: 'acme', conversation_id: 13, message_id: 970, area: 'turn', kind: 'something_new', created_at: ago(3 * 24 * 60) },
   // a trigger failure, no reply message
@@ -88,7 +95,7 @@ const SILENT = [
 const DAY = '2026-11-17';
 const SLOW = [
   // acme, conversation 15 — one slow reply that day → nothing to do
-  { reply_id: 1100, conversation_id: 15, agent_slug: 'acme', reply_ms: '75000', at: ago(15), day: DAY, user_msg: 'can you check my form?' },
+  { reply_id: 1100, conversation_id: 15, agent_slug: 'acme', reply_ms: '75000', first_text_ms: '4000', at: ago(15), day: DAY, user_msg: 'can you check my form?' },
   // acme, reply 950 — turn B already has an Error Center row → told there, not twice
   { reply_id: 950, conversation_id: 11, agent_slug: 'acme', reply_ms: '64000', at: ago(30), day: DAY, user_msg: 'dup' },
   // other — three slow replies the same day → it repeats → call Shlomi
@@ -156,7 +163,9 @@ const fakeDb = {
       return { rows: CONVS.filter(c => c.last_at >= params[0] && c.last_at < params[2] && (!params[1] || c.agent_slug === params[1])) };
     }
     if (/FROM builder_agents a/.test(sql)) {
-      const all = [{ slug: 'acme', name: 'Acme bank', archived_at: null }, { slug: 'other', name: 'Other', archived_at: null }];
+      // #1064: 'other' sits in a test domain (the stand-in answers the flag when the SQL asks for it).
+      const all = [{ slug: 'acme', name: 'Acme bank', archived_at: null }, { slug: 'other', name: 'Other', archived_at: null }]
+        .map(a => (/for_tests/.test(sql) ? { ...a, for_tests: a.slug === 'other' } : a));
       return { rows: params[0] ? all.filter(a => a.slug === params[0]) : all };
     }
     if (/FROM error_events e/.test(sql)) {
@@ -240,6 +249,89 @@ function check(name, cond, extra = '') {
   check('every agent: the trigger failure of another agent shows', all.problems.some(p => p.agentSlug === 'other' && p.title === cp.SPECIAL.trigger.title));
   check('agents list carries names', all.agents.some(x => x.slug === 'acme' && x.name === 'Acme bank'));
   check('only customer-source errors are read', queries.some(q => /e\.source = 'customer'/.test(q)) && queries.some(q => /IS DISTINCT FROM 'ignored'/.test(q)));
+
+  // ─── #1064: the week, and only real agents ──────────────────────
+  console.log('\n-- the week and the agents list (#1064)');
+  check('"this week" is read in SQL from Sunday 00:00 Israel time (one place: bounds)',
+    queries.some(q => /AS today/.test(q) && q.includes(cp._internal.WEEK_START_SQL)) && /extract\(dow FROM now\(\) AT TIME ZONE 'Asia\/Jerusalem'\)/.test(cp._internal.WEEK_START_SQL)
+    && !queries.some(q => /interval '7 days'|interval '6 days'/.test(q)));
+  {
+    const loadPglite = () => {
+      for (const p of [process.env.PGLITE_PATH, '@electric-sql/pglite', 'C:/workspace/lybi/node_modules/@electric-sql/pglite'].filter(Boolean)) {
+        try { return require(p).PGlite; } catch { /* next */ }
+      }
+      return null;
+    };
+    const PGlite = loadPglite();
+    if (!PGlite) console.log('SKIP  the week on a real Postgres — PGlite not found (PGLITE_PATH)');
+    else {
+      const lite = new PGlite();
+      const at = async t => {
+        const sql = cp._internal.WEEK_START_SQL.split('now()').join(`'${t}'::timestamptz`);
+        return new Date((await lite.query(`SELECT ${sql} AS w`)).rows[0].w).toISOString();
+      };
+      // Israel is UTC+2 in winter, UTC+3 in summer.
+      check('a Friday (25.12) → the week began Sunday 20.12 00:00 Israel', (await at('2026-12-25T07:00:00Z')) === '2026-12-19T22:00:00.000Z');
+      check('Saturday 23:30 Israel is still that week', (await at('2026-12-26T21:30:00Z')) === '2026-12-19T22:00:00.000Z');
+      check('Sunday 00:30 Israel (Saturday in UTC) starts a new week', (await at('2026-12-26T22:30:00Z')) === '2026-12-26T22:00:00.000Z');
+      check('Sunday noon → that same Sunday', (await at('2026-12-20T10:00:00Z')) === '2026-12-19T22:00:00.000Z');
+      check('summer time: a Wednesday in July → Sunday 00:00 at UTC+3', (await at('2026-07-15T09:00:00Z')) === '2026-07-11T21:00:00.000Z');
+
+      // Test domains on the real SQL: migration 084 (twice), then the folder chain.
+      const mig = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '084_test_domains.sql'), 'utf8');
+      await lite.exec(`CREATE TABLE builder_workspaces (id varchar(64) PRIMARY KEY, parent_id varchar(64), kind varchar(20) NOT NULL, name text);
+        CREATE TABLE builder_agents (id varchar(64) PRIMARY KEY, workspace_id varchar(64));`);
+      await lite.exec(mig); await lite.exec(mig);
+      await lite.exec(`INSERT INTO builder_workspaces (id, parent_id, kind, name, for_tests) VALUES
+          ('d_bank', NULL, 'domain', 'Banking', false), ('p_cards', 'd_bank', 'project', 'Cards', false),
+          ('d_shlomi', NULL, 'domain', 'Shlomi', true), ('p_lab', 'd_shlomi', 'project', 'Lab', false), ('f_deep', 'p_lab', 'folder', 'Deep', false),
+          ('d_inner', 'd_bank', 'domain', 'Inner tests', true);
+        INSERT INTO builder_agents VALUES ('ag_real', 'p_cards'), ('ag_top', NULL), ('ag_dom', 'd_shlomi'), ('ag_lab', 'p_lab'), ('ag_deep', 'f_deep'), ('ag_inner', 'd_inner');`);
+      const { TEST_AGENT_IDS_SQL } = require('../builder/services/builderWorkspaces');
+      const ids = (await lite.query(TEST_AGENT_IDS_SQL)).rows.map(r => r.agent_id).sort().join();
+      check('test agents = every agent inside a test domain, at any depth; real and loose agents are not', ids === 'ag_deep,ag_dom,ag_inner,ag_lab', ids);
+      const flags = (await lite.query(`SELECT a.id, a.id IN (${TEST_AGENT_IDS_SQL}) AS t FROM builder_agents a ORDER BY a.id`)).rows.map(r => `${r.id}:${r.t}`).join();
+      check('…and it works as "a.id IN (…)" inside the agents reads', flags === 'ag_deep:true,ag_dom:true,ag_inner:true,ag_lab:true,ag_real:false,ag_top:false', flags);
+      await lite.exec(`ALTER TABLE builder_agents ADD COLUMN slug varchar(100);
+        UPDATE builder_agents SET slug = replace(id, 'ag_', '');
+        CREATE TABLE rows_t (agent_slug varchar(100));
+        INSERT INTO rows_t VALUES ('real'), ('top'), ('lab'), ('deep'), (NULL);`);
+      const kept = async slug => (await lite.query(`SELECT agent_slug FROM rows_t WHERE true ${cp._internal.realAgentsOnly('agent_slug', '$1')} ORDER BY agent_slug NULLS LAST`, [slug])).rows.map(r => r.agent_slug ?? '-').join();
+      check('every-agent view: test agents\' rows are left out, real ones and agent-less rows stay', (await kept(null)) === 'real,top,-', await kept(null));
+      check('one agent\'s own page (a slug): nothing is left out', (await kept('lab')) === 'deep,lab,real,top,-', await kept('lab'));
+      check('migration 084: a new folder is a real one by default', (await lite.query(`INSERT INTO builder_workspaces (id, kind) VALUES ('x', 'domain') RETURNING for_tests`)).rows[0].for_tests === false);
+      await lite.close();
+    }
+  }
+  {
+    const wk = await cp.listProblems({ slug: null, range: 'week' });
+    check('the agents list: Builder agents only, each says whether it is a test agent',
+      wk.agents.map(x => x.slug).sort().join() === 'acme,other'
+      && wk.agents.find(x => x.slug === 'other').test === true && wk.agents.find(x => x.slug === 'acme').test === false, JSON.stringify(wk.agents));
+    await cp.listConversations({ slug: null, range: 'week' });
+    check('every read of the every-agent view leaves test agents out (errors, no reply, slow, served, conversations)',
+      ['FROM error_events e', 'CROSS JOIN LATERAL', 'JOIN messages r ON', 'GROUP BY 1', 'AS last_msg'].every(m => queries.some(q => q.includes(m) && q.includes('NOT IN (SELECT ta.slug FROM builder_agents ta'))));
+    check('the test mark comes from the test domains (the folder chain, one SQL)', queries.some(q => /FROM builder_agents a/.test(q) && /WITH RECURSIVE/.test(q) && /for_tests/.test(q)));
+  }
+
+  // ─── #1065: what it means, and its handling ─────────────────────
+  console.log('\n-- explanation and handling (#1065)');
+  check('every problem has an explanation: a name + what it means', week.problems.every(p => p.explanation && p.explanation.name && p.explanation.about));
+  check('an error\'s explanation = the registry\'s words for its kind', a.explanation && a.explanation.name === require('../builder/services/errorRegistry').KINDS.model_rate_limit.name);
+  check('an unknown kind still gets one', !!((byConv(13)[0] || {}).explanation || {}).about);
+  check('no reply / slow reply explain themselves', n.explanation && n.explanation.name === cp.SPECIAL.noReply.name
+    && (week.problems.find(p => p.type === 'slow_reply') || {}).explanation.name === cp.SPECIAL.slowReply.name);
+  check('no decision yet → new, no note', a.handling && a.handling.status === 'new' && a.handling.note === null);
+  check('handled, then it happened again → back, with who decided and the note',
+    b.handling && b.handling.status === 'back' && b.handling.by === 'noa@lybi.ai' && b.handling.note === 'switched the model', JSON.stringify(b.handling));
+  check('being looked at → looking', c.handling && c.handling.status === 'looking' && c.handling.by === 'hila@lybi.ai');
+  check('no reply / slow reply have no error group → no handling', n.handling === null && week.problems.filter(p => p.type === 'slow_reply').every(p => p.handling === null));
+  check('the handling is read from the error group (one join, no copy)', queries.some(q => /FROM error_events e/.test(q) && /g\.status AS group_status/.test(q)));
+  check('no reply says what stopped', n.detail === cp.SPECIAL.noReply.detail);
+  {
+    const s15 = week.problems.find(p => p.type === 'slow_reply' && p.conversationId === 15) || {};
+    check('a slow reply says when the answer began and when it was whole', /4/.test(s15.detail || '') && /75|1:15/.test(s15.detail || ''), s15.detail);
+  }
 
   // ─── #1001: the detail line ─────────────────────────────────────
   console.log('\n-- detail (#1001)');
@@ -383,7 +475,6 @@ function check(name, cond, extra = '') {
   await new Promise(r => setTimeout(r, 30));
   failTimingWrite = false;
   check('a failed write is swallowed (never throws into the turn)', !threw);
-  const fs = require('fs');
   const runner = fs.readFileSync(path.join(__dirname, '..', 'builder', 'runtime', 'BuilderRunner.js'), 'utf8');
   const route = fs.readFileSync(path.join(__dirname, '..', 'builder', 'routes', 'runtimeRoute.js'), 'utf8');
   const iSave = runner.indexOf('.set({ content: assistantText })');
@@ -476,6 +567,11 @@ function check(name, cond, extra = '') {
     check('MCP: ?from=&to= + the "which part and why" line', mcpPer.status === 200 && mcpPer.text.includes(`${d2} to ${d2}`) && /which part and why: .*Motive discovery/.test(mcpPer.text), mcpPer.text.slice(0, 300));
     check('MCP: a bad period → 400 with the reason', (await get(`/builder/mcp/agents/acme/customer-problems?from=${d2}&to=${d3}`)).status === 400);
     check('MCP entry page documents the period', entry.text.includes('?from=2026-11-01&to=2026-11-15'));
+    // #1064 / #1065
+    check('API rows carry the explanation and handling; the agents list carries the test mark',
+      one.status === 200 && oneJson.problems.every(p => p.explanation && 'handling' in p) && allJson.agents.every(x => typeof x.test === 'boolean'));
+    check('MCP: "this week" says since Sunday, Israel time', /since Sunday/.test(entry.text) && /Israel/.test(entry.text));
+    check('MCP lines: what it means + handling', /what it means: /.test(mcp.text) && /handling: .*\(back\)/.test(mcp.text) && /handling: .*\(looking\)/.test(mcp.text), mcp.text.slice(0, 600));
   } finally {
     srv.close();
   }

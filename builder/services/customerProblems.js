@@ -42,9 +42,20 @@
  * Builder (or the area when there is no add-on) + a plain reason from
  * REASONS_BY_CODE / REASONS_BY_KIND. Never empty.
  *
+ * Next to every problem (#1065, Noa: "איפה הפירוט על התקלה עצמה?"):
+ *   detail       never null now — a slow reply says when the answer started
+ *                and ended (replyTiming), a "no reply" that nothing failed
+ *   explanation  { name, about } — what this kind of problem is: an error's
+ *                kind from the error registry (the same words as the error
+ *                center page), else SPECIAL's
+ *   handling     the handling status as decided in Admin → Errors
+ *                (errorCenter.handlingOf: status, Hebrew name, note, by, at);
+ *                null for "no reply" / "slow reply" — the Error Center never
+ *                recorded them, so nobody tracks their handling
+ *
  * ── The period and every conversation (#1001) ─────────────────────
  *
- *  The period is `today`, `week` (today + 6 days before) or a custom
+ *  The period is `today`, `week` (the Israel week: Sunday to Saturday, #1064) or a custom
  *  `from`–`to` (Israel days, inclusive, at most MAX_RANGE_DAYS, never past
  *  today). listConversations lists EVERY customer conversation with a customer
  *  message in the period — plus any conversation (or conversation-less
@@ -68,6 +79,8 @@
 const db = require('../../services/db.pg');
 const { audienceOf } = require('../runtime/conversationAudience');
 const registry = require('./errorRegistry');
+const errorCenter = require('./errorCenter');
+const { TEST_AGENT_IDS_SQL } = require('./builderWorkspaces');
 
 /** A customer message still unanswered after this many minutes is a problem. */
 const NO_REPLY_MINUTES = 3;
@@ -138,18 +151,71 @@ const KINDS = Object.fromEntries(registry.KIND_IDS.map(id => {
 /** Any kind not in the table above — never an empty row. */
 const FALLBACK = { problem: 'הלקוח לא קיבל תשובה בגלל תקלה', handled: SMALL_GLITCH, ask: 'shlomi', transient: false, icon: 'alert' };
 
-/** Cases that are not a kind. */
+/**
+ * Cases that are not a kind. `name` + `about` = the explanation (#1065) of
+ * the two problems the Error Center never records — an error's explanation
+ * is its kind's, from the registry (`name` + `about`).
+ */
 const SPECIAL = {
-  noReply:    { title: 'הלקוח שלח הודעה ולא קיבל תשובה', icon: 'message' },
+  noReply:    {
+    title: 'הלקוח שלח הודעה ולא קיבל תשובה', icon: 'message',
+    name: 'אין תשובה',
+    about: `גם ${NO_REPLY_MINUTES} דקות אחרי ההודעה של הלקוח עדיין לא נשלחה אליו תשובה, ולא נרשמה שום תקלה`,
+    detail: 'הטיפול בהודעה נעצר באמצע, בלי הודעת תקלה',
+  },
   background: { title: SMALL_GLITCH, icon: 'sparkle' },
   trigger:    { title: 'הודעה שהיינו אמורים לשלוח ללקוח לא נשלחה', icon: 'bell' },
-  slowReply:  { title: 'התשובה ללקוח לקחה יותר מדקה', icon: 'clock' },
+  slowReply:  {
+    title: 'התשובה ללקוח לקחה יותר מדקה', icon: 'clock',
+    name: 'תשובה איטית',
+    about: 'הזמן נמדד מהרגע שההודעה של הלקוח הגיעה ועד שהתשובה המלאה נשלחה אליו',
+  },
 };
+
+/** "75 שניות" / "3 דקות". */
+function duration(ms) {
+  const sec = Math.round(Number(ms) / 1000);
+  return sec < 120 ? `${sec} שניות` : `${Math.round(sec / 60)} דקות`;
+}
 
 /** "התשובה הגיעה אחרי 75 שניות" / "… אחרי 3 דקות" — the slow reply's outcome line. */
 function slowOutcome(replyMs) {
-  const sec = Math.round(Number(replyMs) / 1000);
-  return sec < 120 ? `התשובה הגיעה אחרי ${sec} שניות` : `התשובה הגיעה אחרי ${Math.round(sec / 60)} דקות`;
+  return `התשובה הגיעה אחרי ${duration(replyMs)}`;
+}
+
+/**
+ * The slow reply's detail line (#1065): when the customer saw the start of
+ * the answer, and when it was complete — or only the latter when nothing
+ * streamed (replyTiming.firstTextMs is null).
+ */
+function slowDetail(replyMs, firstTextMs) {
+  const first = Number(firstTextMs);
+  return firstTextMs != null && Number.isFinite(first)
+    ? `תחילת התשובה הופיעה אחרי ${duration(first)}, והתשובה המלאה אחרי ${duration(replyMs)}`
+    : slowOutcome(replyMs);
+}
+
+/**
+ * A customer turn's handling status (#1065): its errors' groups, as decided
+ * in Admin → Errors (errorCenter.handlingOf, per occurrence). A turn is only
+ * as far along as its least-handled group: back > new > looking > handled.
+ * (Ignored groups never reach here — errorRows leaves them out.)
+ */
+const HANDLING_ORDER = ['back', 'new', 'looking', 'handled', 'ignored'];
+function handlingOfTurn(rows) {
+  const all = rows.map(r => errorCenter.handlingOf({
+    status: r.group_status, statusAt: r.group_status_at, note: r.group_note, by: r.group_status_by, at: r.created_at,
+  }));
+  return all.sort((a, b) => HANDLING_ORDER.indexOf(a.status) - HANDLING_ORDER.indexOf(b.status))[0] || null;
+}
+
+/** A problem's explanation (#1065): the kind's name and what it means, in plain words. */
+const EXPLAIN_FALLBACK = { name: 'תקלה', about: 'תקלה שהמערכת עוד לא מכירה' };
+function explanationOf(type, kind) {
+  if (type === 'no_reply') return { name: SPECIAL.noReply.name, about: SPECIAL.noReply.about };
+  if (type === 'slow_reply') return { name: SPECIAL.slowReply.name, about: SPECIAL.slowReply.about };
+  const k = registry.KINDS[kind];
+  return k ? { name: k.name, about: k.about } : EXPLAIN_FALLBACK;
 }
 
 // ─── The detail line (#1001): which part failed, and why ───────────
@@ -261,15 +327,25 @@ function checkCustomDays(from, to) {
 }
 
 /**
- * Israel midnight today, six days before and tomorrow, the server's now,
+ * "This week" (#1064, Noa): the Israel week, Sunday 00:00 to Saturday
+ * inclusive — so on a Sunday it is just today. The ONE place the week is
+ * counted: the problems page, the conversations page, their tiles and the
+ * Builder MCP all read it from here (the client only says "השבוע").
+ * `extract(dow)` is 0 on Sunday … 6 on Saturday, of the Israel day.
+ */
+const ISRAEL_DAY_SQL = `date_trunc('day', now() AT TIME ZONE '${TZ}')`;
+const WEEK_START_SQL = `((${ISRAEL_DAY_SQL} - make_interval(days => extract(dow FROM now() AT TIME ZONE '${TZ}')::int)) AT TIME ZONE '${TZ}')`;
+
+/**
+ * Israel midnight today, this week's Sunday and tomorrow, the server's now,
  * today's Israel day — and, for a custom period, Israel midnight of `from`
  * and of the day after `to`.
  */
 async function bounds(fromDay = null, toDay = null) {
   const { rows } = await db.query(
-    `SELECT (date_trunc('day', now() AT TIME ZONE '${TZ}') AT TIME ZONE '${TZ}') AS today,
-            ((date_trunc('day', now() AT TIME ZONE '${TZ}') - interval '6 days') AT TIME ZONE '${TZ}') AS week,
-            ((date_trunc('day', now() AT TIME ZONE '${TZ}') + interval '1 day') AT TIME ZONE '${TZ}') AS tomorrow,
+    `SELECT (${ISRAEL_DAY_SQL} AT TIME ZONE '${TZ}') AS today,
+            ${WEEK_START_SQL} AS week,
+            ((${ISRAEL_DAY_SQL} + interval '1 day') AT TIME ZONE '${TZ}') AS tomorrow,
             to_char(now() AT TIME ZONE '${TZ}', 'YYYY-MM-DD') AS today_day,
             ($1::date::timestamp AT TIME ZONE '${TZ}') AS custom_from,
             (($2::date + 1)::timestamp AT TIME ZONE '${TZ}') AS custom_to,
@@ -285,16 +361,17 @@ async function bounds(fromDay = null, toDay = null) {
   };
 }
 
-/** Builder agents' display names (active version), optionally one slug. */
+/** Builder agents' display names (active version), optionally one slug — and which are test agents (#1064). */
 async function agentNames(slug) {
   const { rows } = await db.query(
-    `SELECT a.slug, COALESCE(NULLIF(v.body->>'name', ''), a.slug) AS name, a.archived_at
+    `SELECT a.slug, COALESCE(NULLIF(v.body->>'name', ''), a.slug) AS name, a.archived_at,
+            a.id IN (${TEST_AGENT_IDS_SQL}) AS for_tests
        FROM builder_agents a
        LEFT JOIN builder_agent_versions v ON v.id = a.active_version_id
       WHERE ($1::text IS NULL OR a.slug = $1)`,
     [slug || null],
   );
-  return rows.map(r => ({ slug: r.slug, name: r.name, archived: !!r.archived_at }));
+  return rows.map(r => ({ slug: r.slug, name: r.name, archived: !!r.archived_at, test: !!r.for_tests }));
 }
 
 /** Does this agent exist in the Builder? */
@@ -302,16 +379,31 @@ async function agentExists(slug) {
   return (await agentNames(slug)).length > 0;
 }
 
+/**
+ * #1064: the every-agent view (no slug) leaves test agents out — their
+ * errors, conversations and counts — so its tiles, rows and agents table
+ * add up. One agent's own page (a slug) still reads everything of it.
+ * A row with no agent (a server error) stays.
+ * @param {string} col       the row's agent slug column
+ * @param {string} slugParam the query's slug placeholder ($n; NULL = every agent)
+ */
+function realAgentsOnly(col, slugParam) {
+  return `AND (${slugParam}::text IS NOT NULL OR ${col} IS NULL
+             OR ${col} NOT IN (SELECT ta.slug FROM builder_agents ta WHERE ta.id IN (${TEST_AGENT_IDS_SQL})))`;
+}
+
 async function errorRows(from, to, slug, conversationId = null) {
   const { rows } = await db.query(
     `SELECT e.agent_slug, e.conversation_id, e.message_id, e.area, e.kind, e.created_at,
             e.detail->'addon'->>'label' AS addon_label,
             e.detail->'trigger'->>'name' AS trigger_name,
-            e.detail->>'errorCode' AS error_code
+            e.detail->>'errorCode' AS error_code,
+            g.status AS group_status, g.status_at AS group_status_at, g.note AS group_note, g.status_by AS group_status_by
        FROM error_events e
        LEFT JOIN error_groups g ON g.agent_slug = e.agent_slug AND g.fingerprint = e.fingerprint
       WHERE e.source = 'customer' AND e.created_at >= $1 AND e.created_at < $3
         AND ($2::text IS NULL OR e.agent_slug = $2)
+        ${realAgentsOnly('e.agent_slug', '$2')}
         AND ($4::int IS NULL OR e.conversation_id = $4)
         AND g.status IS DISTINCT FROM 'ignored'
       ORDER BY e.created_at DESC
@@ -336,6 +428,7 @@ async function noReplyRows(from, to, slug, conversationId = null) {
         AND c.last_user_message_at >= $1 AND c.last_user_message_at < $4
         AND c.last_user_message_at < now() - make_interval(mins => $3)
         AND ($2::text IS NULL OR a.url_slug = $2)
+        ${realAgentsOnly('a.url_slug', '$2')}
         AND ($5::int IS NULL OR c.id = $5)
         AND NOT EXISTS (
           SELECT 1 FROM messages r
@@ -360,6 +453,7 @@ async function servedCounts(from, to, slug) {
       WHERE c.kind = 'user' AND c.metadata->>'kind' = 'live'
         AND c.last_user_message_at >= $1
         AND ($2::text IS NULL OR a.url_slug = $2)
+        ${realAgentsOnly('a.url_slug', '$2')}
         AND EXISTS (
           SELECT 1 FROM messages m
            WHERE m.conversation_id = c.id AND m.role = 'user' AND m.created_at >= $1 AND m.created_at < $3
@@ -391,6 +485,7 @@ async function conversationRows(from, to, slug) {
       WHERE c.kind = 'user' AND c.metadata->>'kind' = 'live'
         AND c.last_user_message_at >= $1
         AND ($2::text IS NULL OR a.url_slug = $2)
+        ${realAgentsOnly('a.url_slug', '$2')}
       ORDER BY lm.created_at DESC
       LIMIT ${CONVERSATIONS_READ}`,
     [from, slug || null, to],
@@ -462,6 +557,7 @@ async function slowReplyRows(from, to, slug, conversationId = null) {
   const { rows } = await db.query(
     `SELECT r.id AS reply_id, r.conversation_id, a.url_slug AS agent_slug,
             (r.metadata->'replyTiming'->>'replyMs')::numeric AS reply_ms,
+            (r.metadata->'replyTiming'->>'firstTextMs')::numeric AS first_text_ms,
             (r.metadata->'replyTiming'->>'receivedAt')::timestamptz AS at,
             to_char((r.metadata->'replyTiming'->>'receivedAt')::timestamptz AT TIME ZONE '${TZ}', 'YYYY-MM-DD') AS day,
             (SELECT m.content FROM messages m
@@ -473,6 +569,7 @@ async function slowReplyRows(from, to, slug, conversationId = null) {
       WHERE c.kind = 'user' AND c.metadata->>'kind' = 'live'
         AND c.last_message_at >= $1
         AND ($2::text IS NULL OR a.url_slug = $2)
+        ${realAgentsOnly('a.url_slug', '$2')}
         AND r.role = 'assistant' AND r.metadata ? 'replyTiming'
         AND (r.metadata->'replyTiming'->>'replyMs')::numeric > $3
         AND (r.metadata->'replyTiming'->>'receivedAt')::timestamptz >= $1
@@ -573,6 +670,8 @@ async function readProblems(slug, p, conversationId = null) {
       replyMs: null,
       ...words,
       detail: detailOf(g.lead, g.rows),
+      explanation: explanationOf('error', g.lead.kind),
+      handling: handlingOfTurn(g.rows),
     });
   }
   for (const s of silent) {
@@ -592,7 +691,9 @@ async function readProblems(slug, p, conversationId = null) {
       answered: false,
       replyMs: null,
       ...plainWords({ type: 'no_reply' }),
-      detail: null,
+      detail: SPECIAL.noReply.detail,
+      explanation: explanationOf('no_reply'),
+      handling: null,
     });
   }
   // Slow replies — the customer got an answer, late. A turn that also has an
@@ -615,7 +716,9 @@ async function readProblems(slug, p, conversationId = null) {
       answered: true,
       replyMs,
       ...plainWords({ type: 'slow_reply', replyMs, repeats: (slowPerDay.get(`${s.agent_slug}|${s.day}`) || 0) >= SLOW_REPEAT_PER_DAY }),
-      detail: null,
+      detail: slowDetail(replyMs, s.first_text_ms),
+      explanation: explanationOf('slow_reply'),
+      handling: null,
     });
   }
   all.sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
@@ -678,7 +781,7 @@ async function problemsOfConversation({ slug, conversationId, since }) {
  *
  * @param {object} a
  * @param {string|null} a.slug       one agent, or null for every agent
- * @param {'today'|'week'} [a.range] default 'today' (Israel time; week = today + 6 days before)
+ * @param {'today'|'week'} [a.range] default 'today' (Israel time; week = since this Sunday, #1064)
  * @param {string} [a.from] [a.to]   a custom period instead (#1001): Israel days
  *   "YYYY-MM-DD", inclusive, at most MAX_RANGE_DAYS, `to` not after today.
  *   Both or neither; a bad one throws BadRangeError (code 'bad_range').
@@ -688,7 +791,7 @@ async function problemsOfConversation({ slug, conversationId, since }) {
  *   custom period only those inside it).
  *   conversationCounts: the tiles, in conversations — the same numbers
  *   listConversations gives.
- *   agents: [{ slug, name, archived, conversations, problems, needsAction }] — every
+ *   agents: [{ slug, name, archived, test, conversations, problems, needsAction }] — every
  *   Builder agent in scope with its customer conversations and problems in the range.
  */
 async function listProblems({ slug = null, range = 'today', from = null, to = null } = {}) {
@@ -705,14 +808,17 @@ async function listProblems({ slug = null, range = 'today', from = null, to = nu
     if (x.action.tone === 'act') actBySlug.set(x.agentSlug, (actBySlug.get(x.agentSlug) || 0) + 1);
   }
 
-  // Every Builder agent in scope, plus any slug that only shows up in the data.
-  const agentSlugs = new Set([...names.map(n => n.slug), ...served.keys(), ...problemsBySlug.keys()]);
-  const agents = [...agentSlugs].map(s => {
-    const n = names.find(x => x.slug === s);
+  // Every Builder agent in scope (#1064: only agents — a slug that shows up
+  // in the data with no Builder agent behind it is not one). `test` = in a
+  // test domain: the page's agents list leaves it out (and with no slug its
+  // rows were never read — realAgentsOnly).
+  const agents = names.map(n => {
+    const s = n.slug;
     return {
       slug: s,
-      name: n ? n.name : s,
-      archived: n ? n.archived : false,
+      name: n.name,
+      archived: n.archived,
+      test: n.test,
       conversations: served.get(s) || 0,
       problems: problemsBySlug.get(s) || 0,
       // Rows whose chip says someone should act (contact the customer / call Shlomi).
@@ -840,8 +946,8 @@ function buildConversations(convRows, problems, nameOf) {
 }
 
 module.exports = {
-  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, BadRangeError,
+  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, explanationOf, BadRangeError,
   ACTIONS, OUTCOMES, KINDS, FALLBACK, SPECIAL, RANGES, NO_REPLY_MINUTES, SLOW_REPLY_MS, SLOW_REPEAT_PER_DAY,
   MAX_RANGE_DAYS, MAX_CONVERSATIONS, REASONS_BY_CODE, REASONS_BY_KIND,
-  _internal: { groupErrors, buildConversations },
+  _internal: { groupErrors, buildConversations, realAgentsOnly, ISRAEL_DAY_SQL, WEEK_START_SQL, TZ },
 };
