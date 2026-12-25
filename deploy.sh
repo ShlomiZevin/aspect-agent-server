@@ -57,7 +57,7 @@ case "$TARGET" in
     REGION="me-west1"
     CLOUD_SQL_INSTANCES="lybi-staging:me-west1:lybi-staging-db"
     ENV_FILE=".env.production.staging"
-    MIN_INSTANCES=1  # kept awake during Ido's gift period (Shlomi, 2026-12-19) - put back to 0 after
+    MIN_INSTANCES=0  # sleeps when idle (Ido gift period ended, Shlomi 2026-12-25)
     # Its own identity: only Cloud SQL client + logs/metrics/traces. The org does
     # not grant the default compute account anything automatically.
     SERVICE_ACCOUNT="lybi-server@lybi-staging.iam.gserviceaccount.com"
