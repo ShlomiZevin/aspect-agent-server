@@ -794,6 +794,12 @@ async function removeIfPresent(slug) {
       addonsPage.status === 200 && (addonsPage.text.match(/config\.webSearch/g) || []).length >= 2);
     check('/addons says the Talker and the Thinker search only where the prompt allows it',
       (addonsPage.text.match(/searches ONLY where this prompt allows it/g) || []).length >= 2);
+    // #1080: the Summarizer has a Domain line (the slot) apart from its Name (the label).
+    check('/addons teaches the Summarizer domain (slot) apart from its name, and the old-agent fallback',
+      addonsPage.text.includes('{{summary:DOMAIN}}') && addonsPage.text.includes('"domain": "main"')
+      && addonsPage.text.includes('summarizerName: DOMAIN') && addonsPage.text.includes('made before #1080'));
+    check('entry page says a slot is the domain, not the label (Summarizer included)',
+      doc.text.includes('{{summary:DOMAIN}}') && doc.text.includes('Renaming a label never moves a slot'));
     check('entry page opens with which environment this is', doc.text.includes('## Environments'));
     const envRes = await get('/environments');
     const envs = envRes.status === 200 ? JSON.parse(envRes.text) : null;

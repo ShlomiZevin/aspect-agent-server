@@ -3424,3 +3424,37 @@ rewrites a short briefing from the items alone. Code: `aspect-agent-server/liveD
   (staging DB; harness-served feeds and a fake model: claim, one-run-at-a-time,
   record, cut, unchanged, tick, duplicate, delete). `test-error-registry.js`
   now scans `liveData/` too.
+
+### 80. Summarizer: Name and Domain (board #1080)
+
+The Summarizer now has the same two lines as the Thinker and the KB Retriever.
+
+- **Name** (`config.name`) is only the card label; empty shows "Summarizer".
+- **Domain** (`config.domain`) is the slot it writes: `brain.summary[domain]`,
+  read downstream with `{{summary:DOMAIN}}`. A `since_summarizer` history mode
+  points at it with `summarizerName: DOMAIN`. New summarizers start with
+  `name: ""` and `domain: "main"`.
+- **Slot rule, one place per side:** `domain`, else `name`, else `main`
+  (`summarySlotOf` in `builder/plugins/summarizer/addon.summarizer.js`,
+  `summarySlot` in the client's `plugins/summarizer/summarySlot.ts`).
+  Summarizers made before #1080 have no `domain`. Their name was their slot,
+  so they keep writing and being read exactly where they were. The memory
+  write keeps its shape (`{ kind: 'summary', name: <slot>, entry }`).
+- **No data migration, on purpose.** Agent bodies are versioned and live in
+  several environments (Origin is frozen and can't be migrated). Copies,
+  folder drafts and outside AIs (MCP) bring bodies without `domain` too. So
+  the fallback is needed either way, and a migration would only add a second
+  mechanism. The same choice was made for the KB Retriever.
+- **Builder.** Renaming the Domain cascades `{{summary:OLD}}` and every
+  `since_summarizer` pointer (`useSlotRenameCascade(agentId, 'summarizer')`,
+  same hook as `kbDomain` / `thinkingDomain`). Editing the Name of an old
+  summarizer (no `domain` yet) first pins `domain` to its current slot, so a
+  label edit never moves the slot. The `%` picker and the History dropdown
+  list summarizers by slot.
+- **MCP:** `/addons` (descriptor `purpose` + `defaultConfig`), the types file,
+  `promptPlaceholders.json` (`{{summary:DOMAIN}}`) and a line in the entry
+  page's "Things that are easy to get wrong".
+- **Battery:** `scripts/test-summarizer-domain.js` (offline, PGlite, real turns: the slot rule, an
+  old summarizer unchanged, a new one on its own domain read downstream). `--dump <folder>` prints
+  what an agent's summarizer writes and the next steps read on that folder's code; master and this
+  change print the same for an old summarizer.
