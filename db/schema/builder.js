@@ -19,7 +19,7 @@
  * model rationale.
  */
 
-const { pgTable, text, varchar, jsonb, timestamp, integer, serial, uniqueIndex, index, primaryKey } = require('drizzle-orm/pg-core');
+const { pgTable, text, varchar, jsonb, timestamp, integer, serial, boolean, uniqueIndex, index, primaryKey } = require('drizzle-orm/pg-core');
 
 // Top-level project. Just metadata; no JSON body (project-level
 // fields are stable for now: name + spec).
@@ -46,6 +46,9 @@ const builderWorkspaces = pgTable('builder_workspaces', {
   // Typed folder: 'domain' (top-level org, holds projects) or 'project'
   // (leaf folder that holds agents). Agents may still live anywhere.
   kind:         varchar('kind', { length: 20 }),
+  // A domain that holds test agents (#1064, migration 084): its agents, at
+  // any depth, are left out of the management center's agent lists.
+  forTests:     boolean('for_tests').notNull().default(false),
   createdAt:    timestamp('created_at').defaultNow().notNull(),
   updatedAt:    timestamp('updated_at').defaultNow().notNull(),
 }, t => ({

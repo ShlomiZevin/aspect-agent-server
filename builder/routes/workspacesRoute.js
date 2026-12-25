@@ -8,6 +8,7 @@
  *   GET    /                         → list all workspaces (with parentId)
  *   POST   /                         → create { id, ownerUserId?, name, parentId? }
  *   PATCH  /:id                      → { name? } rename · { parentId? } move
+ *                                      · { forTests: bool } a domain holds test agents (#1064)
  *   DELETE /:id?cascade=orphan|hard
  *           orphan (default) → direct contents move up one level
  *           hard             → folder + all sub-folders + their agents deleted
@@ -51,9 +52,12 @@ router.patch('/:id', async (req, res) => {
     if (Object.prototype.hasOwnProperty.call(body, 'parentId')) {
       await workspaces.moveWorkspace({ id, parentId: body.parentId || null });
     }
+    if (typeof body.forTests === 'boolean') {
+      await workspaces.setDomainForTests({ id, forTests: body.forTests });
+    }
     res.json({ ok: true });
   } catch (err) {
-    const status = err.code === 'bad_input' ? 400 : 500;
+    const status = err.code === 'bad_input' ? 400 : err.code === 'not_found' ? 404 : 500;
     if (status === 500) console.error('[builder] PATCH workspace failed:', err);
     res.status(status).json({ error: err.message, code: err.code });
   }

@@ -215,7 +215,11 @@ async function readFromApi(apiUrl, slug, { from } = {}) {
   const byId = new Map((ws.workspaces || []).map(w => [w.id, w]));
   const folders = [];
   for (let w = byId.get(listed.workspaceId); w && !folders.some(f => f.id === w.id); w = byId.get(w.parentId)) {
-    folders.unshift({ id: w.id, name: w.name || '', parent_id: w.parentId || null, kind: w.kind || null, created_at: asDate(w.createdAt) });
+    folders.unshift({
+      id: w.id, name: w.name || '', parent_id: w.parentId || null, kind: w.kind || null, created_at: asDate(w.createdAt),
+      // A test domain (#1064) stays one in a mirrored copy — the database reader's SELECT * carries it too.
+      ...(typeof w.forTests === 'boolean' ? { for_tests: w.forTests } : {}),
+    });
   }
 
   const agent = {

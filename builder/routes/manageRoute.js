@@ -12,7 +12,8 @@
  * 'signed_out' without a valid one) AND a grant in `manage_access` (403
  * code 'no_access'), re-read on every request:
  *   GET /api/manage/me
- *       { email, name, picture, all, agents: [{ slug, name, archived }] }
+ *       { email, name, picture, all, agents: [{ slug, name, archived, test }] }
+ *       (test = in a test domain, #1064: left out of the agent lists, still openable)
  *   GET /api/manage/agents/:slug/customer-problems?range=today|week  (or ?from=YYYY-MM-DD&to=YYYY-MM-DD)
  *       one agent's customer-chat problems of the period
  *       (403 'no_agent_access' if not theirs; 400 'bad_range' for a bad period)
@@ -60,6 +61,9 @@
  *          (builder/services/manageTeam.js)
  *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
  *                                                where it shows, its alert setting, 30-day counts
+ *   GET    /api/manage/error-center/kinds/:kind/cases   the cases behind a kind's count (#1065): every time
+ *                                                it happened in 30 days, newest first (at most 100) — agent,
+ *                                                where, which part and why, handling status (400 'unknown_kind')
  *   PUT    /api/manage/error-center/kinds/:kind  { recipients?: [email], minSeverity?: critical|high|medium|low|off }
  *   DELETE /api/manage/error-center/kinds/:kind  back to the default (high and up, to ERROR_ALERT_EMAIL)
  *          every-agent grant only (403 'not_all'); each answers with the whole overview;
@@ -180,7 +184,7 @@ async function meOf(user) {
     name: user.name || user.email,
     picture: user.picture || null,
     all: !!user.all,
-    agents: agents.map(a => ({ slug: a.slug, name: a.name, archived: a.archived })),
+    agents: agents.map(a => ({ slug: a.slug, name: a.name, archived: a.archived, test: a.test })),
   };
 }
 
@@ -456,6 +460,17 @@ router.get('/error-center', requireAll, async (req, res) => {
   }
 });
 
+// The cases behind one kind's count (#1065) — the window a click on a kind opens.
+router.get('/error-center/kinds/:kind/cases', requireAll, async (req, res) => {
+  try {
+    const data = await errorCenterOverview.kindCases(String(req.params.kind));
+    if (!data) return res.status(400).json({ error: `Unknown kind "${req.params.kind}"`, code: 'unknown_kind' });
+    res.json(data);
+  } catch (err) {
+    alertFail(res, err, 'read the cases');
+  }
+});
+
 router.put('/error-center/kinds/:kind', requireAll, async (req, res) => {
   try {
     const b = req.body || {};
@@ -643,29 +658,17 @@ router.post('/whatsapp/numbers/:phoneNumberId/disconnect', requireAll, async (re
 const llmUsage = require('../services/llmUsageReport');
 const modelSpend = require('../services/modelSpend');
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const israelDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' });
-const dayBefore = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) - n * 86400000).toISOString().slice(0, 10);
-
-/** The page's period as Israel days { from, to } — today, this week (today + 6 before) or ?from=&to=. */
-function daysOf(req) {
-  const p = periodOf(req);
-  const today = israelDay.format(new Date());
-  if (p.range === 'today') return { from: today, to: today };
-  if (p.range === 'week') return { from: dayBefore(today, 6), to: today };
-  const { from, to } = p;
-  if (!DAY_RE.test(from || '') || !DAY_RE.test(to || '')) throw new customerProblems.BadRangeError('from and to must be days, YYYY-MM-DD');
-  if (from > to) throw new customerProblems.BadRangeError('from is after to');
-  if ((Date.parse(to) - Date.parse(from)) / 86400000 + 1 > customerProblems.MAX_RANGE_DAYS) {
-    throw new customerProblems.BadRangeError(`at most ${customerProblems.MAX_RANGE_DAYS} days`);
-  }
-  return { from, to };
-}
+/**
+ * The page's period as Israel days { from, to } — today, this week (the Israel
+ * week, since Sunday — #1064) or ?from=&to=: customerProblems.periodDays, the
+ * one place every page's period comes from. BadRangeError on a bad period.
+ */
+const daysOf = req => customerProblems.periodDays(periodOf(req));
 
 /** llmUsageReport's period: 'today' or 'YYYY-MM-DD~YYYY-MM-DD' (Israel days). */
-function usagePeriodOf(req) {
+async function usagePeriodOf(req) {
   if (periodOf(req).range === 'today') return 'today';
-  const { from, to } = daysOf(req);
+  const { from, to } = await daysOf(req);
   return `${from}~${to}`;
 }
 
@@ -679,7 +682,7 @@ router.get('/agents/:slug/model-usage', requireAgentAccess, async (req, res) => 
   try {
     const out = await llmUsage.report({
       agentSlug: String(req.params.slug),
-      period: usagePeriodOf(req),
+      period: await usagePeriodOf(req),
       ...usageFilters(req.query),
       view: req.query.view === 'conversations' ? 'conversations' : 'runs',
       offset: req.query.offset,
@@ -698,7 +701,7 @@ router.get('/agents/:slug/model-usage/conversation', requireAgentAccess, async (
     const out = await llmUsage.conversationDetail({
       agentSlug: String(req.params.slug),
       conversation: String(req.query.id),
-      period: usagePeriodOf(req),
+      period: await usagePeriodOf(req),
       ...usageFilters(req.query),
     });
     if (!out) return res.status(404).json({ error: `No agent "${req.params.slug}".`, code: 'no_agent' });
@@ -711,7 +714,7 @@ router.get('/agents/:slug/model-usage/conversation', requireAgentAccess, async (
 router.get('/model-usage', requireAll, async (req, res) => {
   try {
     const agents = await manageAccess.agentsFor(req.manageUser);
-    const out = await llmUsage.overview({ period: usagePeriodOf(req), agents: agents.map(a => ({ slug: a.slug, name: a.name })) });
+    const out = await llmUsage.overview({ period: await usagePeriodOf(req), agents: agents.map(a => ({ slug: a.slug, name: a.name })) });
     res.json({ scope: 'all', checkedAt: new Date().toISOString(), ...out });
   } catch (err) {
     fail(res, err, 'all model usage');
@@ -720,7 +723,7 @@ router.get('/model-usage', requireAll, async (req, res) => {
 
 router.get('/billing', requireAll, async (req, res) => {
   try {
-    const { from, to } = daysOf(req);
+    const { from, to } = await daysOf(req);
     res.json(await modelSpend.report({ fromDay: from, toDay: to }));
   } catch (err) {
     if (err instanceof modelSpend.BadSpendPeriodError) return res.status(400).json({ error: err.message, code: err.code });

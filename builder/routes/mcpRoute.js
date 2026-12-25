@@ -67,6 +67,7 @@ const loadTests = require('../services/loadTests');
 const errorCenter = require('../services/errorCenter');
 const customerProblems = require('../services/customerProblems');
 const manageAccess = require('../services/manageAccess');
+const builderWorkspaces = require('../services/builderWorkspaces');
 const manageUsers = require('../services/manageUsers');
 const { publicBaseOf } = require('./publicBase');
 const modelsService = require('../../services/models.service');
@@ -1030,6 +1031,7 @@ was marked handled.
 | To | Call |
 |---|---|
 | See every kind: severity, where it shows, the email setting, this month's count | \`GET ${base}/error-center\` |
+| The cases behind one kind's count — every time it happened this month (newest 100), in which agent, where (a real / test customer conversation, the Builder's test chat, a simulation), which part failed and why, and its handling status | \`GET ${base}/error-center/kinds/<kind>/cases\` |
 | Change one kind's setting (only what you send changes) | \`POST ${base}/error-center/kinds/<kind> { "recipients": ["noa@lybi.ai"], "minSeverity": "medium" }\` — \`minSeverity\` is one of critical, high, medium, low, off (never) |
 | Put one kind back to the default (high and up, to the default recipient) | \`POST ${base}/error-center/kinds/<kind> { "reset": true }\` |
 
@@ -1044,7 +1046,7 @@ person who is not technical, read this instead of the error list:
 
 | To see | Fetch |
 |---|---|
-| The agent's customer-chat problems, newest first — what happened in one plain Hebrew sentence, which part failed and why (the add-on's name), what to do ("כדאי לפנות ללקוח", "פנו לשלומי", "תוקן אוטומטית"), how it ended, and the customer's last message | \`${base}/agents/<slug>/customer-problems\` — optional \`?range=week\` (default \`today\`, Israel time) or a period \`?from=2026-11-01&to=2026-11-15\` (Israel days, inclusive, up to 92 days) |
+| The agent's customer-chat problems, newest first — what happened in one plain Hebrew sentence, which part failed and why (the add-on's name), what this kind of problem means, its handling status (as decided in Admin → Errors), what to do ("כדאי לפנות ללקוח", "פנו לשלומי", "תוקן אוטומטית"), how it ended, and the customer's last message | \`${base}/agents/<slug>/customer-problems\` — optional \`?range=week\` (this Israel week, since Sunday; default \`today\`, Israel time) or a period \`?from=2026-11-01&to=2026-11-15\` (Israel days, inclusive, up to 92 days) |
 | Every customer conversation of a period, newest first: customer, real / test, its channel (WhatsApp, the site, voice), last customer message, and its status (ok / a problem, nothing to do / needs someone to act) with the problem's plain words | \`${base}/agents/<slug>/customer-conversations\` — same \`?range=week\` / \`?from=&to=\` as customer-problems; optional \`&status=act\` (or \`info\`, \`ok\`, \`problem\`) |
 
 Only the outside customer chat — never the Builder's test chat or
@@ -1103,6 +1105,23 @@ Builder and every-agent switches on the management center's "צוות" page
 (\`/lybi/manage/all/team\`); per-agent grants are added by the Lybi team. When
 someone says "I can't get in to the management center", read this first: it
 is usually a different Google address from the one that was granted.
+
+**Test agents — left out of the management center's agent lists**
+
+A Builder domain (a top-level folder on the Builder home) can be marked as
+holding test agents. Every agent inside it, at any depth, is a test agent:
+the management center lists only the other agents (the agents table, the
+agent picker, adding a user), and its "all agents" view leaves their
+problems and conversations out, so its counts add up. A test agent's own
+page (and \`/agents/<slug>/customer-problems\` here) still shows everything
+of it; it still exists, runs and opens by its address. Put a new test agent in a test domain.
+
+| To | Call |
+|---|---|
+| See every domain, whether it holds test agents, and the agents in it | \`GET ${base}/test-domains\` |
+| Mark a domain as holding test agents, or not | \`POST ${base}/test-domains/<domain id> { "forTests": true }\` |
+
+The same switch as a domain's ⋯ menu on the Builder home ("Test domain").
 
 **Live data — what is happening now, brought into the agent**
 
@@ -3714,7 +3733,7 @@ router.get('/agents/:slug/customer-problems', async (req, res) => {
     const range = data.range;
     const me = data.agents.find(a => a.slug === slug) || { conversations: 0 };
     const when = range === 'custom' ? `${data.fromDay} to ${data.toDay} (Israel days, inclusive)`
-      : range === 'week' ? 'this week (today and the 6 days before, Israel time)' : 'today (since 00:00 Israel time)';
+      : range === 'week' ? 'this week (since Sunday 00:00 Israel time — the Israel week, Sunday to Saturday)' : 'today (since 00:00 Israel time)';
     const env = environments.currentEnvironment(urls(req).origin);
     const page = `${env ? env.app : '<the Lybi site>'}/lybi/manage/${encodeURIComponent(slug)}`;
     const head = [
@@ -3733,6 +3752,8 @@ router.get('/agents/:slug/customer-problems', async (req, res) => {
       `- ${p.at} · ${p.isNew ? 'NEW · ' : ''}${p.conversationId ? `conversation ${p.conversationId}` : 'no conversation'}${p.customerName ? ` · customer: ${p.customerName}` : ''}${p.audience ? ` · ${p.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''}${p.replyMs ? ` · reply took ${Math.round(p.replyMs / 1000)} s` : ''}`,
       `  what happened: ${p.title}`,
       ...(p.detail ? [`  which part and why: ${p.detail}`] : []),
+      ...(p.explanation ? [`  what it means: ${p.explanation.name} — ${p.explanation.about}`] : []),
+      `  handling: ${p.handling ? `${p.handling.name} (${p.handling.status})${p.handling.by ? ` · by ${p.handling.by}` : ''}${p.handling.note ? ` · note: ${p.handling.note}` : ''}` : '— (not an Error Center error, so nobody tracks its handling)'}`,
       `  what to do: ${p.action.text}`,
       `  how it ended: ${p.outcome}`,
       ...(p.lastCustomerMessage ? [`  the customer's last message: "${p.lastCustomerMessage}"`] : []),
@@ -3767,7 +3788,7 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
     const byId = new Map(data.problems.map(p => [p.id, p]));
     const k = data.conversationCounts;
     const when = data.range === 'custom' ? `${data.fromDay} to ${data.toDay} (Israel days, inclusive)`
-      : data.range === 'week' ? 'this week (today and the 6 days before, Israel time)' : 'today (since 00:00 Israel time)';
+      : data.range === 'week' ? 'this week (since Sunday 00:00 Israel time — the Israel week, Sunday to Saturday)' : 'today (since 00:00 Israel time)';
     const env = environments.currentEnvironment(urls(req).origin);
     const page = `${env ? env.app : '<the Lybi site>'}/lybi/manage/${encodeURIComponent(slug)}/conversations`;
     const head = [
@@ -3783,7 +3804,13 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
       const lead = c.problemIds.length ? byId.get(c.problemIds[0]) : null;
       return [
         `- ${c.at} · ${c.conversationId ? `conversation ${c.conversationId}` : 'no conversation'}${c.channel ? ` · ${CUSTOMER_CHANNEL_WORDS[c.channel] || c.channel}` : ''}${c.customerName ? ` · customer: ${c.customerName}` : ''}${c.audience ? ` · ${c.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''} · ${STATUS[c.status]}${c.problemIds.length > 1 ? ` · ${c.problemIds.length} problems` : ''}`,
-        ...(lead ? [`  what happened: ${lead.title}`, ...(lead.detail ? [`  which part and why: ${lead.detail}`] : []), `  what to do: ${lead.action.text}`] : []),
+        ...(lead ? [
+          `  what happened: ${lead.title}`,
+          ...(lead.detail ? [`  which part and why: ${lead.detail}`] : []),
+          ...(lead.explanation ? [`  what it means: ${lead.explanation.name} — ${lead.explanation.about}`] : []),
+          ...(lead.handling ? [`  handling: ${lead.handling.name} (${lead.handling.status})`] : []),
+          `  what to do: ${lead.action.text}`,
+        ] : []),
         ...(c.lastCustomerMessage ? [`  the customer's last message: "${c.lastCustomerMessage}"`] : []),
         ...(c.conversationId ? [`  read it: ${urls(req).base}/conversations/${c.conversationId}`] : []),
       ].join('\n');
@@ -3885,6 +3912,49 @@ function ruleLine(r) {
   const who = r.kind === 'domain' ? `every address @${r.value} (its Google Workspace)` : r.value;
   return `- ${who}${r.note ? ` · ${r.note}` : ''}${r.grantedBy ? ` · granted by ${r.grantedBy}` : ''}${r.createdAt ? ` · since ${r.createdAt.slice(0, 10)}` : ''}`;
 }
+
+// ─── Test domains (#1064) ──────────────────────────────────────────
+// A Builder domain marked as holding test agents: its agents, at any depth,
+// are left out of the management center's agent lists. The same switch as
+// the Builder home's domain menu (builderWorkspaces.setDomainForTests).
+
+async function testDomainsText() {
+  const domains = await builderWorkspaces.listDomainsWithAgents();
+  const tests = domains.filter(d => d.forTests).reduce((n, d) => n + d.agents.length, 0);
+  return [
+    '# Test domains',
+    '',
+    `Agents in a domain marked for tests are left out of the management center's agent lists. Test agents now: ${tests}.`,
+    '',
+    ...domains.map(d => {
+      const names = d.agents.map(a => `${a.name} (${a.slug})${a.archived ? ' · archived' : ''}`);
+      return `- ${d.name} — id \`${d.id}\` · ${d.forTests ? 'TEST DOMAIN' : 'regular'} · ${names.length} agent(s)${names.length ? `: ${names.join(', ')}` : ''}`;
+    }),
+    ...(domains.length ? [] : ['No domains yet.']),
+    '',
+    'Change one: POST <this address>/<domain id> { "forTests": true | false }',
+  ].join('\n');
+}
+
+router.get('/test-domains', async (_req, res) => {
+  try { sendText(res, await testDomainsText()); } catch (err) {
+    console.error('[builder-mcp] test domains failed:', safeError(err));
+    res.status(500).type('text/plain').send('Could not read the domains.');
+  }
+});
+
+router.post('/test-domains/:id', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (typeof b.forTests !== 'boolean') return res.status(400).type('text/plain').send('Nothing changed. Send { "forTests": true } or { "forTests": false }.');
+    await builderWorkspaces.setDomainForTests({ id: String(req.params.id), forTests: b.forTests });
+    sendText(res, [`Saved: the domain ${b.forTests ? 'holds test agents' : 'is a regular domain'} now.`, '', await testDomainsText()].join('\n'));
+  } catch (err) {
+    if (err.code === 'not_found' || err.code === 'bad_input') return res.status(err.code === 'not_found' ? 404 : 400).type('text/plain').send(`Nothing changed — ${err.message}. The domains: GET ../test-domains`);
+    console.error('[builder-mcp] test domain change failed:', safeError(err));
+    res.status(500).type('text/plain').send('Could not change the domain.');
+  }
+});
 
 router.get('/access', async (req, res) => {
   try {
@@ -4122,6 +4192,32 @@ function errorCenterFail(res, err, what) {
 
 router.get('/error-center', async (req, res) => {
   try { sendText(res, errorCenterText(urls(req).base, await errorCenterOverview.overview())); } catch (err) { errorCenterFail(res, err, 'read the error center'); }
+});
+
+// The cases behind one kind's count (#1065) — the window a click on a kind
+// opens on the "מרכז התקלות" page: errorCenterOverview.kindCases.
+router.get('/error-center/kinds/:kind/cases', async (req, res) => {
+  try {
+    const data = await errorCenterOverview.kindCases(String(req.params.kind));
+    if (!data) return res.status(404).type('text/plain').send(`No kind "${req.params.kind}". The kinds: ${urls(req).base}/error-center`);
+    const base = urls(req).base;
+    const where = c => (c.source === 'customer' ? `customer conversation (${c.audience === 'real' ? 'REAL customer' : 'TEST'})`
+      : c.source === 'builder' ? 'the Builder\'s test chat' : c.source === 'simulation' ? 'a simulation' : 'no conversation');
+    const line = c => [
+      `- ${c.at} · ${c.agentName ? `${c.agentName} (${c.agentSlug})` : 'no agent (the server)'} · ${where(c)}${c.conversationId ? ` · conversation ${c.conversationId}` : ''}`,
+      `  which part and why: ${c.detail}`,
+      `  handling: ${c.handling.name} (${c.handling.status})${c.handling.by ? ` · by ${c.handling.by}` : ''}${c.handling.note ? ` · note: ${c.handling.note}` : ''}`,
+      ...(c.conversationId ? [`  read it: ${base}/conversations/${c.conversationId}`] : []),
+    ].join('\n');
+    sendText(res, [
+      `# ${data.kind.label} — \`${data.kind.id}\`: the cases of the last ${data.days} days`,
+      `${data.kind.name} — ${data.kind.about}`,
+      `${data.total} in all${data.total > data.cases.length ? `, the newest ${data.cases.length} below` : ''}. The Hebrew lines are the management center's own words (the "מרכז התקלות" page, a click on the kind) — quote them as they are.`,
+      'Handling = what was decided about the error\'s group in Admin → Errors: לא טופל (new) · בטיפול (looking at it) · טופל (handled before this case) · חזר אחרי טיפול (it happened again after it was marked handled) · לא מטפלים (ignored).',
+      '',
+      ...(data.cases.length ? data.cases.map(line) : ['It did not happen in this period.']),
+    ].join('\n'));
+  } catch (err) { errorCenterFail(res, err, 'read the cases'); }
 });
 
 router.post('/error-center/kinds/:kind', async (req, res) => {

@@ -2414,9 +2414,10 @@ customer's super user). Hebrew, RTL. v1 has one page.
   every agent; 2+ agents → a dropdown of theirs (no "all"); one agent → just
   its name. `/lybi/manage/all` for anyone else redirects to their agent; another
   agent's address says "אין גישה לסוכן הזה".
-- **The page "תקלות בשיחות עם לקוחות":** the customer chat only (Error Center
+- **The page "תקלות בשיחות"** (was "תקלות בשיחות עם לקוחות" until #1064)**:** the customer chat only (Error Center
   `source = customer`; groups marked Ignored in Admin → Errors left out),
-  newest first, Today / This week (Israel time), "N חדשות" = problems in the
+  newest first, Today / This week (Israel time; the week = since Sunday 00:00,
+  #1064), "N חדשות" = problems in the
   last 24 h (no read-tracking). Each row: when, agent, customer, what
   happened in one plain sentence, a "what to do" chip (pink: contact the
   customer / call Shlomi; green: "fixed automatically – nothing to do" /
@@ -2823,7 +2824,7 @@ with the existing suspension (#909): can't chat, nothing deleted.
 
 ### 66. Management center — a date range, the "שיחות" page, and what failed (task #1001)
 
-Noa's four asks on the problems page ("תקלות בשיחות עם לקוחות", #985): a date
+Noa's four asks on the problems page ("תקלות בשיחות עם לקוחות", now "תקלות בשיחות", #985): a date
 range, all conversations (not only errors), a tile opens its conversations,
 and every error says what happened.
 
@@ -3566,3 +3567,64 @@ The Summarizer now has the same two lines as the Thinker and the KB Retriever.
   `…/conversations/:id/reader`, `…/runs/:runId`, `GET /api/manage/conversation-list`.
   Turn grouping shared with Admin: `src/builder/conversationTurns.ts`.
 - **Tests:** `node scripts/test-conversation-reader.js` (offline, PGlite).
+
+### 84. Management center — the Israel week, only real agents, and the details of every error (board #1064, #1065)
+
+Noa's asks from #1052–#1054 (her table, #1063).
+
+- **The page is "תקלות בשיחות"** (was "…עם לקוחות"): `src/manage/copy.ts`
+  `problemsMenu` — the menu and the page title read it.
+- **"השבוע" = the Israel week, Sunday to Saturday.** One place:
+  `customerProblems.bounds()` — `WEEK_START_SQL` = Sunday 00:00
+  Asia/Jerusalem of the current week (not "the last 7 days"). Every page that
+  says "השבוע" (problems, conversations, the agents table) and the MCP's
+  `range=week` read it; the pages that count by day (model usage, the bill —
+  #81) take their days from `customerProblems.periodDays`, the same bounds.
+  Test: the real SQL on PGlite at fixed times (Friday, Saturday night,
+  Sunday 00:30, summer time).
+- **Only real agents in the lists.** The extra entries were test agents
+  (Shlomi's experiments — nothing in their data tells them apart) and, in the
+  agents table, slugs that only had error/conversation rows and no Builder
+  agent. Rule: a **test domain**. `builder_workspaces.for_tests` (migration
+  `084_test_domains.sql`, domains only — set on the Builder home: a domain's ⋯
+  menu → "Test domain", a "Tests" chip on the tile; `PATCH
+  /api/builder/workspaces/:id { forTests }`; MCP `GET /test-domains`, `POST
+  /test-domains/<id>`). Every agent inside it at any depth is a test agent —
+  `builderWorkspaces.TEST_AGENT_IDS_SQL` (the folder chain, recursive). The
+  agent reads (`manageAccess.agentsById` → `/me`, `customerProblems`'s agents
+  list) carry `test`; the agent menu, the agents table and the add-user modal
+  leave them out (the agent you are on always stays), and the every-agent
+  view reads none of their problems or conversations
+  (`customerProblems.realAgentsOnly`; the conversations page's list too —
+  `conversationReader.listPage({ realAgentsOnly })`, Admin unchanged), so its
+  tiles, rows and agents table add up; a test agent's own page still shows
+  all of it. Model usage and the bill keep every agent (real money). The agents table
+  lists Builder agents only. A test agent still runs and opens by its address.
+  The error center (Lybi team) keeps every agent's errors.
+- **Every problem says what it means and where its handling stands** (#1065).
+  `explanation` = the registry's kind `name` + `about` (no-reply / slow-reply
+  have their own in `SPECIAL`); `handling` = its error group's decision from
+  Admin → Errors (`error_groups.status`, read in the same query —
+  `errorCenter.handlingOf`): לא טופל / בטיפול / טופל / לא מטפלים, and **חזר
+  אחרי טיפול** (`back`) when it happened after it was marked handled. A turn
+  with several errors shows its least-handled one. No/slow reply have no group
+  → "—". The words: `errorRegistry.STATUS_NAMES`. Shown as two columns ("מה זה
+  אומר", "סטטוס טיפול") on the problems and conversations pages and in the
+  conversation window. The handling is read-only here; it is set in Admin →
+  Errors. No-reply and slow-reply rows got their own detail line (where it
+  stopped / when the answer began and when it was whole).
+- **The error center: a kind opens its cases.** On "מרכז התקלות" the kind's
+  name or count opens a window (`KindCasesModal`): every time it happened in
+  the last 30 days, newest first (at most 100, the total says how many):
+  when, agent, where (real customer / test conversation / the Builder's test
+  chat / a simulation), which part and why (`customerProblems.detailOf`, the
+  same line as the problems page), the handling status, and the conversation
+  (a customer one opens in the conversation window, a Builder one in the
+  Builder). `errorCenter.listKindCases` → `errorCenterOverview.kindCases`;
+  `GET /api/manage/error-center/kinds/:kind/cases` (every-agent grant only);
+  MCP `GET /error-center/kinds/<kind>/cases`.
+- **Batteries:** `test-customer-problems.js` (the week on PGlite, the test
+  domains' SQL + migration 084, explanation, handling incl. back, the
+  agents' test mark, the MCP lines), `test-error-registry.js` (the statuses,
+  the cases on PGlite through both doors, MCP `/test-domains`),
+  `test-manage-access.js` (`/me` carries `test`).

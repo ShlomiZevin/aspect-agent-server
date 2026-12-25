@@ -116,7 +116,9 @@ async function fresh() {
   const schema = require('../db/schema');
   for (const k of ['agents', 'users', 'conversations', 'messages', 'addonRuns']) await E.query(ddlOf(schema[k]));
   // The Builder tables the reader joins for names, and the error center's tables (customerProblems).
-  await E.query(`CREATE TABLE builder_agents (slug text primary key, active_version_id int, archived_at timestamptz)`);
+  await E.query(`CREATE TABLE builder_agents (id text, slug text primary key, workspace_id text, active_version_id int, archived_at timestamptz)`);
+  // #1064: the Builder home's folders — a domain marked for tests holds test agents (migration 084).
+  await E.query(`CREATE TABLE builder_workspaces (id text primary key, parent_id text, kind text, name text, for_tests boolean NOT NULL DEFAULT false)`);
   await E.query(`CREATE TABLE builder_agent_versions (id serial primary key, body jsonb)`);
   await E.query(`CREATE TABLE builder_crews (id text primary key, active_version_id int)`);
   await E.query(`CREATE TABLE builder_crew_versions (id serial primary key, body jsonb)`);
@@ -130,7 +132,8 @@ async function seed() {
   const stmts = [
     `INSERT INTO agents (id, name, url_slug) VALUES (1, 'Builder — bank', 'bank'), (2, 'Builder — other', 'other'), (3, 'Old aspect', 'aspect-old')`,
     `INSERT INTO builder_agent_versions (id, body) VALUES (1, '{"name":"Bank agent"}'), (2, '{"name":"Other agent"}')`,
-    `INSERT INTO builder_agents (slug, active_version_id) VALUES ('bank', 1), ('other', 2)`,
+    `INSERT INTO builder_workspaces (id, parent_id, kind, name, for_tests) VALUES ('ws_real', NULL, 'domain', 'Banking', false), ('ws_tests', NULL, 'domain', 'Shlomi', true)`,
+    `INSERT INTO builder_agents (id, slug, workspace_id, active_version_id) VALUES ('ag_bank', 'bank', 'ws_real', 1), ('ag_other', 'other', 'ws_tests', 2)`,
     `INSERT INTO users (id, external_id, name, phone, role, source, subscription) VALUES
       (1, 'wa_972501234567', 'Maria', '972501234567', 'user', 'whatsapp', 'demo'),
       (2, 'g_noa', 'Noa', null, 'user', 'web', 'demo'),
@@ -227,14 +230,18 @@ async function main() {
 
   section('D. The management center');
   const mc = require('../builder/services/manageConversations');
-  const week = await mc.listPage({ slug: 'bank', period: { range: 'week' } });
-  check('this week includes the WhatsApp conversation, marked WhatsApp', week.conversations.some(c => c.id === 10 && c.channel === 'whatsapp'));
+  // The last 3 Israel days, inclusive (not "this week": since #1064 the week starts on Sunday, so on a Sunday it is a few hours long).
+  const ilDay = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const RECENT = { from: ilDay(new Date(Date.now() - 3 * 86400000)), to: ilDay(new Date()) };
+  const week = await mc.listPage({ slug: 'bank', period: RECENT });
+  check('the period includes the WhatsApp conversation, marked WhatsApp', week.conversations.some(c => c.id === 10 && c.channel === 'whatsapp'));
   same('a customer conversation (live, the customer wrote in the period) has its status; others have none', week.conversations.map(c => `${c.id}:${c.channel}:${c.status}`), ['12:web:ok', '10:whatsapp:info', '13:simulation:null', '16:voice:null', '11:builder:null']);
-  const slow = await mc.listPage({ slug: 'bank', period: { range: 'week' }, filter: 'slow' });
+  const slow = await mc.listPage({ slug: 'bank', period: RECENT, filter: 'slow' });
   same('the "slow" tile of the problems page', slow.conversations.map(c => `${c.id}:${c.status}`), ['10:info']);
-  same('channel filter', (await mc.listPage({ slug: 'bank', period: { range: 'week' }, channel: 'whatsapp' })).conversations.map(c => c.id), [10]);
-  const allScope = await mc.listPage({ slug: null, period: { range: 'week' } });
-  check('every agent: Builder agents only', allScope.conversations.every(c => ['bank', 'other'].includes(c.agentSlug)), allScope.conversations.map(c => c.agentSlug));
+  same('channel filter', (await mc.listPage({ slug: 'bank', period: RECENT, channel: 'whatsapp' })).conversations.map(c => c.id), [10]);
+  const allScope = await mc.listPage({ slug: null, period: RECENT });
+  check('every agent: Builder agents only, and no test agent (#1064 — "other" is in a test domain)', allScope.conversations.length > 0 && allScope.conversations.every(c => c.agentSlug === 'bank'), allScope.conversations.map(c => c.agentSlug));
+  check('…the test agent\'s own page still lists its conversation', (await mc.listPage({ slug: 'other', period: RECENT })).conversations.some(c => c.id === 14));
   const rd = await mc.readerOf({ slug: 'bank', conversationId: 10 });
   same('the reader shows the problem under its message', rd.problems.map(p => `${p.type}@${p.anchorMessageId}`), ['slow_reply@104']);
   same('the reader of another agent\'s conversation', await mc.readerOf({ slug: 'other', conversationId: 10 }), null);

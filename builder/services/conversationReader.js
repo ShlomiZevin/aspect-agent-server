@@ -91,13 +91,15 @@ const emptyCounts = () => ({
  * @param {number} [a.userId]       one owner (Admin → Users drill-down)
  * @param {number[]|null} [a.ids]   only these conversations
  * @param {boolean} [a.builderOnly] only Builder conversations (a surface tag) — V1 rows stay out
+ * @param {boolean} [a.realAgentsOnly] with no slug: leave test agents out (agents in a test domain,
+ *                                  builderWorkspaces.TEST_AGENT_IDS_SQL — the management center, #1064)
  * @param {number} [a.limit] [a.offset]
  * @returns {Promise<{ agent: object|null, total: number, counts: { bySource, byChannel }, conversations: object[] }>}
  *   counts are over every filter but `source` / `channel`.
  */
 async function listPage({
   slug = null, q = '', fromTs = null, toTs = null, source = null, channel = null,
-  userId = null, ids = null, builderOnly = false, limit = 50, offset = 0,
+  userId = null, ids = null, builderOnly = false, realAgentsOnly = false, limit = 50, offset = 0,
 } = {}) {
   let agent = null;
   if (slug) {
@@ -111,6 +113,10 @@ async function listPage({
   const w = [sql`c.kind = 'user'`];
   if (agent) w.push(sql`c.agent_id = ${agent.id}`);
   else w.push(sql`a.url_slug IN (SELECT slug FROM builder_agents)`);
+  if (!agent && realAgentsOnly) {
+    const { TEST_AGENT_IDS_SQL } = require('./builderWorkspaces');
+    w.push(sql.raw(`a.url_slug NOT IN (SELECT ta.slug FROM builder_agents ta WHERE ta.id IN (${TEST_AGENT_IDS_SQL}))`));
+  }
   if (builderOnly) w.push(sql`c.metadata->>'kind' IN ('live', 'builder-preview', 'simulation')`);
   if (userId) w.push(sql`c.user_id = ${Number(userId)}`);
   // A Postgres array literal of checked integers (drizzle would spread a JS array into a list).

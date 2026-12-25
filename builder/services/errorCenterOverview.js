@@ -9,6 +9,10 @@
  * from errorAlertSettings.js, the counts from error_events (every agent and
  * the server, the whole environment). A failed count leaves `counts` null —
  * the kinds and settings still show.
+ *
+ * kindCases (#1065): clicking a kind on the page opens the real cases
+ * behind its count (GET /api/manage/error-center/kinds/:kind/cases, MCP
+ * GET /builder/mcp/error-center/kinds/:kind/cases).
  */
 
 const db = require('../../services/db.pg');
@@ -66,4 +70,51 @@ async function overview() {
   };
 }
 
-module.exports = { overview };
+/** How many cases one read shows (the page says when there were more). */
+const MAX_CASES = 100;
+
+/**
+ * The cases behind one kind's count (#1065): every time it happened in the
+ * kept month, the whole environment, newest first (at most MAX_CASES).
+ * Each case: when, which agent, where (a customer conversation — real or
+ * test —, the Builder's test chat, a simulation, or no conversation), which
+ * part failed and why (customerProblems.detailOf — the same line as the
+ * problems page) and its handling status (errorCenter.handlingOf).
+ * The management center's error-center window and the Builder MCP read it.
+ * @param {string} kind  a registry kind id
+ * @returns {Promise<null | { kind: { id, name, about, label }, days, total, cases: object[] }>}  null = unknown kind
+ */
+async function kindCases(kind) {
+  const k = registry.kindOf(kind);
+  if (!k) return null;
+  // Loaded here: customerProblems reads the error center too.
+  const { detailOf } = require('./customerProblems');
+  const manageAccess = require('./manageAccess');
+  const [{ total, cases }, agents] = await Promise.all([
+    errorCenter.listKindCases({ kind, limit: MAX_CASES }),
+    manageAccess.agentsFor({ all: true, agentIds: [] }),
+  ]);
+  const nameOf = new Map(agents.map(a => [a.slug, a.name]));
+  const iso = v => (v instanceof Date ? v.toISOString() : v ? new Date(v).toISOString() : null);
+  return {
+    kind: { id: kind, name: k.name, about: k.about, label: k.label },
+    days: errorCenter.KEEP_DAYS,
+    total,
+    cases: cases.map(r => ({
+      id: Number(r.id),
+      at: iso(r.created_at),
+      agentSlug: r.agent_slug || null,
+      agentName: r.agent_slug ? (nameOf.get(r.agent_slug) || r.agent_slug) : null,
+      source: r.source || null,
+      // Real / test only means something in a customer conversation (#968 — no mark = test).
+      audience: r.source === 'customer' ? (r.audience === 'real' ? 'real' : 'test') : null,
+      conversationId: r.conversation_id || null,
+      detail: detailOf(r),
+      handling: errorCenter.handlingOf({
+        status: r.group_status, statusAt: r.group_status_at, note: r.group_note, by: r.group_status_by, at: r.created_at,
+      }),
+    })),
+  };
+}
+
+module.exports = { overview, kindCases, MAX_CASES };

@@ -59,7 +59,8 @@ async function listPage({ slug = null, period = {}, q = '', channel = null, filt
   const list = await reader.listPage({
     slug, q, channel, ids,
     fromTs: new Date(status.from), toTs: new Date(status.to),
-    builderOnly: true, limit: PAGE, offset: (n - 1) * PAGE,
+    // #1064: "all agents" leaves test agents out, as the problems page does.
+    builderOnly: true, realAgentsOnly: true, limit: PAGE, offset: (n - 1) * PAGE,
   });
   const leads = new Map();
   const conversations = list.conversations.map(c => {

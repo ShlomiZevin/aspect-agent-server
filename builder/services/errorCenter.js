@@ -6,6 +6,8 @@
  *   classify(err)       what kind of error it is (model rate limit, database…)
  *   listGroups(…)       the agent's errors grouped by fingerprint
  *   listOccurrences(…)  every time one group happened
+ *   listKindCases(…)    every time one kind happened, every agent (#1065)
+ *   handlingOf(…)       one occurrence's handling status, in words (#1065)
  *
  * ── The one rule ───────────────────────────────────────────────────
  *
@@ -366,7 +368,40 @@ function filterSql({ slug, kind, area, source }, params) {
   return where.join(' AND ');
 }
 
-const STATUSES = ['new', 'looking', 'handled', 'ignored'];
+// Written down once, in the error registry (#1065).
+const STATUSES = registry.STATUSES;
+
+/**
+ * The handling status of ONE occurrence (#1065 — the management center's
+ * "סטטוס טיפול"), from its group's decision row: no decision = new; a group
+ * marked Handled counts as handled for what happened up to that moment, and
+ * as `back` for what happened after it (the error came again). Looking at it
+ * and Ignored are the group's, whenever it happened.
+ * @param {{ status?: string|null, statusAt?: Date|string|null, at: Date|string }} o
+ * @returns {'new'|'back'|'looking'|'handled'|'ignored'}
+ */
+function statusOfOccurrence({ status, statusAt, at }) {
+  if (!status || !STATUSES.includes(status)) return 'new';
+  if (status === 'handled' && statusAt && new Date(at).getTime() > new Date(statusAt).getTime()) return 'back';
+  return status;
+}
+
+/**
+ * The same as a plain object for a page / the MCP: the status, its Hebrew
+ * name (errorRegistry.STATUS_NAMES), and the decision's note, who and when
+ * (null when nobody decided yet).
+ */
+function handlingOf({ status, statusAt, note, by, at }) {
+  const id = statusOfOccurrence({ status, statusAt, at });
+  const decided = !!status && STATUSES.includes(status) && status !== 'new';
+  return {
+    status: id,
+    name: registry.STATUS_NAMES[id].name,
+    note: decided && note ? String(note) : null,
+    by: decided && by ? String(by) : null,
+    at: decided && statusAt ? new Date(statusAt).toISOString() : null,
+  };
+}
 
 /**
  * The effective status of a group, in SQL: no decision yet = new; a group
@@ -648,8 +683,45 @@ async function listOccurrences({ slug, fingerprint, limit }) {
   }));
 }
 
+/**
+ * Every occurrence of one KIND in the kept month, the whole environment
+ * (every agent and the server), newest first — the error center's "the
+ * cases behind the number" (#1065, errorCenterOverview.kindCases). Each with
+ * its group's decision row, so the caller can say its handling status, and
+ * what names the part that failed (add-on / trigger / error code). `total`
+ * = every occurrence (the page's 30-day count), `cases` at most `limit`.
+ * @param {{ kind: string, limit?: number }} a
+ * @returns {Promise<{ total: number, cases: object[] }>}
+ */
+async function listKindCases({ kind, limit }) {
+  if (!KINDS.includes(kind)) return { total: 0, cases: [] };
+  const max = Math.min(Math.max(Number(limit) || 100, 1), 500);
+  const [{ rows }, { rows: n }] = await Promise.all([
+    db.query(
+      `SELECT e.id, e.agent_slug, e.conversation_id, e.message_id, e.source, e.area, e.kind, e.code, e.created_at,
+              e.detail->'addon'->>'label' AS addon_label,
+              e.detail->'trigger'->>'name' AS trigger_name,
+              e.detail->>'errorCode' AS error_code,
+              c.metadata->>'audience' AS audience,
+              s.status AS group_status, s.status_at AS group_status_at, s.note AS group_note, s.status_by AS group_status_by
+         FROM error_events e
+         LEFT JOIN conversations c ON c.id = e.conversation_id
+         LEFT JOIN error_groups s ON s.agent_slug = COALESCE(e.agent_slug, '') AND s.fingerprint = e.fingerprint
+        WHERE e.kind = $1 AND e.created_at > now() - interval '${KEEP_DAYS} days'
+        ORDER BY e.created_at DESC, e.id DESC
+        LIMIT $2`,
+      [kind, max],
+    ),
+    db.query(
+      `SELECT COUNT(*)::int AS n FROM error_events WHERE kind = $1 AND created_at > now() - interval '${KEEP_DAYS} days'`,
+      [kind],
+    ),
+  ]);
+  return { total: n[0] ? n[0].n : rows.length, cases: rows };
+}
+
 module.exports = {
-  record, recordNow, swallowed, classify, listGroups, listOccurrences,
+  record, recordNow, swallowed, classify, listGroups, listOccurrences, listKindCases, statusOfOccurrence, handlingOf,
   countNew, setGroupStatus, setGroupNote, readGroupRow, countOccurrences, claimAlert, summary, groupPerDay,
   withContext, currentContext, wasRecorded, markRecorded, onWrite,
   expressCatchAll, installCrashHandlers,
