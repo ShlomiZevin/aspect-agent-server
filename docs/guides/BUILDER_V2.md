@@ -3578,8 +3578,10 @@ Noa's asks from #1052–#1054 (her table, #1063).
   `customerProblems.bounds()` — `WEEK_START_SQL` = Sunday 00:00
   Asia/Jerusalem of the current week (not "the last 7 days"). Every page that
   says "השבוע" (problems, conversations, the agents table) and the MCP's
-  `range=week` read it. Test: the real SQL on PGlite at fixed times (Friday,
-  Saturday night, Sunday 00:30, summer time).
+  `range=week` read it; the pages that count by day (model usage, the bill —
+  #81) take their days from `customerProblems.periodDays`, the same bounds.
+  Test: the real SQL on PGlite at fixed times (Friday, Saturday night,
+  Sunday 00:30, summer time).
 - **Only real agents in the lists.** The extra entries were test agents
   (Shlomi's experiments — nothing in their data tells them apart) and, in the
   agents table, slugs that only had error/conversation rows and no Builder
@@ -3593,8 +3595,10 @@ Noa's asks from #1052–#1054 (her table, #1063).
   list) carry `test`; the agent menu, the agents table and the add-user modal
   leave them out (the agent you are on always stays), and the every-agent
   view reads none of their problems or conversations
-  (`customerProblems.realAgentsOnly`), so its tiles, rows and agents table
-  add up; a test agent's own page still shows all of it. The agents table
+  (`customerProblems.realAgentsOnly`; the conversations page's list too —
+  `conversationReader.listPage({ realAgentsOnly })`, Admin unchanged), so its
+  tiles, rows and agents table add up; a test agent's own page still shows
+  all of it. Model usage and the bill keep every agent (real money). The agents table
   lists Builder agents only. A test agent still runs and opens by its address.
   The error center (Lybi team) keeps every agent's errors.
 - **Every problem says what it means and where its handling stands** (#1065).
