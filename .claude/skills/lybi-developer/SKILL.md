@@ -350,3 +350,9 @@ server, a test that calls a model, a script, or a wording consultation. Use
   services/llm.js, the conversation flow) for a channel, page or demo. Those are wrappers that call the runtime
   over HTTP (whatsappWebhook/, voiceChannel/). If something truly needs an engine change, stop and tell the team
   leader before writing it; it gets built as a configurable WYSIWYG feature, never a patch.
+- 2026-12-25 — Time-based Builder features (idle lock #1091) are tested in a real browser with no server: Vite with
+  `VITE_API_URL` at a dead port, Playwright `page.route` answering every call from fixtures (log every non-GET),
+  and `page.clock` — `setSystemTime` jumps the clock WITHOUT running timers, `fastForward` runs them once. Builder
+  auto-save is off by default (`builder:settings`), so a "no save happened" test needs a control run that does save.
+- 2026-12-25 — A shared control dropped into the live chat loses its look: `.lybi-chat button` (a plain reset) outranks a
+  single CSS-module class. Shared controls (src/voice/) carry a second class on every button (`.ctl.listen`).

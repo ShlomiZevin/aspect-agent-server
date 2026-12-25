@@ -68,6 +68,8 @@ const ROUTES = {
   'POST /api/agents/:slug/conversations/:id/messages': { bucket: 'messages', body: 'json' },
   'POST /api/finance-assistant/stream': { bucket: 'messages', body: 'json' },
   'POST /api/voice/transcribe': { bucket: 'uploads', body: 'upload' },
+  'POST /api/agents/:slug/voice/transcribe': { bucket: 'uploads', body: 'upload' },
+  'POST /api/agents/:slug/conversations/:id/messages/:messageId/speech': { bucket: 'messages', body: 'json' },
   'POST /api/chat-attachments': { bucket: 'uploads', body: null },
 };
 

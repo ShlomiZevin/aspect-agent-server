@@ -62,6 +62,10 @@ const RULES = [
   ['GET', '/api/agents/:slug/conversations/:id/messages', 'customer'],
   ['DELETE', '/api/agents/:slug/conversations/:id/messages/:messageId', 'customer'],
   ['POST', '/api/agents/:slug/conversations/:id/stop', 'customer'],
+  // Voice in the chat (#1072): "Listen" reads a saved answer of the asker's own
+  // conversation; the microphone checks the agent's published voice by itself.
+  ['POST', '/api/agents/:slug/conversations/:id/messages/:messageId/speech', 'customer'],
+  ['POST', '/api/agents/:slug/voice/transcribe', 'customer'],
   ['GET', '/api/agents/:slug/conversations/:id/live', 'customer'],
   ['GET', '/api/agents/:slug/conversations/:id/live-brain', panel('brain')],
   ['GET', '/api/agents/:slug/conversations/:id/profiler', panel('profiler')],

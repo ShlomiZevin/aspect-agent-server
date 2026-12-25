@@ -269,6 +269,8 @@ const CODES = {
   whatsapp_trigger_failed: { about: 'A trigger message could not be sent on WhatsApp (Meta refused or did not answer, or — outside the 24 hours — none of the number\'s picked templates is approved)', reason: 'שליחת הודעת טריגר לוואטסאפ נכשלה' },
   // voiceChannel/route.js: a live voice turn or a voice session on a web page failed.
   voice_failed: { about: 'A live voice conversation on a web page failed (the agent turn or the voice session)', reason: 'שיחה קולית חיה נכשלה' },
+  // builder/voice/route.js (#1072): a recorded message could not be written out, or an answer could not be read aloud, in an agent's chat.
+  chat_voice_failed: { about: 'Recording a message or reading an answer aloud failed in an agent\'s chat (speech to text or text to speech)', reason: 'הקלטה או הקראה בצ\'אט נכשלה' },
 
   // Simulations — builder/services/simulationJobs.js (also http_<status>, below)
   job_failed: { about: 'A simulated conversation failed around its turn' },

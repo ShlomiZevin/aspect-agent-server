@@ -73,6 +73,30 @@ export interface CrewDataProtection {
   detectors?: Partial<Record<DataProtectionDetectorId, boolean>>;
 }
 
+// ─── Voice in the chats (board #1072) ───────────────────────────────
+// Not live voice: turn by turn, in the agent's customer chat and Builder chat.
+// The rules (defaults, checks, the stored form) are builder/voice/voiceSettings.mjs,
+// shared by server and client. See BUILDER_V2.md (Voice in the chats).
+
+/**
+ * Agent-level voice — `AgentBody.voice`. Absent = off (empty == absent, so
+ * agents saved before #1072 never look dirty).
+ */
+export interface VoiceSettings {
+  /** Master switch. Off (or absent) = no microphone, no "Listen". */
+  enabled: boolean;
+  /** The microphone in the message box: a recording is written out and sent as the person's message. Absent = on. */
+  record?: boolean;
+  /** "Listen" on every answer of the agent: the saved answer read aloud. Absent = on. */
+  readAloud?: boolean;
+  /** ElevenLabs voice id. Absent = Danit (a native Hebrew voice). */
+  voiceId?: string;
+  /** 'he' (absent) or 'en'. */
+  language?: 'he' | 'en';
+  /** Pronunciation: written word or phrase → how the voice should get it (may carry niqqud or a Latin spelling). */
+  say?: Record<string, string>;
+}
+
 // ─── Fields (used by Field Extractor and any future addon that produces fields) ──
 
 export type FieldType = 'string' | 'int' | 'enum' | 'boolean';
@@ -1384,7 +1408,7 @@ export type AgentBody = Pick<
   'name' | 'slug' | 'spec' | 'persona' | 'defaultCrewId'
   | 'fields' | 'domains' | 'tags' | 'parameters' | 'enums'
   | 'cortex' | 'snippets' | 'personas' | 'liveBrain' | 'profiler'
-  | 'triggers' | 'crewTree' | 'modelRoute' | 'dataProtection'
+  | 'triggers' | 'crewTree' | 'modelRoute' | 'dataProtection' | 'voice'
 >;
 
 /**
@@ -2018,6 +2042,13 @@ export interface AgentDoc {
    * switches (`CrewDoc.dataProtection`). See BUILDER_V2.md #62.
    */
   dataProtection?: DataProtectionSettings;
+  /**
+   * Voice in the chats (board #1072): the microphone and "Listen" on the
+   * agent's answers, the voice and its pronunciation table. Absent = off.
+   * Versioned with the body — the customer chat follows the published
+   * version, the Builder chat the working copy. See {@link VoiceSettings}.
+   */
+  voice?: VoiceSettings;
   /**
    * The crews that belong to this agent. NOT part of the agent
    * version body — crews are their own versioned entities and live
