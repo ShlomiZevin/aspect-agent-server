@@ -381,7 +381,7 @@ saved for the others unless the person passes it on.
 |---|---|
 | Every agent — names and slugs | \`${base}/agents\` |
 | One agent, full body and crews | \`${base}/agents/<slug>\` |
-| Its recent conversations | \`${base}/agents/<slug>/conversations\` |
+| Its recent conversations, newest activity first, each with its channel (WhatsApp, the customer chat on the site, voice, the Builder chat, a simulation) | \`${base}/agents/<slug>/conversations\` — optional \`?channel=whatsapp\` (or \`web\`, \`voice\`, \`builder\`, \`simulation\`), \`&limit=30\` |
 | A transcript, with what each addon did per turn | \`${base}/conversations/<id>\` |
 | One addon run in full — assembled prompt, raw and parsed output | \`${base}/runs/<id>\` |
 | **A whole conversation as JSON, for analysis** — every message, and under each reply the addon runs of that turn with their outputs and field writes. \`include=messages\` for the text only, \`include=full\` to add every assembled prompt (large). Default \`outputs\` | \`${base}/conversations/<id>/export?include=outputs\` |
@@ -1045,7 +1045,7 @@ person who is not technical, read this instead of the error list:
 | To see | Fetch |
 |---|---|
 | The agent's customer-chat problems, newest first — what happened in one plain Hebrew sentence, which part failed and why (the add-on's name), what to do ("כדאי לפנות ללקוח", "פנו לשלומי", "תוקן אוטומטית"), how it ended, and the customer's last message | \`${base}/agents/<slug>/customer-problems\` — optional \`?range=week\` (default \`today\`, Israel time) or a period \`?from=2026-11-01&to=2026-11-15\` (Israel days, inclusive, up to 92 days) |
-| Every customer conversation of a period, newest first — the management center's "שיחות" page: customer, real / test, last customer message, and its status (ok / a problem, nothing to do / needs someone to act) with the problem's plain words | \`${base}/agents/<slug>/customer-conversations\` — same \`?range=week\` / \`?from=&to=\` as customer-problems; optional \`&status=act\` (or \`info\`, \`ok\`, \`problem\`) |
+| Every customer conversation of a period, newest first: customer, real / test, its channel (WhatsApp, the site, voice), last customer message, and its status (ok / a problem, nothing to do / needs someone to act) with the problem's plain words | \`${base}/agents/<slug>/customer-conversations\` — same \`?range=week\` / \`?from=&to=\` as customer-problems; optional \`&status=act\` (or \`info\`, \`ok\`, \`problem\`) |
 
 Only the outside customer chat — never the Builder's test chat or
 simulations. One line per customer turn that went wrong, plus "no reply"
@@ -1447,6 +1447,7 @@ router.get('/agents/:slug/conversations', async (req, res) => {
     sendText(res, await alfredTools.listConversations({
       agentSlug: req.params.slug,
       limit: req.query.limit,
+      channel: req.query.channel ? String(req.query.channel) : null,
     }), 'text/plain');
   } catch (err) {
     console.error('[builder-mcp] conversations failed:', err);
@@ -3748,6 +3749,8 @@ router.get('/agents/:slug/customer-problems', async (req, res) => {
 // Same rows as the management center's conversations page
 // (/lybi/manage/<slug>/conversations): customerProblems.listConversations.
 
+const CUSTOMER_CHANNEL_WORDS = { whatsapp: 'on WhatsApp', web: 'in the site chat', voice: 'on the voice channel' };
+
 router.get('/agents/:slug/customer-conversations', async (req, res) => {
   try {
     const slug = req.params.slug;
@@ -3779,7 +3782,7 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
     const line = c => {
       const lead = c.problemIds.length ? byId.get(c.problemIds[0]) : null;
       return [
-        `- ${c.at} · ${c.conversationId ? `conversation ${c.conversationId}` : 'no conversation'}${c.customerName ? ` · customer: ${c.customerName}` : ''}${c.audience ? ` · ${c.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''} · ${STATUS[c.status]}${c.problemIds.length > 1 ? ` · ${c.problemIds.length} problems` : ''}`,
+        `- ${c.at} · ${c.conversationId ? `conversation ${c.conversationId}` : 'no conversation'}${c.channel ? ` · ${CUSTOMER_CHANNEL_WORDS[c.channel] || c.channel}` : ''}${c.customerName ? ` · customer: ${c.customerName}` : ''}${c.audience ? ` · ${c.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''} · ${STATUS[c.status]}${c.problemIds.length > 1 ? ` · ${c.problemIds.length} problems` : ''}`,
         ...(lead ? [`  what happened: ${lead.title}`, ...(lead.detail ? [`  which part and why: ${lead.detail}`] : []), `  what to do: ${lead.action.text}`] : []),
         ...(c.lastCustomerMessage ? [`  the customer's last message: "${c.lastCustomerMessage}"`] : []),
         ...(c.conversationId ? [`  read it: ${urls(req).base}/conversations/${c.conversationId}`] : []),
