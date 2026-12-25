@@ -552,8 +552,11 @@ async function lockCode() {
   T.inserts = 0;
   const start = await call('POST', C, { body: { ownerUserId: 'new-visitor', source: 'live' } });
   check('a new visitor starts a conversation', start.json?.reached === true && start.json.outsider === true && T.inserts === 1 && start.json.ownerRowId >= 100);
+  check('…their account is stamped opened by a visitor (#1067)', USERS.get('new-visitor')?.openedBy === 'visitor');
+  await call('POST', C, { token: N, body: { ownerUserId: 'builder-owner-new', source: 'live' } });
+  check('…one a Builder session opens is stamped opened by the team (#1067)', USERS.get('builder-owner-new')?.openedBy === 'team' && T.inserts === 2);
   check('…a partner that sends no source gets a live one', (await call('POST', C, { body: { ownerUserId: 'anon-1' } })).json?.body?.source === 'live');
-  check('…on an agent nobody built → 404, no user made', (await call('POST', '/api/agents/nope/conversations', { body: { ownerUserId: 'v9', source: 'live' } })).status === 404 && T.inserts === 1);
+  check('…on an agent nobody built → 404, no user made', (await call('POST', '/api/agents/nope/conversations', { body: { ownerUserId: 'v9', source: 'live' } })).status === 404 && T.inserts === 2);
   for (const bad of [{ source: 'builder' }, { source: 'builder-preview' }, { source: 'simulation' }, { source: 'live', seedMemory: [{ field: 'a', value: 1 }] }]) {
     check(`an outsider cannot start with ${JSON.stringify(bad)} → 401`, (await call('POST', C, { body: { ownerUserId: 'v8', ...bad } })).json?.code === 'sign_in_required');
   }
@@ -601,6 +604,7 @@ async function lockCode() {
   check('…and no user row was ever made by any of it', T.inserts === 0);
   check('a person of ours with no user row acts as the owner', (await call('GET', `${C}/10/memory?ownerUserId=ghost`, { token: N })).json?.ownerRowId === 2);
   check('the real createAnonymousOwner refuses account ids itself', /isAccountId\(externalId\)\) throw/.test(fs.readFileSync(path.join(ROOT, 'builder/services/conversationOwner.js'), 'utf8')));
+  check('…and keeps who opened it, once, in metadata.openedBy (#1067)', /OPENED_BY\.includes\(openedBy\) \? \{ metadata: \{ openedBy \} \}/.test(fs.readFileSync(path.join(ROOT, 'builder/services/conversationOwner.js'), 'utf8')));
   check('an existing named user still works while LYBI_ACCESS_CUSTOMER is off', (await call('GET', `${C}/14/messages?ownerUserId=manual_acme_0501234567_1`)).json?.ownerRowId === 1);
   for (const bad of ['abc', '-1', '0', '99999999999', '1e3', '%20']) {
     const r = await call('GET', `${C}/${bad}/messages`);

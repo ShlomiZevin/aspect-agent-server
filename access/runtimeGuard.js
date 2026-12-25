@@ -95,7 +95,10 @@ async function guard(req, res, next) {
         try { slug = decodeURIComponent(slug); } catch { /* as it is */ }
         // The outside world cannot make users (and agent rows) for a name nobody built.
         if (outsider && !(await owner.agentExists(slug))) return res.status(404).json({ error: `No agent "${slug}"`, code: 'no_agent' });
-        req.ownerRowId = (await owner.createAnonymousOwner(claimed)).id;
+        // Who opened it (#1067): anyone the gate knows (a Builder session, a
+        // service key, our own server) is the team; nobody is a visitor.
+        const openedBy = req.access && req.access.principal && req.access.principal.kind !== 'none' ? 'team' : 'visitor';
+        req.ownerRowId = (await owner.createAnonymousOwner(claimed, { openedBy })).id;
       } else if (convId) {
         // Nobody by that id, on a conversation that exists: a person of ours
         // acts as its owner; anyone else reads what a new visitor would read

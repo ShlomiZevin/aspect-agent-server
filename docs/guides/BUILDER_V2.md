@@ -3498,3 +3498,39 @@ The Summarizer now has the same two lines as the Thinker and the KB Retriever.
   they need decisions (what a customer is, who makes the projects / workspaces)
   and a change to how the LLM services pick a key.
 - **Battery:** `scripts/test-model-spend.js` (offline: fake providers, PGlite).
+
+### 82. "משתמשי קצה" — three kinds, never marked, and the personal link (board #1067)
+
+- **Three kinds the page switches between** (Noa's #1055): **real users** (came to the
+  agent by themselves), **demo users** (we added them, e.g. for a bank) and **us and
+  simulations**. Three tiles on top (name, count, one line, a tooltip with the rule); the
+  chosen one is the table. Design: `lybi-website/art-source/ui/manage-users-1067/`.
+- **Nobody marks a kind** — `builder/services/manageUsers.js` reads it in SQL, first match:
+  - *us and simulations:* a `sim-…` id or any simulation; a browser id that also has
+    Builder test chats; `users.metadata.openedBy = 'team'`; one of the team's phones (the
+    WhatsApp page's list, `whatsappWebhook/team.js`) or a `builder_people` email;
+  - *demo:* `metadata.createdManually` (Admin → Users / the management center's Add user);
+  - *real:* `metadata.openedBy = 'visitor'`, `wa_…`, `voice_…`;
+  - anything else (a browser id from before 25.12.2026, or the lock off): us.
+- **The one stored field — `users.metadata.openedBy`** (`'team' | 'visitor'`), written once
+  by `conversationOwner.createAnonymousOwner` when the customer-chat guard
+  (`access/runtimeGuard.js`) makes an account for a browser id: a request the gate knows
+  (Builder session, service key, our server) → team; nobody → visitor. It is the only
+  moment anyone can tell. No migration (jsonb). The runtime is untouched.
+- **The "Real customer" tick is no longer on this page** (its button and
+  `POST /api/manage/agents/:slug/users/:id/real-customer` are gone). It stays in Admin →
+  Users: it is the trigger audience of new conversations (§ #968), a separate switch.
+- **Simulated people are listed** under us and simulations (their `simulation`
+  conversations count, show in the user window and open in the conversation window —
+  `manageConversation` now takes `live` + `simulation`, never Builder test chats). Each
+  kind lists its own 1,000 most recently active (`counts` keeps the full numbers), so a
+  load test never pushes real people out.
+- **Add user** always picks the agent (the page's first) and then shows the user's
+  **personal link** — the agent's `/<slug>/go` on this site, the same link Admin copies,
+  with the name and phone they sign in with (`PersonalLink`). Its box is there faded from
+  the start, so adding never resizes the window. The user window shows it again for anyone
+  added that way (`signsInAtGo`).
+- **MCP:** `/agents/<slug>/users` prints the three lists + the personal link;
+  `/agents/<slug>/users/<id>` the kind and the link. Read only.
+- **Tests:** `scripts/test-manage-access.js` (users section), `scripts/test-access-lock.js`
+  (the stamp).

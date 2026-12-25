@@ -23,13 +23,13 @@
  *   GET /api/manage/customer-problems?range=today|week (or from/to)[&agent=<slug>]
  *   GET /api/manage/conversations?range=… (or from/to)[&agent=<slug>]
  *       every agent — only for an every-agent grant (403 'not_all' otherwise)
- *   GET    /api/manage/agents/:slug/users               the agent's customer-chat users (real / test)
- *   GET    /api/manage/agents/:slug/users/:id           one user + their customer conversations
+ *   GET    /api/manage/agents/:slug/users               the agent's users, each of one kind: real / demo / internal (#1067)
+ *          + `counts` per kind
+ *   GET    /api/manage/agents/:slug/users/:id           one user + their customer (and simulated) conversations
  *   POST   /api/manage/agents/:slug/users               { name, phone, autoSuspendHours: 24|48|null } — add a user (#1002)
  *          (400 'bad_user', 409 'user_exists' — same name + phone on this agent)
  *   DELETE /api/manage/agents/:slug/users/:id/auto-suspend   turn the auto-suspend off (409 'already_suspended')
  *   POST   /api/manage/agents/:slug/users/:id/suspend        { suspended: bool }
- *   POST   /api/manage/agents/:slug/users/:id/real-customer  { real: bool }
  *   DELETE /api/manage/agents/:slug/users/:id
  *       (404 'no_user' if not a user of that agent; 409 'user_shared' when
  *       the person belongs to other agents too — the actions act on the person)
@@ -222,8 +222,9 @@ router.get('/agents/:slug/conversations/:id', requireAgentAccess, async (req, re
 });
 
 // ─── Users (tasks #999, #982, #991) ────────────────────────────────
-// builder/services/manageUsers.js: the agent's customer-chat users, real /
-// test by the "Real customer" mark (#968). The actions reuse Admin's own
+// builder/services/manageUsers.js: the agent's users, each of one kind —
+// real / demo / internal (us and simulations), decided when read (#1067), never
+// marked by hand. The actions reuse Admin's own
 // operations (services/admin.service.js) and refuse a person who belongs
 // to other agents too (409 user_shared) — suspend / delete act on the person.
 
@@ -313,15 +314,6 @@ router.post('/agents/:slug/users/:userId/suspend', requireAgentAccess, async (re
     res.json({ user });
   } catch (err) {
     userFail(res, err, 'suspend user');
-  }
-});
-
-router.post('/agents/:slug/users/:userId/real-customer', requireAgentAccess, async (req, res) => {
-  try {
-    const user = await manageUsers.setRealCustomer({ slug: req.params.slug, userId: req.params.userId, real: req.body?.real === true });
-    res.json({ user });
-  } catch (err) {
-    userFail(res, err, 'mark real customer');
   }
 });
 
