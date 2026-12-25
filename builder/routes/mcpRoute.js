@@ -77,6 +77,7 @@ const mcpTriggers = require('../services/mcpTriggers');
 const crewTree = require('../services/crewTree');
 const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
+const voiceSettings = require('../voice');
 const fieldSetup = require('../services/fieldSetup');
 const dataRetention = require('../services/dataRetention');
 const errorAlertSettings = require('../services/errorAlertSettings');
@@ -535,6 +536,36 @@ whose crews must collect that data (an account-opening agent collects the
 ID, phone and email): give that crew an exception first. A simulated turn
 that was stopped comes back with \`blocked\` (detectors) and the fixed
 message as its reply; nothing of it is in the conversation.
+
+**Voice in the chats — record a message, listen to an answer (not live).**
+Per agent (\`voice\` in the agent body, absent = off). On, the agent's chats
+(the customer chat and the Builder chat) get a **microphone** in the message
+box — the person records, the recording is written out (speech to text) and
+sent as their message, the same message as a typed one — and a **Listen**
+button on every answer: the saved answer is read aloud (ElevenLabs text to
+speech; stage directions in [brackets], links, emoji and markdown are not
+read). Each part can be switched off on its own. The voice is an ElevenLabs
+voice id (default Danit, a native Hebrew voice; model eleven_v4_turbo, the
+fast one that speaks Hebrew); \`language\` is "he" (default) or "en". Hebrew
+names and words the voice gets wrong go in the **pronunciation table**
+\`say\`: the written word or phrase → how the voice should get it (another
+spelling, niqqud, or a Latin spelling — e.g. { "עידו": "אידו", "Lybi":
+"ליבי" }); it matches whole words, also behind a prefix letter (ו ב כ ל מ ש ה),
+and a phrase wins over a word inside it.
+
+\`\`\`
+GET  ${base}/agents/<slug>/voice
+POST ${base}/agents/<slug>/voice
+{ "enabled": true, "readAloud": true, "record": false, "voiceId": "...", "language": "he",
+  "say": { "עידו": "אידו" } }                     # say merges; a word: null removes it
+\`\`\`
+
+Each POST changes only what you send (\`{ "clear": true }\` removes the whole
+setting) and is a new version — customers get it once it is published, the
+Builder chat at once. A body you POST without \`voice\` keeps the current one.
+The person hears it in the Builder: the agent page's Setup card → Voice → Edit
+→ Try the voice, or Listen on an answer in the Builder chat. Recording needs
+the person's browser to allow the microphone.
 
 **Field setup — what happens to a field AFTER it was collected.** Per field
 (\`handling\` on the field definition, agent or crew; absent = as always),
@@ -2069,6 +2100,15 @@ router.post('/agents/:slug', async (req, res) => {
         );
       }
       body = kept.body;
+      // Voice (#1072): same keep-rule — a body that doesn't mention `voice`
+      // keeps the current setting; null removes it (= off).
+      const keptVoice = await keepVoice(body, agent.voice);
+      if (keptVoice.problems) {
+        return res.status(400).type('text/plain').send(
+          `Nothing saved — voice has problems:\n- ${keptVoice.problems.join('\n- ')}\n\nLeave it out to keep the current setting (or use POST ${urls(req).base}/agents/${agent.slug}/voice).`,
+        );
+      }
+      body = keptVoice.body;
       // Field setup (#1022): same keep-rule, field by field.
       const fields = keepFieldSetup(req, agent, body);
       if (fields.refusal) return res.status(400).type('text/plain').send(fields.refusal);
@@ -2077,6 +2117,7 @@ router.post('/agents/:slug', async (req, res) => {
     await saveAsNewVersion({
       res,
       kind: 'Agent',
+
       id: agent.name || agent.slug,
       body,
       description: req.body?.description,
@@ -2162,6 +2203,136 @@ async function saveCrewAsNewVersion({ res, agent, crew, body, description, extra
     activateFn: ({ versionId }) => builderProjects.setCrewActive({ crewId: crew.id, versionId }),
   });
 }
+
+// ─── Voice in the chats (board #1072) ──────────────────────────────
+//
+// `voice` in the agent body: the microphone and "Listen" in the agent's
+// chats, the voice and its pronunciation table. Every rule is
+// builder/voice/voiceSettings.mjs — the SAME file the Builder and the chats use.
+
+/** The keep-rule for a WHOLE body save: absent = keep, null = remove, else checked. */
+async function keepVoice(body, current) {
+  if (!Object.prototype.hasOwnProperty.call(body, 'voice')) {
+    return { body: current ? { ...body, voice: current } : body };
+  }
+  if (body.voice === null) {
+    const next = { ...body };
+    delete next.voice;
+    return { body: next };
+  }
+  const m = await voiceSettings.load();
+  const problems = m.voiceProblems(body.voice);
+  if (problems.length) return { problems };
+  const tidy = m.tidyVoice(body.voice);
+  const next = { ...body };
+  if (tidy) next.voice = tidy; else delete next.voice;
+  return { body: next };
+}
+
+/** The lines the door shows about an agent's voice: the working copy and what customers get. */
+async function voiceLines(base, agent) {
+  const m = await voiceSettings.load();
+  const describe = (stored) => {
+    const r = m.resolveVoice(stored);
+    if (!r.enabled) return ['- Off — no microphone, no Listen.'];
+    const say = Object.entries(r.say);
+    return [
+      `- Microphone (record a message): ${r.record ? 'on' : 'off'}`,
+      `- Listen (read an answer aloud): ${r.readAloud ? 'on' : 'off'}`,
+      `- Voice: ${r.voiceId}${r.voiceId === m.DEFAULT_VOICE_ID ? ` (${m.DEFAULT_VOICE_NAME}, the default)` : ''} · model ${r.model} · language ${r.language}`,
+      `- Pronunciation table: ${say.length ? '' : 'empty'}`,
+      ...say.map(([w, s]) => `    ${w} → ${s}`),
+    ];
+  };
+  const published = agent.publishedVersionId ? (agent.versions || []).find(v => v.id === agent.publishedVersionId) : null;
+  return [
+    'Active version (the Builder chat):',
+    ...describe(agent.voice),
+    '',
+    `Customers (the PUBLISHED version): ${published ? '' : 'not published yet'}`,
+    ...(published ? describe(published.body && published.body.voice) : []),
+    '',
+    `Stored as: ${agent.voice ? JSON.stringify(agent.voice) : 'absent (off)'}`,
+    `Change: POST ${base}/agents/${agent.slug}/voice { "enabled": true, … } — only what you send changes.`,
+  ];
+}
+
+router.get('/agents/:slug/voice', async (req, res) => {
+  try {
+    const agent = await loadAgentOr404(req, res);
+    if (!agent) return;
+    sendText(res, [`# Voice of ${agent.name || agent.slug}`, '', ...(await voiceLines(urls(req).base, agent))].join('\n'));
+  } catch (err) {
+    console.error('[builder-mcp] voice read failed:', err);
+    res.status(500).type('text/plain').send(`Could not read the voice: ${err.message}`);
+  }
+});
+
+router.post('/agents/:slug/voice', async (req, res) => {
+  try {
+    const agent = await loadAgentOr404(req, res);
+    if (!agent) return;
+    const m = await voiceSettings.load();
+    const input = req.body || {};
+    const allowed = ['enabled', 'record', 'readAloud', 'voiceId', 'language', 'say', 'clear', 'description'];
+    const unknown = Object.keys(input).filter(k => !allowed.includes(k));
+    if (unknown.length) {
+      return res.status(400).type('text/plain').send(`Nothing saved — unknown key(s): ${unknown.join(', ')}. Send any of: ${allowed.join(', ')}.`);
+    }
+    const current = (agent.versions || []).find(v => v.id === agent.activeVersionId)?.body;
+    if (!current) return res.status(409).type('text/plain').send('This agent has no active version to change. Open it in the Builder and save once.');
+
+    let next;
+    if (input.clear === true) {
+      next = undefined;
+    } else {
+      const cur = current.voice || {};
+      next = { ...cur, enabled: 'enabled' in input ? input.enabled : cur.enabled === true };
+      for (const k of ['record', 'readAloud', 'voiceId', 'language']) {
+        if (!(k in input)) continue;
+        if (input[k] === null) delete next[k]; else next[k] = input[k];
+      }
+      if ('say' in input) {
+        if (input.say === null) delete next.say;
+        else if (input.say && typeof input.say === 'object' && !Array.isArray(input.say)) {
+          const say = { ...(cur.say || {}) };
+          for (const [w, s] of Object.entries(input.say)) { if (s === null) delete say[w]; else say[w] = s; }
+          next.say = say;
+        } else next.say = input.say;
+      }
+      const problems = m.voiceProblems(next);
+      if (problems.length) return res.status(400).type('text/plain').send(`Nothing saved — ${problems.join('; ')}.`);
+      next = m.tidyVoice(next);
+    }
+
+    if (sameJson(next, current.voice)) {
+      return sendText(res, ['Nothing to change.', '', ...(await voiceLines(urls(req).base, agent))].join('\n'));
+    }
+    const body = { ...current };
+    if (next) body.voice = next; else delete body.voice;
+    await saveAsNewVersion({
+      res,
+      kind: 'Agent',
+      id: agent.name || agent.slug,
+      body,
+      description: input.description || `Voice: ${next && next.enabled ? 'on' : 'off'}`,
+      normalize: b => normalizeAgentBody(b, agent),
+      number: await builderProjects.nextAgentWideNumber(agent.id),
+      saveFn: args => builderProjects.saveAgentVersionAs({ agentId: agent.id, ...args }),
+      activateFn: ({ versionId }) => builderProjects.setAgentActive({ agentId: agent.id, versionId }),
+      extra: b => {
+        const r = m.resolveVoice(b.voice);
+        return [
+          `Voice is now ${r.enabled ? `ON — microphone ${r.record ? 'on' : 'off'}, Listen ${r.readAloud ? 'on' : 'off'}` : 'OFF'} in this version. Customers get it once it is published.`,
+          `Full picture: GET ${urls(req).base}/agents/${agent.slug}/voice`,
+        ];
+      },
+    });
+  } catch (err) {
+    console.error('[builder-mcp] voice write failed:', err);
+    res.status(500).type('text/plain').send(`Could not change the voice: ${err.message}`);
+  }
+});
 
 // ─── Field setup (task #1022) ──────────────────────────────────────
 //

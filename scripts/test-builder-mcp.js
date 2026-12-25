@@ -71,6 +71,8 @@ function bodyOfAgent(a) {
     ...(a.modelRoute === 'vertex' ? { modelRoute: 'vertex' } : {}),
     // Data protection (#986): absent = off.
     ...(a.dataProtection ? { dataProtection: a.dataProtection } : {}),
+    // Voice in the chats (#1072): absent = off.
+    ...(a.voice ? { voice: a.voice } : {}),
   };
 }
 
@@ -532,6 +534,30 @@ async function removeIfPresent(slug) {
     await post(`/agents/${TEST_SLUG}/data-protection`, { clear: true, description: 'battery (protection cleared)' });
     const dv3 = (await hydrate(TEST_SLUG)).agents[0];
     check('cleared → both keys gone', dv3.dataProtection === undefined && dv3.crews.find(c => c.id === dpCrew.id).dataProtection === undefined);
+
+    // ── voice in the chats (#1072) — versioned writes on the test agent
+    // only; ends cleared. The routes themselves: scripts/test-agent-voice.js. ──
+    section('voice in the chats (#1072)');
+    check('entry page teaches the voice', doc.text.includes(`${base}/agents/<slug>/voice`) && doc.text.includes('readAloud') && doc.text.includes('pronunciation table'));
+    const vo0 = await get(`/agents/${TEST_SLUG}/voice`);
+    check('read → 200, says what customers get', vo0.status === 200 && /Customers \(the PUBLISHED version\)/.test(vo0.text), vo0.text.slice(0, 160));
+    check('a bad voice id is refused', (await post(`/agents/${TEST_SLUG}/voice`, { enabled: true, voiceId: 'no!' })).status === 400);
+    check('an unknown key is refused', (await post(`/agents/${TEST_SLUG}/voice`, { enabled: true, speed: 2 })).status === 400);
+    const voOn = await post(`/agents/${TEST_SLUG}/voice`, { enabled: true, record: false, say: { Lybi: 'Libi', Aspect: 'Aspekt' }, description: 'battery (voice on)' });
+    const vv1 = (await hydrate(TEST_SLUG)).agents[0];
+    check('set → new active version with voice (defaults left out)', voOn.status === 200 && vv1.voice?.enabled === true && vv1.voice?.record === false
+      && !('readAloud' in vv1.voice) && !('voiceId' in vv1.voice) && vv1.voice?.say?.Lybi === 'Libi', voOn.text.slice(0, 200));
+    check('no phantom "unsaved changes" with the voice on', agentDirty(vv1).length === 0, agentDirty(vv1).join(', '));
+    await post(`/agents/${TEST_SLUG}/voice`, { say: { Aspect: null }, description: 'battery (say merge)' });
+    const vv2 = (await hydrate(TEST_SLUG)).agents[0];
+    check('say merges; null removes one word', vv2.voice?.say?.Lybi === 'Libi' && !('Aspect' in (vv2.voice?.say || {})) && vv2.voice?.record === false);
+    const voBody = JSON.parse(JSON.stringify(vv2.versions.find(v => v.id === vv2.activeVersionId).body));
+    delete voBody.voice;
+    await post(`/agents/${TEST_SLUG}`, { body: voBody, description: 'battery (voice kept)' });
+    check('a body save without voice KEEPS it', (await hydrate(TEST_SLUG)).agents[0].voice?.enabled === true);
+    check('a body save with a bad voice is refused', (await post(`/agents/${TEST_SLUG}`, { body: { ...voBody, voice: { enabled: 'yes' } } })).status === 400);
+    await post(`/agents/${TEST_SLUG}/voice`, { clear: true, description: 'battery (voice cleared)' });
+    check('cleared → the key is gone', (await hydrate(TEST_SLUG)).agents[0].voice === undefined);
 
     // ── Guardrail add-on (#963) — discoverable and documented. The runtime
     // itself is proven offline by scripts/test-guardrail.js. ──

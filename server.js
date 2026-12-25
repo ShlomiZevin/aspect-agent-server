@@ -199,6 +199,9 @@ app.use('/api/agents', require('./builder/routes/conversationExportRoute'));
 // browser, and the customer's "blocked by mistake" tap. The server-side
 // gate itself is inside runtimeRoute POST .../messages.
 app.use('/api/agents', require('./builder/routes/protectionRoute'));
+// Voice in an agent's chats (#1072): the microphone (speech to text) and
+// "Listen" on an answer (text to speech). Not live voice — builder/voice/route.js.
+app.use('/api/agents', require('./builder/voice/route'));
 app.use('/api/agents', require('./builder/routes/runtimeRoute'));
 // Simulation jobs — one simulated conversation that runs on the server by
 // itself; released through /builder/mcp, watched in Admin → Simulations

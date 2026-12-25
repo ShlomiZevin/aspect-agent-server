@@ -3628,3 +3628,84 @@ Noa's asks from #1052–#1054 (her table, #1063).
   agents' test mark, the MCP lines), `test-error-registry.js` (the statuses,
   the cases on PGlite through both doors, MCP `/test-domains`),
   `test-manage-access.js` (`/me` carries `test`).
+
+### 85. Voice in the chats — record a message, listen to an answer (board #1072)
+
+Not live voice (that is the voice channel, `voiceChannel/`). Turn by turn, in
+the customer chat (`/live`, `/go`, the embed) and the Builder's User Chat:
+
+- **The microphone** in the message box: press → record (up to 2 minutes) →
+  press again → the recording is written out (speech to text, OpenAI — the same
+  `transcriptionService` WhatsApp voice notes use) and **sent as the person's
+  message**, the same send as typing (data protection and everything after it
+  unchanged). × cancels. While the agent is answering it is disabled.
+- **Listen** under every saved answer: a labelled pill (▶ "האזנה לתשובה" →
+  ■ "עצירה 0:07"). The Ido page's bare play icon was not understood, so the
+  word is always next to the icon (concept B,
+  `lybi-website/art-source/ui/voice-chat-1072/`). One answer plays at a time.
+- **The setting is per agent, in the agent body** — `voice: { enabled, record?,
+  readAloud?, voiceId?, language?, say? }`, versioned like everything else.
+  Absent / `enabled:false` = no microphone, no Listen (the default).
+  `record` / `readAloud` are on unless set false. `voiceId` = an ElevenLabs
+  voice (default Danit `s0T0DT6EAPeX57MQpn3I`, a native Hebrew voice; the model
+  is fixed: `eleven_v4_turbo`). `say` = the pronunciation table: a word as the
+  answer writes it → how the voice should get it (another spelling, niqqud or
+  Latin letters; whole words, also after ו/ב/כ/ל/מ/ש/ה; a phrase wins over a
+  word inside it). One shared file: `builder/voice/voiceSettings.mjs`
+  (`resolveVoice`, `voiceProblems`, `tidyVoice`) — server, MCP and the Builder
+  (`@voice`) read the same rules.
+- **Which version.** The customer chat follows the **published** version; the
+  Builder chat follows the **working copy** (the screen sends it), so a change
+  in the Voice modal is heard before it is saved.
+- **Hebrew.** The speech core moved from `voiceChannel/speech.js` to
+  `services/speech.service.js` (the voice channel re-exports it and keeps its
+  own daily cap). Its header holds what made the Ido page sound right: Danit +
+  `eleven_v4_turbo`, a "..." lead, cleaning stage directions / links / emoji /
+  markdown / list bullets before the voice, and the table for the names and
+  words it still gets wrong. Automatic niqqud was tried and not taken (without
+  context it picks wrong forms and adds a pause per sentence).
+- **Server.** `builder/voice/route.js` on `/api/agents`:
+  `POST /:slug/voice/transcribe` (multipart `audio`) → `{ text }`;
+  `POST /:slug/conversations/:convId/messages/:messageId/speech` → SSE
+  `audio` pieces (mp3, in order) then `done` — the text is read from the saved
+  assistant message (never from the page); `POST /:slug/voice/try` (staff
+  only) for "Try the voice". A customer needs the published voice with that
+  part on (403 `voice_off`). Both customer doors are in the access manifest and
+  the public limits (uploads / messages buckets). Failures are recorded as
+  `chat_voice_failed` (area `voice`) in the error center. The chat info route
+  (`GET /api/agents/:slug/chat`) tells the page `voice: { record, readAloud }`
+  — never the voice id or the table.
+- **Where it shows.** Builder → the agent's Setup → **Voice** row (Off / On,
+  summary, Edit → the modal: microphone and Listen switches, the voice id,
+  language, the pronunciation table, "Try the voice"). The Builder MCP:
+  `GET/POST /agents/<slug>/voice` and the `voice` key in `POST /agents/<slug>`.
+- **Client code.** `src/voice/` — `voiceApi.ts`, `speechPlayer.ts` (one Web
+  Audio player for the page), `useVoiceRecorder.ts`, `VoiceControls.tsx`
+  (`ListenButton`, `MicButton` — fixed sizes in every state; colours from
+  `--voice-accent` / `--voice-soft` / `--voice-border`). The Builder parts:
+  `components/Voice/VoiceSetting.tsx`. Battery: `scripts/test-agent-voice.js`.
+
+### 81. An agent screen closes after an hour without activity (board #1091)
+
+A stale tab once saved an old copy of an agent over newer settings (#1084).
+Now an agent screen in the Builder (the Builder and its Admin) that sat for
+**60 minutes with nothing done** closes itself, and opens again only fresh
+from the server. Client only — how the server saves is unchanged (#1085).
+
+- **Activity** = a click, a key, a scroll, a touch, typing; an answer still
+  streaming in the User Chat; a simulation or load test of this agent running
+  on the server (asked in the last 5 minutes before the hour). Mouse movement
+  alone is not activity.
+- **Closing comes first.** The first touch after the hour is caught on the
+  window (capture phase) and never reaches the screen — a stale click can't
+  press Save. Every write from the page is refused at the one door
+  (`setWriteGate` in `access/apiFetch.ts`), checked at the moment of the call,
+  so a save the tab fires by itself (auto-save on blur / close) can't go out
+  either. This browser's unsaved copies (localStorage draft + the connected
+  folder's file, `discardLocalCopies` — the same as Reset) are thrown away, so a
+  refresh can't bring the stale work back.
+- **The screen**: "Closed after an hour without activity" — unsaved changes
+  were not kept — **Open the agent again** (a clean reload from the server) or
+  Back to your agents.
+- **Code.** `builder/state/idleLock.ts` (`useIdleLock`, `useIdleHold`,
+  `IDLE_LIMIT_MS`), mounted in `BuilderApp.tsx` once the agent has loaded.

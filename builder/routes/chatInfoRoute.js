@@ -9,23 +9,29 @@
  * is public: never a prompt, a field, a model or a version.
  *
  *   { slug, name, ready, defaultCrewId, crews: [{ id, name }],
- *     protection: { agentBody, crewBodies } }
+ *     protection: { agentBody, crewBodies },
+ *     voice: { record, readAloud } }
  *
  * `protection` has the shape of the page's own source: for each body only
  * its `dataProtection` (and the agent's default crew). The versions are the
  * ones a customer runs: published, else active, else viewing.
+ *
+ * `voice` (board #1072): which voice buttons the chat shows — the microphone
+ * and "Listen" — from the published body's `voice`. Never the voice itself.
  */
 
 const express = require('express');
 const db = require('../../services/db.pg');
 const { safeError } = require('../../services/safeError');
+const voiceSettings = require('../voice');
 
 const router = express.Router();
 
 const AGENT_SQL = `
   SELECT a.id, a.active_version_id,
          act.body->>'name' AS name, act.body->>'defaultCrewId' AS default_crew_id,
-         pub.body->'dataProtection' AS protection, pub.body->>'defaultCrewId' AS published_default_crew_id
+         pub.body->'dataProtection' AS protection, pub.body->>'defaultCrewId' AS published_default_crew_id,
+         pub.body->'voice' AS voice
     FROM builder_agents a
     LEFT JOIN builder_agent_versions act ON act.id = a.active_version_id
     LEFT JOIN builder_agent_versions pub
@@ -49,6 +55,7 @@ router.get('/:slug/chat', async (req, res) => {
     if (!a) return res.status(404).json({ error: `No agent "${req.params.slug}"`, code: 'no_agent' });
     const { rows: crews } = await db.query(CREWS_SQL, [a.id]);
     const only = p => (p == null ? {} : { dataProtection: p });
+    const voice = (await voiceSettings.load()).resolveVoice(a.voice);
     res.json({
       slug: req.params.slug,
       name: a.name || req.params.slug,
@@ -59,6 +66,7 @@ router.get('/:slug/chat', async (req, res) => {
         agentBody: { ...only(a.protection), ...(a.published_default_crew_id ? { defaultCrewId: a.published_default_crew_id } : {}) },
         crewBodies: Object.fromEntries(crews.filter(c => c.has_body).map(c => [c.id, only(c.protection)])),
       },
+      voice: { record: voice.record, readAloud: voice.readAloud },
     });
   } catch (err) {
     console.error('[builder] GET chat info failed:', safeError(err));

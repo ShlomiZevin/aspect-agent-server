@@ -22,7 +22,7 @@ The Lybi agent is the brain: memory, Cortex and history stay in Lybi. ElevenLabs
 | `sessionToken.js` | the signed voice session: which agent and which conversation a call belongs to |
 | `providers.js` | ElevenLabs alone (WebRTC token) or HeyGen LiveAvatar LITE + its ElevenLabs connector (LiveKit room). Swapped in config |
 | `config.js` | everything from env (below) |
-| `speech.js` | spoken answers on the page's own chat (turn by turn, no live session): what may be read aloud, cutting the stream into pieces, ElevenLabs text-to-speech (mp3, or PCM for the face), audio in order, the per-visitor daily cap |
+| `speech.js` | spoken answers on the page's own chat (turn by turn, no live session): the shared core `services/speech.service.js` (what may be read aloud, cutting the stream into pieces, ElevenLabs text-to-speech — mp3, or PCM for the face — audio in order; also used by every Builder agent's chats, #1072) plus this channel's per-visitor daily cap |
 | `avatar.js` | the live face: HeyGen LiveAvatar LITE lip-syncs OUR spoken answers (session start/stop, the sealed ticket, PCM to its control socket) |
 
 Doors: `access/manifest.js` (all public; the lock is the secret plus the signed session). Mounted in `server.js` after the JSON parser.

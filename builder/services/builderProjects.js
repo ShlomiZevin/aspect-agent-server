@@ -249,6 +249,8 @@ async function hydrateProject({ agentSlug, ownerUserId: _ownerUserId }) {
       // Data protection (#986): absent = off. Same one-by-one rule — the
       // runtime gate reads it from the body.
       dataProtection:  agentBody.dataProtection,
+      // Voice in the chats (#1072): absent = off. Same one-by-one rule.
+      voice:           agentBody.voice,
       crews,
       versions: agentVersions.map(v => ({
         id:           v.id,
