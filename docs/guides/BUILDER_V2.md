@@ -3426,7 +3426,149 @@ rewrites a short briefing from the items alone. Code: `aspect-agent-server/liveD
   record, cut, unchanged, tick, duplicate, delete). `test-error-registry.js`
   now scans `liveData/` too.
 
-### 80. Management center — the Israel week, only real agents, and the details of every error (board #1064, #1065)
+### 80. Summarizer: Name and Domain (board #1080)
+
+The Summarizer now has the same two lines as the Thinker and the KB Retriever.
+
+- **Name** (`config.name`) is only the card label; empty shows "Summarizer".
+- **Domain** (`config.domain`) is the slot it writes: `brain.summary[domain]`,
+  read downstream with `{{summary:DOMAIN}}`. A `since_summarizer` history mode
+  points at it with `summarizerName: DOMAIN`. New summarizers start with
+  `name: ""` and `domain: "main"`.
+- **Slot rule, one place per side:** `domain`, else `name`, else `main`
+  (`summarySlotOf` in `builder/plugins/summarizer/addon.summarizer.js`,
+  `summarySlot` in the client's `plugins/summarizer/summarySlot.ts`).
+  Summarizers made before #1080 have no `domain`. Their name was their slot,
+  so they keep writing and being read exactly where they were. The memory
+  write keeps its shape (`{ kind: 'summary', name: <slot>, entry }`).
+- **No data migration, on purpose.** Agent bodies are versioned and live in
+  several environments (Origin is frozen and can't be migrated). Copies,
+  folder drafts and outside AIs (MCP) bring bodies without `domain` too. So
+  the fallback is needed either way, and a migration would only add a second
+  mechanism. The same choice was made for the KB Retriever.
+- **Builder.** Renaming the Domain cascades `{{summary:OLD}}` and every
+  `since_summarizer` pointer (`useSlotRenameCascade(agentId, 'summarizer')`,
+  same hook as `kbDomain` / `thinkingDomain`). Editing the Name of an old
+  summarizer (no `domain` yet) first pins `domain` to its current slot, so a
+  label edit never moves the slot. The `%` picker and the History dropdown
+  list summarizers by slot.
+- **MCP:** `/addons` (descriptor `purpose` + `defaultConfig`), the types file,
+  `promptPlaceholders.json` (`{{summary:DOMAIN}}`) and a line in the entry
+  page's "Things that are easy to get wrong".
+- **Battery:** `scripts/test-summarizer-domain.js` (offline, PGlite, real turns: the slot rule, an
+  old summarizer unchanged, a new one on its own domain read downstream). `--dump <folder>` prints
+  what an agent's summarizer writes and the next steps read on that folder's code; master and this
+  change print the same for an old summarizer.
+
+### 81. Management center — model usage and the real bill (board #1068 / #964)
+
+- **"שימוש במודלים"** (`/lybi/manage/<slug>/model-usage`, every scope) is Admin's
+  LLM Usage (#953) in the center's look: the same report
+  (`builder/services/llmUsageReport.js`), on the center's period (today / week /
+  from–to — a new `YYYY-MM-DD~YYYY-MM-DD` period of Israel days). "All agents" =
+  `overview()`: calls, tokens and estimated cost per agent (by display name or
+  slug); calls under any other name (Alfred, scripts) are summed as "מחוץ לסוכנים".
+- **"חיוב בפועל"** (`/lybi/manage/all/billing`, every-agent grant only) — what
+  OpenAI and Anthropic really charged, next to our estimate:
+  - **Actual** — `builder/services/providerSpend.js`, the providers' Admin APIs:
+    OpenAI `/organization/costs` (USD per day × API key × line item × project) +
+    `/usage/completions|embeddings` (tokens per key); Anthropic
+    `/organizations/cost_report` (per workspace × description — **amounts are
+    cents**) + `/usage_report/messages` (tokens per key). Anthropic cannot split
+    cost by key. The whole organization: every environment, every script.
+  - **Keys** — `openai_admin_api_key` / `anthropic_admin_api_key` through
+    provider-config (a `provider_config` row beats `OPENAI_ADMIN_API_KEY` /
+    `ANTHROPIC_ADMIN_API_KEY` in the env file). Never the model key; nothing
+    returns or logs a key. No key → the provider shows "אין מפתח ניהול"
+    (the variable in the tooltip); a refusal is not cached.
+  - **This environment's key** = the model key the server sends, found in the
+    providers' key lists by its redacted hint; its row carries our tokens and
+    estimate — the one exact comparison.
+  - **Estimate** — `builder/services/modelSpend.js`: this environment's
+    `llm_usage` × list price per provider × UTC day × model (dated provider ids
+    joined to ours, the web-search line to `web-search-<provider>`). Vertex calls
+    (`<p>@vertex`) are billed by Google: kept apart, out of the gap.
+  - UTC days (as the providers bill), default this month, at most 92 days;
+    answers cached 5 minutes. Read-only, no table.
+- Admin → Billing now opens the center's page. The old screen read the
+  organization's usage with the model key (OpenAI) or no key, parsed Anthropic's
+  usage report wrongly (no cost there, a date instead of a time) and read one page
+  of 7 days; the Aspect dashboard keeps its own (`services/billing.service.js`).
+- **Not in the MCP**: the organization's bill is Lybi's, not something an AI
+  building agents reads or changes. Per-customer keys (#964 part 1) are not built:
+  they need decisions (what a customer is, who makes the projects / workspaces)
+  and a change to how the LLM services pick a key.
+- **Battery:** `scripts/test-model-spend.js` (offline: fake providers, PGlite).
+
+### 82. "משתמשי קצה" — three kinds, never marked, and the personal link (board #1067)
+
+- **Three kinds the page switches between** (Noa's #1055): **real users** (came to the
+  agent by themselves), **demo users** (we added them, e.g. for a bank) and **us and
+  simulations**. Three tiles on top (name, count, one line, a tooltip with the rule); the
+  chosen one is the table. Design: `lybi-website/art-source/ui/manage-users-1067/`.
+- **Nobody marks a kind** — `builder/services/manageUsers.js` reads it in SQL, first match:
+  - *us and simulations:* a `sim-…` id or any simulation; a browser id that also has
+    Builder test chats; `users.metadata.openedBy = 'team'`; one of the team's phones (the
+    WhatsApp page's list, `whatsappWebhook/team.js`) or a `builder_people` email;
+  - *demo:* `metadata.createdManually` (Admin → Users / the management center's Add user);
+  - *real:* `metadata.openedBy = 'visitor'`, `wa_…`, `voice_…`;
+  - anything else (a browser id from before 25.12.2026, or the lock off): us.
+- **The one stored field — `users.metadata.openedBy`** (`'team' | 'visitor'`), written once
+  by `conversationOwner.createAnonymousOwner` when the customer-chat guard
+  (`access/runtimeGuard.js`) makes an account for a browser id: a request the gate knows
+  (Builder session, service key, our server) → team; nobody → visitor. It is the only
+  moment anyone can tell. No migration (jsonb). The runtime is untouched.
+- **The "Real customer" tick is no longer on this page** (its button and
+  `POST /api/manage/agents/:slug/users/:id/real-customer` are gone). It stays in Admin →
+  Users: it is the trigger audience of new conversations (§ #968), a separate switch.
+- **Simulated people are listed** under us and simulations (their `simulation`
+  conversations count, show in the user window and open in the conversation window —
+  `manageConversation` now takes `live` + `simulation`, never Builder test chats). Each
+  kind lists its own 1,000 most recently active (`counts` keeps the full numbers), so a
+  load test never pushes real people out.
+- **Add user** always picks the agent (the page's first) and then shows the user's
+  **personal link** — the agent's `/<slug>/go` on this site, the same link Admin copies,
+  with the name and phone they sign in with (`PersonalLink`). Its box is there faded from
+  the start, so adding never resizes the window. The user window shows it again for anyone
+  added that way (`signsInAtGo`).
+- **MCP:** `/agents/<slug>/users` prints the three lists + the personal link;
+  `/agents/<slug>/users/<id>` the kind and the link. Read only.
+- **Tests:** `scripts/test-manage-access.js` (users section), `scripts/test-access-lock.js`
+  (the stamp).
+
+### 83. Conversations — last activity, the channel, and the management center's page (board #1066)
+
+- **Last activity, not `updated_at`.** The V2 runtime does not move
+  `conversations.updated_at` on a turn (only a rename / crew override /
+  transition do). WhatsApp keeps ONE conversation per phone, so it sank below
+  newer Builder chats and fell out of "today". Every conversation list (Admin's
+  tab, the management center, the MCP) now orders and filters by
+  `COALESCE(last_message_at, created_at)` — the column migration 044's
+  trigger stamps on every message.
+- **The channel** is one rule, `builder/services/conversationChannel.js`
+  (JS `channelOf` and SQL `channelSql`): `conversations.channel`
+  whatsapp / voice, otherwise the surface `metadata.kind` — live → web,
+  builder-preview → builder, simulation → simulation. A filter and counts in
+  Admin's list (`?channel=`), the management center and the MCP. No WhatsApp
+  management (numbers, templates, delivery) — later.
+- **One reader service**, `builder/services/conversationReader.js` (list,
+  overview, run), behind Admin's `adminConversationsRoute.js` (now thin) and
+  the management center. The overview `withMessages` adds the chat with each
+  reply's `replyTiming` (replyMs / firstTextMs) and its turn.
+- **Management center → "שיחות"** (`/lybi/manage/<scope>/conversations`,
+  `src/manage/pages/ConversationsPage/`): the period, search, channel
+  segments, the problems page's tile filters (`?filter=act|ok|problems|slow|test`),
+  each customer conversation's status; `?c=<id>` opens ONE page — the chat in
+  turns with each reply's response time, the problem under its message, the
+  turn's steps (open one for its output, what it saved, input and raw output)
+  and what the agent knew / thought after it; "פתיחה ב־Builder" for
+  every-agent managers. Server: `builder/services/manageConversations.js`,
+  `GET /api/manage/agents/:slug/conversation-list`,
+  `…/conversations/:id/reader`, `…/runs/:runId`, `GET /api/manage/conversation-list`.
+  Turn grouping shared with Admin: `src/builder/conversationTurns.ts`.
+- **Tests:** `node scripts/test-conversation-reader.js` (offline, PGlite).
+
+### 84. Management center — the Israel week, only real agents, and the details of every error (board #1064, #1065)
 
 Noa's asks from #1052–#1054 (her table, #1063).
 

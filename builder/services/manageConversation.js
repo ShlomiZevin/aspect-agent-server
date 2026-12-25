@@ -8,10 +8,12 @@
  * on (`anchorMessageId`). The full story (add-on runs, thinking, memory)
  * stays in the Builder; the window links there for the Lybi team.
  *
- * Customer chat only (`kind = 'user'`, `metadata.kind = 'live'`): Builder
- * test chats and simulations are never shown here. The conversation must
- * belong to the agent in the address — the route has already checked that
- * the person may open that agent.
+ * Customer chat (`kind = 'user'`, `metadata.kind = 'live'`) and simulations
+ * (`metadata.kind = 'simulation'` — the Users page lists simulated people
+ * under "us and simulations", #1067, and opens their conversations here; the
+ * problems and conversations pages never list them). Builder test chats are
+ * never shown here. The conversation must belong to the agent in the
+ * address — the route has already checked that the person may open that agent.
  */
 
 const db = require('../../services/db.pg');
@@ -61,7 +63,7 @@ async function getConversation({ slug, conversationId }) {
        JOIN agents a ON a.id = c.agent_id
        LEFT JOIN users u ON u.id = c.user_id
       WHERE c.id = $1 AND a.url_slug = $2
-        AND c.kind = 'user' AND c.metadata->>'kind' = 'live'`,
+        AND c.kind = 'user' AND c.metadata->>'kind' IN ('live', 'simulation')`,
     [id, String(slug)],
   );
   const c = rows[0];

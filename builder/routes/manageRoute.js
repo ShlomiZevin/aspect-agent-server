@@ -21,16 +21,28 @@
  *       every customer conversation of the period, each with its status (#1001)
  *   GET /api/manage/agents/:slug/conversations/:id
  *       one customer conversation's basic facts + last messages (the "צפייה" window)
+ *   GET /api/manage/agents/:slug/conversation-list?range=… (or from/to)[&q][&channel][&filter][&page]
+ *       the conversations page (#1066): every Builder conversation whose last
+ *       activity is in the period, newest first, 50 a page, each with its
+ *       channel (whatsapp · web · voice · builder · simulation) and, for a
+ *       customer conversation, its status; counts per channel; `filter` =
+ *       a problems-page tile (act · ok · problems · slow · test)
+ *   GET /api/manage/agents/:slug/conversations/:id/reader
+ *       one conversation turn by turn: messages (each reply's wait),
+ *       add-on runs, profile, Profiler panels, its problems
+ *   GET /api/manage/agents/:slug/runs/:runId    one add-on run in full
+ *   GET /api/manage/conversation-list?…         every agent (every-agent grant only)
+ *       (builder/services/manageConversations.js → conversationReader.js, Admin's engine)
  *   GET /api/manage/customer-problems?range=today|week (or from/to)[&agent=<slug>]
  *   GET /api/manage/conversations?range=… (or from/to)[&agent=<slug>]
  *       every agent — only for an every-agent grant (403 'not_all' otherwise)
- *   GET    /api/manage/agents/:slug/users               the agent's customer-chat users (real / test)
- *   GET    /api/manage/agents/:slug/users/:id           one user + their customer conversations
+ *   GET    /api/manage/agents/:slug/users               the agent's users, each of one kind: real / demo / internal (#1067)
+ *          + `counts` per kind
+ *   GET    /api/manage/agents/:slug/users/:id           one user + their customer (and simulated) conversations
  *   POST   /api/manage/agents/:slug/users               { name, phone, autoSuspendHours: 24|48|null } — add a user (#1002)
  *          (400 'bad_user', 409 'user_exists' — same name + phone on this agent)
  *   DELETE /api/manage/agents/:slug/users/:id/auto-suspend   turn the auto-suspend off (409 'already_suspended')
  *   POST   /api/manage/agents/:slug/users/:id/suspend        { suspended: bool }
- *   POST   /api/manage/agents/:slug/users/:id/real-customer  { real: bool }
  *   DELETE /api/manage/agents/:slug/users/:id
  *       (404 'no_user' if not a user of that agent; 409 'user_shared' when
  *       the person belongs to other agents too — the actions act on the person)
@@ -60,6 +72,13 @@
  *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
  *          data retention for the whole environment — retentionRoute.js (anyone reads;
  *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
+ *   GET    /api/manage/agents/:slug/model-usage?range…[&crew&addon&model&view=runs|conversations&offset&limit]
+ *   GET    /api/manage/agents/:slug/model-usage/conversation?id=<conversationId|unlinked>&range…
+ *          "שימוש במודלים" (#1068) — Admin's LLM Usage report (llmUsageReport.js) on this period
+ *   GET    /api/manage/model-usage?range…       every agent's calls / tokens / estimated cost (every-agent grant only)
+ *   GET    /api/manage/billing?range… (or from/to)   "חיוב בפועל" (#1068 / #964): what OpenAI and Anthropic
+ *          really charged (their Admin APIs) next to our estimate, UTC days — every-agent grant only
+ *          (builder/services/modelSpend.js, providerSpend.js)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -71,6 +90,8 @@ const customerProblems = require('../services/customerProblems');
 const manageAccess = require('../services/manageAccess');
 const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
+const manageConversations = require('../services/manageConversations');
+const conversationReader = require('../services/conversationReader');
 const manageUsers = require('../services/manageUsers');
 const fieldSetup = require('../services/fieldSetup');
 const manageTeam = require('../services/manageTeam');
@@ -218,9 +239,51 @@ router.get('/agents/:slug/conversations/:id', requireAgentAccess, async (req, re
   }
 });
 
+// ─── The conversations page (#1066) ────────────────────────────────
+// Admin's conversation list and reader (builder/services/conversationReader.js)
+// with each customer conversation's problems — builder/services/manageConversations.js.
+
+const listQuery = req => ({
+  period: periodOf(req),
+  q: req.query.q ? String(req.query.q) : '',
+  channel: req.query.channel ? String(req.query.channel) : null,
+  filter: req.query.filter ? String(req.query.filter) : null,
+  page: req.query.page,
+});
+
+router.get('/agents/:slug/conversation-list', requireAgentAccess, async (req, res) => {
+  try {
+    const slug = String(req.params.slug);
+    res.json({ scope: 'agent', agentSlug: slug, ...(await manageConversations.listPage({ slug, ...listQuery(req) })) });
+  } catch (err) {
+    fail(res, err, 'conversation list');
+  }
+});
+
+router.get('/agents/:slug/conversations/:id/reader', requireAgentAccess, async (req, res) => {
+  try {
+    const data = await manageConversations.readerOf({ slug: String(req.params.slug), conversationId: req.params.id });
+    if (!data) return res.status(404).json({ error: 'No such conversation on this agent', code: 'no_conversation' });
+    res.json(data);
+  } catch (err) {
+    fail(res, err, 'conversation reader');
+  }
+});
+
+router.get('/agents/:slug/runs/:runId', requireAgentAccess, async (req, res) => {
+  try {
+    const run = await conversationReader.runOf({ slug: String(req.params.slug), runId: req.params.runId });
+    if (!run) return res.status(404).json({ error: 'No such step on this agent', code: 'no_run' });
+    res.json({ run });
+  } catch (err) {
+    fail(res, err, 'conversation step');
+  }
+});
+
 // ─── Users (tasks #999, #982, #991) ────────────────────────────────
-// builder/services/manageUsers.js: the agent's customer-chat users, real /
-// test by the "Real customer" mark (#968). The actions reuse Admin's own
+// builder/services/manageUsers.js: the agent's users, each of one kind —
+// real / demo / internal (us and simulations), decided when read (#1067), never
+// marked by hand. The actions reuse Admin's own
 // operations (services/admin.service.js) and refuse a person who belongs
 // to other agents too (409 user_shared) — suspend / delete act on the person.
 
@@ -310,15 +373,6 @@ router.post('/agents/:slug/users/:userId/suspend', requireAgentAccess, async (re
     res.json({ user });
   } catch (err) {
     userFail(res, err, 'suspend user');
-  }
-});
-
-router.post('/agents/:slug/users/:userId/real-customer', requireAgentAccess, async (req, res) => {
-  try {
-    const user = await manageUsers.setRealCustomer({ slug: req.params.slug, userId: req.params.userId, real: req.body?.real === true });
-    res.json({ user });
-  } catch (err) {
-    userFail(res, err, 'mark real customer');
   }
 });
 
@@ -442,6 +496,14 @@ router.get('/conversations', requireAll, async (req, res) => {
     res.json({ scope: 'all', agentSlug: null, filter: agent, ...(await customerProblems.listConversations({ slug: agent, ...periodOf(req) })) });
   } catch (err) {
     fail(res, err, 'all conversations');
+  }
+});
+
+router.get('/conversation-list', requireAll, async (req, res) => {
+  try {
+    res.json({ scope: 'all', agentSlug: null, ...(await manageConversations.listPage({ slug: null, ...listQuery(req) })) });
+  } catch (err) {
+    fail(res, err, 'all conversation list');
   }
 });
 
@@ -584,6 +646,88 @@ router.post('/whatsapp/numbers/:phoneNumberId/disconnect', requireAll, async (re
       { actor: req.manageUser.email, via: 'manage', confirm: (req.body || {}).confirm === true }));
   } catch (err) {
     waFail(res, err, 'disconnecting a WhatsApp number');
+  }
+});
+
+// ─── Model usage + billing (#1068 / #964) ──────────────────────────
+// "שימוש במודלים": Admin's LLM Usage (#953) — the same report
+// (builder/services/llmUsageReport.js), on the management center's period.
+// "חיוב בפועל": what OpenAI / Anthropic really charged, next to our estimate
+// (builder/services/modelSpend.js + providerSpend.js — the Admin keys stay on the server).
+
+const llmUsage = require('../services/llmUsageReport');
+const modelSpend = require('../services/modelSpend');
+
+/**
+ * The page's period as Israel days { from, to } — today, this week (the Israel
+ * week, since Sunday — #1064) or ?from=&to=: customerProblems.periodDays, the
+ * one place every page's period comes from. BadRangeError on a bad period.
+ */
+const daysOf = req => customerProblems.periodDays(periodOf(req));
+
+/** llmUsageReport's period: 'today' or 'YYYY-MM-DD~YYYY-MM-DD' (Israel days). */
+async function usagePeriodOf(req) {
+  if (periodOf(req).range === 'today') return 'today';
+  const { from, to } = await daysOf(req);
+  return `${from}~${to}`;
+}
+
+const usageFilters = q => ({
+  crew: q.crew != null && q.crew !== '' ? String(q.crew) : undefined,
+  addon: q.addon ? String(q.addon) : undefined,
+  model: q.model ? String(q.model) : undefined,
+});
+
+router.get('/agents/:slug/model-usage', requireAgentAccess, async (req, res) => {
+  try {
+    const out = await llmUsage.report({
+      agentSlug: String(req.params.slug),
+      period: await usagePeriodOf(req),
+      ...usageFilters(req.query),
+      view: req.query.view === 'conversations' ? 'conversations' : 'runs',
+      offset: req.query.offset,
+      limit: req.query.limit,
+    });
+    if (!out) return res.status(404).json({ error: `No agent "${req.params.slug}".`, code: 'no_agent' });
+    res.json({ scope: 'agent', checkedAt: new Date().toISOString(), ...out });
+  } catch (err) {
+    fail(res, err, 'model usage');
+  }
+});
+
+router.get('/agents/:slug/model-usage/conversation', requireAgentAccess, async (req, res) => {
+  try {
+    if (!req.query.id) return res.status(400).json({ error: 'Missing id', code: 'bad_request' });
+    const out = await llmUsage.conversationDetail({
+      agentSlug: String(req.params.slug),
+      conversation: String(req.query.id),
+      period: await usagePeriodOf(req),
+      ...usageFilters(req.query),
+    });
+    if (!out) return res.status(404).json({ error: `No agent "${req.params.slug}".`, code: 'no_agent' });
+    res.json(out);
+  } catch (err) {
+    fail(res, err, 'model usage conversation');
+  }
+});
+
+router.get('/model-usage', requireAll, async (req, res) => {
+  try {
+    const agents = await manageAccess.agentsFor(req.manageUser);
+    const out = await llmUsage.overview({ period: await usagePeriodOf(req), agents: agents.map(a => ({ slug: a.slug, name: a.name })) });
+    res.json({ scope: 'all', checkedAt: new Date().toISOString(), ...out });
+  } catch (err) {
+    fail(res, err, 'all model usage');
+  }
+});
+
+router.get('/billing', requireAll, async (req, res) => {
+  try {
+    const { from, to } = await daysOf(req);
+    res.json(await modelSpend.report({ fromDay: from, toDay: to }));
+  } catch (err) {
+    if (err instanceof modelSpend.BadSpendPeriodError) return res.status(400).json({ error: err.message, code: err.code });
+    fail(res, err, 'billing');
   }
 });
 

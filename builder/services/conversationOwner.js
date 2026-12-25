@@ -41,11 +41,20 @@ async function findOwner(externalId) {
   return row || null;
 }
 
-/** A visitor with no account, starting a conversation. Refuses account ids. */
-async function createAnonymousOwner(externalId) {
+/** Who opened an account with no name (#1067): someone of ours (a Builder session, our own server) or a visitor. */
+const OPENED_BY = ['team', 'visitor'];
+
+/**
+ * A visitor with no account, starting a conversation. Refuses account ids.
+ * `openedBy` ('team' | 'visitor') is kept in `metadata.openedBy`, once, at
+ * creation: the only moment anyone can know whether the browser id is ours
+ * (the management center's Users page sorts people by it — manageUsers.js).
+ */
+async function createAnonymousOwner(externalId, { openedBy = null } = {}) {
   if (isAccountId(externalId)) throw new Error('createAnonymousOwner: that id belongs to an account');
   const [made] = await db.getDrizzle().insert(users).values({
     externalId: String(externalId), role: 'user', source: 'web', subscription: 'demo',
+    ...(OPENED_BY.includes(openedBy) ? { metadata: { openedBy } } : {}),
   }).onConflictDoNothing({ target: users.externalId }).returning();
   return made || findOwner(externalId);
 }

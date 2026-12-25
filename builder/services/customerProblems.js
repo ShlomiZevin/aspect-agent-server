@@ -81,6 +81,7 @@ const { audienceOf } = require('../runtime/conversationAudience');
 const registry = require('./errorRegistry');
 const errorCenter = require('./errorCenter');
 const { TEST_AGENT_IDS_SQL } = require('./builderWorkspaces');
+const { CHANNEL_SQL } = require('./conversationChannel');
 
 /** A customer message still unanswered after this many minutes is a problem. */
 const NO_REPLY_MINUTES = 3;
@@ -473,7 +474,8 @@ async function servedCounts(from, to, slug) {
 async function conversationRows(from, to, slug) {
   const { rows } = await db.query(
     `SELECT c.id AS conversation_id, a.url_slug AS agent_slug, NULLIF(u.name, '') AS name,
-            c.metadata->>'audience' AS audience, lm.created_at AS last_at, left(lm.content, ${LAST_MESSAGE_CHARS + 20}) AS last_msg
+            c.metadata->>'audience' AS audience, ${CHANNEL_SQL} AS channel,
+            lm.created_at AS last_at, left(lm.content, ${LAST_MESSAGE_CHARS + 20}) AS last_msg
        FROM conversations c
        JOIN agents a ON a.id = c.agent_id
        LEFT JOIN users u ON u.id = c.user_id
@@ -613,6 +615,22 @@ async function periodOf({ range = 'today', from: fromDay = null, to: toDay = nul
     fromDay: custom ? fromDay : null,
     toDay: custom ? toDay : null,
   };
+}
+
+const ISRAEL_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * A period as Israel days, inclusive — for the pages that count by day
+ * (model usage, the bill, #1068): the same today / Israel week / from–to as
+ * every other page (#1064: the week starts where bounds() says — Sunday —
+ * never "the last 7 days").
+ * @param {object} q  { range } or { from, to } — as listProblems
+ * @returns {Promise<{ from: string, to: string }>}  YYYY-MM-DD; BadRangeError on a bad period
+ */
+async function periodDays(q = {}) {
+  const p = await periodOf(q);
+  if (p.r === 'custom') return { from: p.fromDay, to: p.toDay };
+  return { from: p.r === 'week' ? ISRAEL_DAY.format(p.from) : p.b.todayDay, to: p.b.todayDay };
 }
 
 /** The period's own fields, the same on every read. */
@@ -900,6 +918,8 @@ function buildConversations(convRows, problems, nameOf) {
       agentName: nameOf.get(c.agent_slug) || c.agent_slug,
       customerName: c.name || null,
       audience: audienceOf({ audience: c.audience }),
+      // whatsapp | web | voice (#1066)
+      channel: c.channel || null,
       at: iso(c.last_at),
       lastCustomerMessage: c.last_msg ? clip(c.last_msg) : null,
       status: 'ok',
@@ -918,6 +938,7 @@ function buildConversations(convRows, problems, nameOf) {
         agentName: x.agentName,
         customerName: x.customerName,
         audience: x.audience,
+        channel: null,
         at: x.at,
         lastCustomerMessage: x.lastCustomerMessage,
         status: 'ok',
@@ -946,7 +967,7 @@ function buildConversations(convRows, problems, nameOf) {
 }
 
 module.exports = {
-  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, explanationOf, BadRangeError,
+  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, explanationOf, periodDays, BadRangeError,
   ACTIONS, OUTCOMES, KINDS, FALLBACK, SPECIAL, RANGES, NO_REPLY_MINUTES, SLOW_REPLY_MS, SLOW_REPEAT_PER_DAY,
   MAX_RANGE_DAYS, MAX_CONVERSATIONS, REASONS_BY_CODE, REASONS_BY_KIND,
   _internal: { groupErrors, buildConversations, realAgentsOnly, ISRAEL_DAY_SQL, WEEK_START_SQL, TZ },

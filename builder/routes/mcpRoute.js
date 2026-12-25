@@ -382,7 +382,7 @@ saved for the others unless the person passes it on.
 |---|---|
 | Every agent — names and slugs | \`${base}/agents\` |
 | One agent, full body and crews | \`${base}/agents/<slug>\` |
-| Its recent conversations | \`${base}/agents/<slug>/conversations\` |
+| Its recent conversations, newest activity first, each with its channel (WhatsApp, the customer chat on the site, voice, the Builder chat, a simulation) | \`${base}/agents/<slug>/conversations\` — optional \`?channel=whatsapp\` (or \`web\`, \`voice\`, \`builder\`, \`simulation\`), \`&limit=30\` |
 | A transcript, with what each addon did per turn | \`${base}/conversations/<id>\` |
 | One addon run in full — assembled prompt, raw and parsed output | \`${base}/runs/<id>\` |
 | **A whole conversation as JSON, for analysis** — every message, and under each reply the addon runs of that turn with their outputs and field writes. \`include=messages\` for the text only, \`include=full\` to add every assembled prompt (large). Default \`outputs\` | \`${base}/conversations/<id>/export?include=outputs\` |
@@ -738,6 +738,16 @@ POST ${base}/environments/<env>/agents/<slug>/copy
     \`full\` export) — that is how you check what a prompt actually got.
   - Switching a live field to several values is the person's call (it
     changes what the agent injects) — propose it, don't just do it.
+- Add-ons that write a brain slot have TWO lines: \`name\` is only the card
+  label; the slot is \`domain\` — Thinker → \`{{thinking:DOMAIN}}\`, KB
+  Retriever ("Writes to") → \`{{kb:DOMAIN}}\`, Summarizer →
+  \`{{summary:DOMAIN}}\` and \`"history": { "mode": "since_summarizer",
+  "summarizerName": "<its DOMAIN>" }\`. A Summarizer without \`domain\` (made
+  before #1080) writes to its \`name\` — leave it; if you give it a domain,
+  use the value its name has, or move every \`{{summary:…}}\` token and
+  \`summarizerName\` that points at it. Renaming a label never moves a slot —
+  except on such an old Summarizer: set its \`domain\` to the old name in the
+  same change (the Builder does that for you).
 - Crews are separate entities, saved one at a time, but the agent has ONE
   version number: every save — the agent or one crew — becomes the agent's
   next version (v7 = the agent and each crew as of v7). Adding a crew means
@@ -1037,7 +1047,7 @@ person who is not technical, read this instead of the error list:
 | To see | Fetch |
 |---|---|
 | The agent's customer-chat problems, newest first — what happened in one plain Hebrew sentence, which part failed and why (the add-on's name), what this kind of problem means, its handling status (as decided in Admin → Errors), what to do ("כדאי לפנות ללקוח", "פנו לשלומי", "תוקן אוטומטית"), how it ended, and the customer's last message | \`${base}/agents/<slug>/customer-problems\` — optional \`?range=week\` (this Israel week, since Sunday; default \`today\`, Israel time) or a period \`?from=2026-11-01&to=2026-11-15\` (Israel days, inclusive, up to 92 days) |
-| Every customer conversation of a period, newest first — the management center's "שיחות" page: customer, real / test, last customer message, and its status (ok / a problem, nothing to do / needs someone to act) with the problem's plain words | \`${base}/agents/<slug>/customer-conversations\` — same \`?range=week\` / \`?from=&to=\` as customer-problems; optional \`&status=act\` (or \`info\`, \`ok\`, \`problem\`) |
+| Every customer conversation of a period, newest first: customer, real / test, its channel (WhatsApp, the site, voice), last customer message, and its status (ok / a problem, nothing to do / needs someone to act) with the problem's plain words | \`${base}/agents/<slug>/customer-conversations\` — same \`?range=week\` / \`?from=&to=\` as customer-problems; optional \`&status=act\` (or \`info\`, \`ok\`, \`problem\`) |
 
 Only the outside customer chat — never the Builder's test chat or
 simulations. One line per customer turn that went wrong, plus "no reply"
@@ -1049,18 +1059,29 @@ page shows the person (\`/lybi/manage/<slug>\` on the Lybi site) — quote them
 as they are; don't translate them into codes. For the technical side of
 one line, the error list above. Read only.
 
-**Who the agent's users are — real customers and test users**
+**Who the agent's users are — real, demo, and us (with simulations)**
 
 | To see | Fetch |
 |---|---|
-| The people of the agent's customer chat, in two lists: REAL customers (marked "Real customer") and TEST users — name, phone, conversations, created, last active, suspended, auto-suspend time | \`${base}/agents/<slug>/users\` |
-| One user and their customer conversations (each with a link to read it) | \`${base}/agents/<slug>/users/<user id>\` |
+| The agent's people in three lists: REAL users (came to the agent by themselves), DEMO users (we opened them, e.g. for a bank trying the agent) and US AND SIMULATIONS — name, phone, conversations, created, last active, suspended, auto-suspend time | \`${base}/agents/<slug>/users\` |
+| One user and their conversations (each with a link to read it) | \`${base}/agents/<slug>/users/<user id>\` |
 
-A user = anyone who talked to the agent in the customer chat, or was added
-for it in Admin → Users. Builder test-chat owners, simulations and
-synthetic personas are not listed. The same lists as the management
-center's Users page (\`/lybi/manage/<slug>/users\`), where a person
-suspends, marks real / test or deletes a user. Read only here.
+A user = anyone who talked to the agent in the customer chat, a simulated
+person of its simulations, or someone added for it (Admin → Users, or the
+management center's Add user). Builder test-chat owners and synthetic
+personas are not listed. Nobody marks the kind; it is read from what is
+known: US AND SIMULATIONS = simulated people, a browser that also has
+Builder test chats, an account the customer chat opened for a request of
+ours (a Builder session, our server), our team's phones (the WhatsApp page's
+team list) and Builder sign-in emails; DEMO = added through Admin / the
+management center; REAL = a visitor of the public chat, WhatsApp, a voice
+page. A browser id from before 25.12.2026 counts as us. (The "Real customer"
+tick in Admin → Users is a separate switch: it decides which new
+conversations triggers may reach.) A demo user signs in at
+\`<site>/<slug>/go\` with the name and phone they were added with — their
+personal link. The same lists as the management center's Users page
+(\`/lybi/manage/<slug>/users\`), where a person adds, suspends or deletes a
+user. Read only here.
 Deleting a user or a conversation (always by a person, never here) removes
 everything about it, at once: messages, fields, summaries, Live Brain,
 Profiler, add-on runs, trigger and error texts, feedback. Cost rows stay,
@@ -1445,6 +1466,7 @@ router.get('/agents/:slug/conversations', async (req, res) => {
     sendText(res, await alfredTools.listConversations({
       agentSlug: req.params.slug,
       limit: req.query.limit,
+      channel: req.query.channel ? String(req.query.channel) : null,
     }), 'text/plain');
   } catch (err) {
     console.error('[builder-mcp] conversations failed:', err);
@@ -3748,6 +3770,8 @@ router.get('/agents/:slug/customer-problems', async (req, res) => {
 // Same rows as the management center's conversations page
 // (/lybi/manage/<slug>/conversations): customerProblems.listConversations.
 
+const CUSTOMER_CHANNEL_WORDS = { whatsapp: 'on WhatsApp', web: 'in the site chat', voice: 'on the voice channel' };
+
 router.get('/agents/:slug/customer-conversations', async (req, res) => {
   try {
     const slug = req.params.slug;
@@ -3779,7 +3803,7 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
     const line = c => {
       const lead = c.problemIds.length ? byId.get(c.problemIds[0]) : null;
       return [
-        `- ${c.at} · ${c.conversationId ? `conversation ${c.conversationId}` : 'no conversation'}${c.customerName ? ` · customer: ${c.customerName}` : ''}${c.audience ? ` · ${c.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''} · ${STATUS[c.status]}${c.problemIds.length > 1 ? ` · ${c.problemIds.length} problems` : ''}`,
+        `- ${c.at} · ${c.conversationId ? `conversation ${c.conversationId}` : 'no conversation'}${c.channel ? ` · ${CUSTOMER_CHANNEL_WORDS[c.channel] || c.channel}` : ''}${c.customerName ? ` · customer: ${c.customerName}` : ''}${c.audience ? ` · ${c.audience === 'real' ? 'REAL customer' : 'TEST conversation'}` : ''} · ${STATUS[c.status]}${c.problemIds.length > 1 ? ` · ${c.problemIds.length} problems` : ''}`,
         ...(lead ? [
           `  what happened: ${lead.title}`,
           ...(lead.detail ? [`  which part and why: ${lead.detail}`] : []),
@@ -3797,10 +3821,11 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
   }
 });
 
-// ─── The agent's customer-chat users, real / test (tasks #999, #982) — read only ─
+// ─── The agent's users, real / demo / us (tasks #999, #982, #1067) — read only ─
 // Same list as the management center's Users page (/lybi/manage/<slug>/users):
-// builder/services/manageUsers.js. Changing a user (suspend, real customer,
-// delete) is done by a person on that page or in Admin → Users, not here.
+// builder/services/manageUsers.js — real / demo / us and simulations (#1067).
+// Changing a user (add, suspend, delete) is done by a person on that page or
+// in Admin → Users, not here.
 
 router.get('/agents/:slug/users', async (req, res) => {
   try {
@@ -3813,26 +3838,28 @@ router.get('/agents/:slug/users', async (req, res) => {
     const page = `${env ? env.app : '<the Lybi site>'}/lybi/manage/${encodeURIComponent(slug)}/users`;
     const line = u => `- user ${u.id} · ${u.name || '(no name)'}${u.phone ? ` · phone ${u.phone}` : ''}${u.email ? ` · ${u.email}` : ''}`
       + `${!u.name && u.externalId ? ` · id ${u.externalId}` : ''}`
-      + ` · ${u.conversations} customer conversation(s) · created ${u.createdAt ? u.createdAt.slice(0, 10) : '—'}`
+      + ` · ${u.conversations} conversation(s) · created ${u.createdAt ? u.createdAt.slice(0, 10) : '—'}`
       + ` · last active ${u.lastActiveAt || '—'}${u.suspended ? ` · SUSPENDED since ${String(u.suspendedAt).slice(0, 10)}${u.autoSuspended ? ' (auto-suspend)' : ''}` : ''}`
       + `${u.autoSuspendAt ? ` · auto-suspends at ${u.autoSuspendAt}` : ''}`
+      + `${u.signsInAtGo ? ' · signs in with name + phone at the personal link' : ''}`
       + `${u.shared ? ' · also on other agents' : ''}`;
-    const real = data.users.filter(u => u.audience === 'real');
-    const test = data.users.filter(u => u.audience === 'test');
+    const goLink = `${env ? env.app : '<the Lybi site>'}/${encodeURIComponent(slug)}/go`;
+    const of = kind => data.users.filter(u => u.kind === kind);
+    const list = (title, kind) => [
+      '', `${title} (${data.counts[kind]}${data.counts[kind] > of(kind).length ? `, the ${of(kind).length} most recently active` : ''}):`,
+      ...(of(kind).length ? of(kind).map(line) : ['- none']),
+    ];
     sendText(res, [
-      `Users of "${slug}" — the people of its customer chat (anyone who talked to it there, or was added for it in Admin → Users). Checked ${data.checkedAt}.`,
-      'REAL customer = the user is marked "Real customer" (Admin → Users, or the management center); their new conversations are real and triggers reach them. Everyone else is a TEST user (the team trying the chat, scripts).',
-      'Builder test-chat owners, simulations and synthetic personas are not users of the customer chat and are not listed.',
-      `The same list as the management center's Users page (${page}), where a person suspends, marks real / test or deletes a user. Read only here.`,
+      `Users of "${slug}" — anyone who talked to it in the customer chat, its simulated people, and people added for it. Checked ${data.checkedAt}.`,
+      'Three kinds, read from what is known (nobody marks them): REAL = came to the agent by themselves (a visitor of the public chat, WhatsApp, a voice page) · DEMO = we added them (Admin → Users or the management center), e.g. for a bank trying the agent · US AND SIMULATIONS = simulated people, our own browsers (they also have Builder test chats, or the chat opened them for a request of ours), our team\'s phones and emails, and browser ids from before 25.12.2026.',
+      `The personal link of a user who signs in with name + phone: ${goLink} (they type the name and phone they were added with).`,
+      'Builder test-chat owners and synthetic personas are not listed. The "Real customer" tick of Admin → Users is a separate switch (which new conversations triggers may reach) and is not shown here.',
+      `The same lists as the management center's Users page (${page}), where a person adds, suspends or deletes a user. Read only here.`,
+      ...list('Real users', 'real'),
+      ...list('Demo users', 'demo'),
+      ...list('Us and simulations', 'internal'),
       '',
-      `Real customers (${real.length}):`,
-      ...(real.length ? real.map(line) : ['- none']),
-      '',
-      `Test users (${test.length}):`,
-      ...(test.length ? test.map(line) : ['- none']),
-      ...(data.truncated ? ['', `Only the ${data.limit} most recently active users are listed.`] : []),
-      '',
-      `One user and their customer conversations: ${urls(req).base}/agents/${encodeURIComponent(slug)}/users/<user id>.`,
+      `One user and their conversations: ${urls(req).base}/agents/${encodeURIComponent(slug)}/users/<user id>.`,
     ].join('\n'));
   } catch (err) {
     simFail(res, err, 'list the users');
@@ -3850,14 +3877,17 @@ router.get('/agents/:slug/users/:userId', async (req, res) => {
       return res.status(404).type('text/plain').send(`No user ${req.params.userId} in the customer chat of "${slug}". Fetch ${urls(req).base}/agents/${encodeURIComponent(slug)}/users for the list.`);
     }
     const convs = await manageUsers.listConversations({ slug, userId: u.id });
+    const env = environments.currentEnvironment(urls(req).origin);
+    const KIND = { real: 'a REAL user', demo: 'a DEMO user', internal: 'one of US AND SIMULATIONS' };
     sendText(res, [
-      `User ${u.id} of "${slug}": ${u.name || '(no name)'} — ${u.audience === 'real' ? 'REAL customer' : 'TEST user'}${u.suspended ? `, SUSPENDED since ${String(u.suspendedAt).slice(0, 10)}${u.autoSuspended ? ' by their auto-suspend time' : ''} (cannot chat; nothing deleted)` : ''}${u.autoSuspendAt ? `, auto-suspends at ${u.autoSuspendAt} (set when the user was added; Admin → Users can turn it off)` : ''}.`,
+      `User ${u.id} of "${slug}": ${u.name || '(no name)'} — ${KIND[u.kind] || KIND.internal}${u.suspended ? `, SUSPENDED since ${String(u.suspendedAt).slice(0, 10)}${u.autoSuspended ? ' by their auto-suspend time' : ''} (cannot chat; nothing deleted)` : ''}${u.autoSuspendAt ? `, auto-suspends at ${u.autoSuspendAt} (set when the user was added; Admin → Users can turn it off)` : ''}.`,
       `Phone: ${u.phone || '—'} · email: ${u.email || '—'} · id: ${u.externalId || '—'}`,
       `Created ${u.createdAt || '—'} · last active ${u.lastActiveAt || '—'}${u.shared ? ' · also belongs to other agents' : ''}`,
+      ...(u.signsInAtGo ? [`Personal link: ${env ? env.app : '<the Lybi site>'}/${encodeURIComponent(u.agentSlug)}/go — they sign in with the name and phone above.`] : []),
       '',
-      `Customer conversations (${convs.length}${convs.length >= manageUsers.MAX_CONVERSATIONS ? `, the newest ${manageUsers.MAX_CONVERSATIONS}` : ''}):`,
+      `Conversations (${convs.length}${convs.length >= manageUsers.MAX_CONVERSATIONS ? `, the newest ${manageUsers.MAX_CONVERSATIONS}` : ''}):`,
       ...(convs.length
-        ? convs.map(c => `- conversation ${c.id} · ${c.audience === 'real' ? 'REAL' : 'TEST'} · started ${c.startedAt || '—'} · last ${c.lastActivityAt || '—'} · ${c.messageCount} message(s)${c.phase ? ` · phase: ${c.phase}` : ''} · read it: ${urls(req).base}/conversations/${c.id}`)
+        ? convs.map(c => `- conversation ${c.id} · ${c.simulation ? 'SIMULATION' : c.audience === 'real' ? 'REAL' : 'TEST'} · started ${c.startedAt || '—'} · last ${c.lastActivityAt || '—'} · ${c.messageCount} message(s)${c.phase ? ` · phase: ${c.phase}` : ''} · read it: ${urls(req).base}/conversations/${c.id}`)
         : ['- none yet']),
       '',
       'Read only.',

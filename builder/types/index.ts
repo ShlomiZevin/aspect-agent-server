@@ -264,6 +264,9 @@ export type AddonLane = 'main' | 'background' | 'offline';
  *                           summarizer's last run watermark (falls
  *                           back to `all` if the summarizer has
  *                           never fired or doesn't exist).
+ *                           `summarizerName` holds the summarizer's
+ *                           DOMAIN (its `brain.summary` slot — see
+ *                           `SummarizerConfig.domain`), not its label.
  *
  * Resolution lives in `historyService.js`. New modes apply to EVERY
  * addon, not just summarizers — a regular Thinker can read
@@ -744,15 +747,19 @@ export interface GuardrailVerdict {
  * Summarizer — distil chat history into a compact checkpoint.
  *
  * Lives on the `offline` lane (`AddonInstance.lane === 'offline'`),
- * fires per its `context.trigger`, writes to `brain.summary[name]`.
- * Other addons consume the synthesis via `{{summary:NAME}}` and can
+ * fires per its `context.trigger`, writes to `brain.summary[domain]`.
+ * Other addons consume the synthesis via `{{summary:DOMAIN}}` and can
  * read "messages since this checkpoint" via the `since_summarizer`
- * history mode.
+ * history mode (`summarizerName: DOMAIN`).
  *
- * `name` is both the token name (`{{summary:NAME}}`) and the
- * `since_summarizer.summarizerName` reference key. Free-form,
- * unique per agent — the validator enforces uniqueness so a stale
- * reference can't collide with a freshly-created summarizer.
+ * Name vs Domain (task #1080) — the same split as the Thinker and the
+ * KB Retriever: `name` is only the card label, `domain` is the slot.
+ * The slot is `domain` → else `name` → else `main`: summarizers made
+ * before #1080 have no `domain`, and their name WAS their slot, so they
+ * keep writing (and being read) exactly where they always did. One rule,
+ * `summarySlotOf` (server plugin) / `summarySlot` (client) — keep equal.
+ * Give each summarizer its own domain: two on one domain overwrite
+ * each other.
  */
 export interface SummarizerConfig {
   prompt: string;
@@ -771,9 +778,15 @@ export interface SummarizerConfig {
    * runaway answer. You pay for what is written, not for the limit.
    */
   maxOutputTokens?: number;
-  /** Token name used in `{{summary:NAME}}` AND in
-   *  `since_summarizer: NAME` history references. Unique per agent. */
+  /** User-editable addon label (shown on the chain card). Empty → the
+   *  plugin's display name, like every other addon. On a summarizer
+   *  without `domain` (made before #1080) it is also the slot. */
   name: string;
+  /** Where the synthesis is written — `brain.summary[domain]`, read
+   *  downstream with `{{summary:DOMAIN}}` and `since_summarizer`
+   *  (`summarizerName: DOMAIN`). Absent on summarizers made before
+   *  #1080 → the slot is `name`. New ones default to `main`. */
+  domain?: string;
 }
 
 /**
@@ -870,7 +883,8 @@ export interface Brain {
   /** Current reasoning — Thinker (and Field Interviewer's free-form
    *  keys) write here. */
   thinking: { [domain: string]: Record<string, unknown> };
-  /** Summarizer checkpoints, one slot per `SummarizerConfig.name`. */
+  /** Summarizer checkpoints, one slot per summarizer domain
+   *  (`SummarizerConfig.domain`, else its `name`). */
   summary:  { [name: string]: SummaryEntry };
 }
 

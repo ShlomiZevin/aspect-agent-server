@@ -50,13 +50,13 @@ const queries = [];
 // Rows as the Users query returns them (one per user per agent).
 const USERS = [
   { id: 1, name: 'Ronit', phone: '0501234567', email: null, external_id: 'manual_acme_0501234567_1', created_at: T0, last_active_at: null,
-    real_customer: true, suspended_at: null, slug: 'acme', conversations: 2, last_seen: T0, shared: false },
+    kind: 'demo', suspended_at: null, slug: 'acme', conversations: 2, last_seen: T0, shared: false },
   { id: 2, name: null, phone: null, email: null, external_id: 'smoke914-1792', created_at: T0, last_active_at: null,
-    real_customer: false, suspended_at: null, slug: 'acme', conversations: 1, last_seen: null, shared: false },
+    kind: 'real', suspended_at: null, slug: 'acme', conversations: 1, last_seen: null, shared: false },
   { id: 3, name: 'Shared Sam', phone: '0509999999', email: 'sam@x.com', external_id: 'builder-owner-x', created_at: T0, last_active_at: T0,
-    real_customer: false, suspended_at: null, slug: 'acme', conversations: 1, last_seen: T0, shared: true },
+    kind: 'internal', suspended_at: null, slug: 'acme', conversations: 1, last_seen: T0, shared: true },
   { id: 4, name: 'Olga', phone: '0521111111', email: null, external_id: 'manual_other_1', created_at: T0, last_active_at: T0,
-    real_customer: true, suspended_at: null, slug: 'other', conversations: 3, last_seen: T0, shared: false },
+    kind: 'demo', suspended_at: null, slug: 'other', conversations: 3, last_seen: T0, shared: false },
 ];
 const USER_CONVS = [
   { user_id: 1, slug: 'acme', id: 10, created_at: T0, last_message_at: new Date(T0.getTime() + 600000), audience: 'real', phase: 'Opening', message_count: 12 },
@@ -71,11 +71,6 @@ const fakeAdmin = {
     USERS.filter(u => u.id === id).forEach(u => { u.suspended_at = suspended ? T0.toISOString() : null; u.auto_suspend_at = null; });
     return { id };
   },
-  async setRealCustomer(id, real) {
-    adminCalls.push(['real', id, real]);
-    USERS.filter(u => u.id === id).forEach(u => { u.real_customer = real; });
-    return { id };
-  },
   // #1002: Add user + turn auto-suspend off, as admin.service does them.
   async createUser(d) {
     adminCalls.push(['create', d.name, d.phone, d.tenant, d.subscription, d.role, d.autoSuspendHours]);
@@ -84,7 +79,7 @@ const fakeAdmin = {
     }
     const id = Math.max(...USERS.map(u => u.id)) + 1;
     USERS.push({ id, name: d.name, phone: d.phone, email: null, external_id: `manual_${d.tenant}_${d.phone}_1`, created_at: new Date(), last_active_at: null,
-      real_customer: false, suspended_at: null, auto_suspend_at: d.autoSuspendHours ? new Date(Date.now() + d.autoSuspendHours * 3600 * 1000).toISOString() : null,
+      kind: 'demo', suspended_at: null, auto_suspend_at: d.autoSuspendHours ? new Date(Date.now() + d.autoSuspendHours * 3600 * 1000).toISOString() : null,
       slug: String(d.tenant).toLowerCase(), conversations: 0, last_seen: null, shared: false });
     return { id };
   },
@@ -128,9 +123,10 @@ const fakeDb = {
     if (/a\.id = ANY/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || params[0].includes(a.id)).map(testMark) };
     if (/FROM builder_agents a/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || a.slug === params[0]).map(testMark) };
     // The Users page (#999): builder/services/manageUsers.js
-    if (/WITH live AS/.test(sql)) {
+    if (/WITH conv AS/.test(sql)) {
       const [slugs, one, id] = params;
-      return { rows: USERS.filter(u => slugs.includes(u.slug) && (!one || u.slug === one) && (id === null || u.id === id)).map(u => ({ ...u })) };
+      const rows = USERS.filter(u => slugs.includes(u.slug) && (!one || u.slug === one) && (id === null || u.id === id)).map(u => ({ ...u }));
+      return { rows: rows.map(r => ({ ...r, kind_total: rows.filter(x => x.kind === r.kind).length })) };
     }
     if (/WHERE c\.user_id = \$1 AND lower\(a\.url_slug\) = \$2/.test(sql)) {
       return { rows: USER_CONVS.filter(c => c.user_id === params[0] && c.slug === params[1]) };
@@ -283,8 +279,8 @@ function check(name, cond, extra = '') {
     check('…the last messages oldest first, as customer / agent',
       conv.status === 200 && conv.json.messages.map(m => m.role).join() === 'customer,agent,customer' && conv.json.messages[0].text.startsWith('שלום'));
     const convSql = queries.find(q => /currentCrewId/.test(q.sql));
-    check('…customer chat only, and only on the agent in the address',
-      !!convSql && /c\.kind = 'user'/.test(convSql.sql) && /metadata->>'kind' = 'live'/.test(convSql.sql) && /a\.url_slug = \$2/.test(convSql.sql));
+    check('…customer chat and simulations only (no Builder test chats), and only on the agent in the address',
+      !!convSql && /c\.kind = 'user'/.test(convSql.sql) && /metadata->>'kind' IN \('live', 'simulation'\)/.test(convSql.sql) && /a\.url_slug = \$2/.test(convSql.sql));
     check('…no internals (no add-on runs, prompts or metadata)', conv.status === 200 && !/addonRuns|prompt|metadata/.test(conv.text));
     check('a conversation of another agent → 404', (await call('GET', '/api/manage/agents/other/conversations/10', { token: twoT })).status === 404);
     check('another agent\'s address → 403 (not theirs)', (await call('GET', '/api/manage/agents/other/conversations/10', { token: acmeT })).status === 403);
@@ -296,17 +292,27 @@ function check(name, cond, extra = '') {
 
     // ─── The Users page (#999, #982, #991) ─────────────────────────
     console.log('\n-- users');
+    // Our team's phones (the WhatsApp page's list) reach the query normalized (#1067).
+    config.set('whatsapp', JSON.stringify({ teamPhones: ['050-1234567', '+972 52 111 1111'] }));
     const ul = await call('GET', '/api/manage/agents/acme/users', { token: acmeT });
-    check('users: the agent\'s people, real and test', ul.status === 200 && ul.json.users.length === 3 && ul.json.real === 1 && ul.json.test === 2, ul.text.slice(0, 200));
+    check('users: the agent\'s people, each of one kind, with each kind\'s count (#1067)', ul.status === 200 && ul.json.users.length === 3
+      && ul.json.counts.real === 1 && ul.json.counts.demo === 1 && ul.json.counts.internal === 1 && ul.json.truncated === false, ul.text.slice(0, 200));
     const ronit = ul.json && ul.json.users.find(x => x.id === 1);
     check('…each with name / phone / conversations / created / last active / agent name',
-      !!ronit && ronit.name === 'Ronit' && ronit.phone === '0501234567' && ronit.conversations === 2 && ronit.audience === 'real'
+      !!ronit && ronit.name === 'Ronit' && ronit.phone === '0501234567' && ronit.conversations === 2 && ronit.kind === 'demo' && ronit.signsInAtGo === true
       && ronit.createdAt === T0.toISOString() && ronit.lastActiveAt === T0.toISOString() && ronit.agentName === 'Acme bank' && ronit.suspended === false);
     check('…no internals (no metadata, role, tenant)', ul.status === 200 && !/metadata|"role"|tenant/.test(ul.text));
-    const usersSql = queries.find(q => /WITH live AS/.test(q.sql));
-    check('…customer chat only, synthetic left out, real = the "Real customer" mark',
-      !!usersSql && /c\.kind = 'user'/.test(usersSql.sql) && /metadata->>'kind' = 'live'/.test(usersSql.sql)
-      && /'synthetic'/.test(usersSql.sql) && /'realCustomer'\) = 'true'/.test(usersSql.sql) && usersSql.params[1] === 'acme');
+    const usersSql = queries.find(q => /WITH conv AS/.test(q.sql));
+    check('…customer chat + simulations, synthetic left out',
+      !!usersSql && /c\.kind = 'user'/.test(usersSql.sql) && /metadata->>'kind' IN \('live', 'simulation'\)/.test(usersSql.sql)
+      && /'synthetic'/.test(usersSql.sql) && usersSql.params[1] === 'acme');
+    check('…the kind from what is known, never the "Real customer" tick: simulations / Builder test chats / opened by the team / team phones and emails → us; createdManually → demo; a visitor, WhatsApp, voice → real',
+      !!usersSql && /LIKE 'sim-%'/.test(usersSql.sql) && /'builder-preview', 'simulation'/.test(usersSql.sql)
+      && /'openedBy' = 'team'/.test(usersSql.sql) && /= ANY\(\$4::text\[\]\)/.test(usersSql.sql) && /FROM builder_people/.test(usersSql.sql)
+      && /'createdManually' = 'true' THEN 'demo'/.test(usersSql.sql) && /'openedBy' = 'visitor' OR u\.external_id ~\* '\^\(wa\|voice\)_' THEN 'real'/.test(usersSql.sql)
+      && /ELSE 'internal'/.test(usersSql.sql) && !/realCustomer/.test(usersSql.sql));
+    check('…the team phones as the WhatsApp page keeps them (digits, 972)', !!usersSql && JSON.stringify(usersSql.params[3]) === '["972501234567","972521111111"]', JSON.stringify(usersSql && usersSql.params[3]));
+    check('…each kind lists its own newest (a load test never pushes real people out)', !!usersSql && /PARTITION BY k\.kind/.test(usersSql.sql) && /kind_rank <= 1000/.test(usersSql.sql));
     check('users: another agent → 403', (await call('GET', '/api/manage/agents/other/users', { token: acmeT })).status === 403);
     check('users: no token → 401', (await call('GET', '/api/manage/agents/acme/users')).status === 401);
     check('every agent\'s users: two-agent grant → 403 not_all', (await call('GET', '/api/manage/users', { token: twoT })).json?.code === 'not_all');
@@ -324,14 +330,15 @@ function check(name, cond, extra = '') {
       sus.status === 200 && sus.json.user.suspended === true && JSON.stringify(adminCalls.at(-1)) === '["suspend",1,true]');
     const back = await call('POST', '/api/manage/agents/acme/users/1/suspend', { token: acmeT, body: { suspended: false } });
     check('reactivate', back.status === 200 && back.json.user.suspended === false);
+    const before = adminCalls.length;
     const mk = await call('POST', '/api/manage/agents/acme/users/2/real-customer', { token: acmeT, body: { real: true } });
-    check('mark real customer: moves to the real part', mk.status === 200 && mk.json.user.audience === 'real' && JSON.stringify(adminCalls.at(-1)) === '["real",2,true]');
+    check('no "real customer" action here any more (#1067: the kind is never marked) → 404, nothing changed', mk.status === 404 && adminCalls.length === before);
     const calls = adminCalls.length;
     const shared = await call('POST', '/api/manage/agents/acme/users/3/suspend', { token: acmeT, body: { suspended: true } });
     check('a person on other agents too → 409 user_shared, nothing changed', shared.status === 409 && shared.json.code === 'user_shared' && adminCalls.length === calls);
     check('…delete refused too', (await call('DELETE', '/api/manage/agents/acme/users/3', { token: acmeT })).status === 409 && adminCalls.length === calls);
     check('act on another agent\'s user → 403', (await call('DELETE', '/api/manage/agents/other/users/4', { token: acmeT })).status === 403 && adminCalls.length === calls);
-    check('act on a user not of this agent → 404', (await call('POST', '/api/manage/agents/acme/users/4/real-customer', { token: noaT, body: { real: false } })).status === 404 && adminCalls.length === calls);
+    check('act on a user not of this agent → 404', (await call('POST', '/api/manage/agents/acme/users/4/suspend', { token: noaT, body: { suspended: true } })).status === 404 && adminCalls.length === calls);
     check('act without a token → 401', (await call('DELETE', '/api/manage/agents/acme/users/2')).status === 401);
     const del = await call('DELETE', '/api/manage/agents/acme/users/2', { token: acmeT });
     check('delete: the one deletion service, this agent only, by whom; says how many conversations went', del.status === 200 && del.json.deleted === true && del.json.conversations === 1
@@ -339,12 +346,14 @@ function check(name, cond, extra = '') {
 
     // The MCP — read only
     const entry = await call('GET', '/builder/mcp');
-    check('MCP entry page teaches the users pages', entry.text.includes('/agents/<slug>/users`') && entry.text.includes('/agents/<slug>/users/<user id>'));
+    check('MCP entry page teaches the users pages and the three kinds', entry.text.includes('/agents/<slug>/users`') && entry.text.includes('/agents/<slug>/users/<user id>')
+      && entry.text.includes('REAL users (came to the agent by themselves), DEMO users') && entry.text.includes('<site>/<slug>/go'));
     const mu = await call('GET', '/builder/mcp/agents/acme/users');
-    check('MCP users: two lists, real and test', mu.status === 200 && /Real customers \(1\):/.test(mu.text) && /Test users \(1\):/.test(mu.text)
+    check('MCP users: three lists — real, demo, us and simulations — and the personal link', mu.status === 200 && /Real users \(0\):/.test(mu.text) && /Demo users \(1\):/.test(mu.text)
+      && /Us and simulations \(1\):/.test(mu.text) && mu.text.includes('/acme/go') && mu.text.includes('signs in with name + phone at the personal link')
       && mu.text.includes('Ronit') && mu.text.includes('Shared Sam') && mu.text.includes('also on other agents') && !mu.text.includes('Olga'), mu.text.slice(0, 400));
     const mone = await call('GET', '/builder/mcp/agents/acme/users/1');
-    check('MCP one user: their conversations with links', mone.status === 200 && mone.text.includes('REAL customer') && /conversation 10 .*\/conversations\/10/.test(mone.text), mone.text.slice(0, 300));
+    check('MCP one user: their conversations with links', mone.status === 200 && mone.text.includes('a DEMO user') && /Personal link: [^\n]*\/acme\/go/.test(mone.text) && /conversation 10 .*\/conversations\/10/.test(mone.text), mone.text.slice(0, 300));
     check('MCP users: unknown agent / user → 404', (await call('GET', '/builder/mcp/agents/nope/users')).status === 404 && (await call('GET', '/builder/mcp/agents/acme/users/4')).status === 404);
     check('MCP users are read only (no POST / DELETE)', (await call('POST', '/builder/mcp/agents/acme/users/1/suspend', { body: {} })).status === 404
       && (await call('DELETE', '/builder/mcp/agents/acme/users/1')).status === 404);
@@ -356,9 +365,9 @@ function check(name, cond, extra = '') {
     const passed = new Date(Date.now() - HOUR).toISOString();
     USERS.push(
       { id: 5, name: 'Avi', phone: '0502222222', email: null, external_id: 'manual_acme_0502222222_1', created_at: T0, last_active_at: null,
-        real_customer: false, suspended_at: null, auto_suspend_at: ahead, slug: 'acme', conversations: 0, last_seen: null, shared: false },
+        kind: 'demo', suspended_at: null, auto_suspend_at: ahead, slug: 'acme', conversations: 0, last_seen: null, shared: false },
       { id: 6, name: 'Dana', phone: '0503333333', email: null, external_id: 'manual_acme_0503333333_1', created_at: T0, last_active_at: null,
-        real_customer: false, suspended_at: null, auto_suspend_at: passed, slug: 'acme', conversations: 0, last_seen: null, shared: false },
+        kind: 'demo', suspended_at: null, auto_suspend_at: passed, slug: 'acme', conversations: 0, last_seen: null, shared: false },
     );
     const al = await call('GET', '/api/manage/agents/acme/users', { token: acmeT });
     const avi = al.json && al.json.users.find(x => x.id === 5);
@@ -367,7 +376,7 @@ function check(name, cond, extra = '') {
     check('a limit that passed: suspended since that time, by the limit, nothing written',
       !!dana && dana.suspended === true && dana.suspendedAt === passed && dana.autoSuspended === true && dana.autoSuspendAt === null
       && USERS.find(u => u.id === 6).suspended_at === null, JSON.stringify(dana));
-    const usersSql2 = queries.filter(q => /WITH live AS/.test(q.sql)).at(-1);
+    const usersSql2 = queries.filter(q => /WITH conv AS/.test(q.sql)).at(-1);
     check('…the Users query reads the auto-suspend key', !!usersSql2 && /'autoSuspendAt' AS auto_suspend_at/.test(usersSql2.sql));
     const mau = await call('GET', '/builder/mcp/agents/acme/users');
     check('MCP users: "auto-suspends at" and "(auto-suspend)"',
@@ -385,8 +394,8 @@ function check(name, cond, extra = '') {
     const noga = add.json && add.json.user;
     check('add user: Admin\'s own createUser, tenant = the agent, demo / user, 48 h',
       add.status === 201 && JSON.stringify(adminCalls.at(-1)) === '["create","Noga","0505555555","acme","demo","user",48]', add.text.slice(0, 300));
-    check('…comes back as a user of the agent: test, not suspended, auto-suspend time set',
-      !!noga && noga.agentSlug === 'acme' && noga.audience === 'test' && noga.suspended === false
+    check('…comes back as a user of the agent: demo, with the personal link, not suspended, auto-suspend time set',
+      !!noga && noga.agentSlug === 'acme' && noga.kind === 'demo' && noga.signsInAtGo === true && noga.suspended === false
       && Math.abs(Date.parse(noga.autoSuspendAt) - (Date.now() + 48 * HOUR)) < 10000);
     const add24 = await call('POST', '/api/manage/agents/acme/users', { token: acmeT, body: { name: 'Tal', phone: '0506666666', autoSuspendHours: 24 } });
     check('add user with 24 h', add24.status === 201 && Math.abs(Date.parse(add24.json.user.autoSuspendAt) - (Date.now() + 24 * HOUR)) < 10000);

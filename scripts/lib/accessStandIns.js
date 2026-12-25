@@ -69,7 +69,7 @@ function install() {
   Object.assign(owner, {
     findConversation: async id => { if (T.down) throw new Error('database down'); return CONVS.get(Number(id)) || null; },
     findOwner: async x => { if (T.down) throw new Error('database down'); return USERS.get(String(x)) || null; },
-    createAnonymousOwner: async x => { if (owner.isAccountId(x)) throw new Error('account id'); T.inserts++; const u = { id: nextUser++, externalId: String(x) }; USERS.set(u.externalId, u); return u; },
+    createAnonymousOwner: async (x, o = {}) => { if (owner.isAccountId(x)) throw new Error('account id'); T.inserts++; const u = { id: nextUser++, externalId: String(x), openedBy: o.openedBy || null }; USERS.set(u.externalId, u); return u; },
     agentExists: async s => s === 'acme',
   });
   return { google, owner };

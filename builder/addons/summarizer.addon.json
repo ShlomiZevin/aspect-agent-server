@@ -1,8 +1,8 @@
 {
   "pluginId":          "summarizer",
   "displayName":       "Summarizer",
-  "description":       "Distil chat history into a compact checkpoint. Other addons read it via {{summary:NAME}}.",
-  "purpose":           "Offline-lane addon that produces a rolling synthesis of the conversation under a named slot in `brain.summary`. Fires on a configurable trigger (`every_n_messages` or `on_transition`) AFTER the user-facing response streams — never blocks the reply. Pair with the `since_summarizer` history mode: a downstream Thinker / Talker can read just the messages added since this checkpoint last fired, cutting prompt size dramatically on long conversations. Use `on_transition` when you want a clean handoff payload between crews — the summary captures decisions and unresolved threads from the previous crew. Use `every_n_messages` to keep prompts compact over the lifetime of one chat. The synthesis is rolling-replace: each run overwrites the slot wholesale, so consumers always see the current view, not an append log of past checkpoints.",
+  "description":       "Distil chat history into a compact checkpoint. Other addons read it via {{summary:DOMAIN}}.",
+  "purpose":           "Offline-lane addon that produces a rolling synthesis of the conversation under a slot in `brain.summary`. Two lines, like the Thinker and the KB Retriever (task #1080): `config.name` is only the card label (empty = \"Summarizer\"); `config.domain` is the slot it writes — read it downstream with {{summary:DOMAIN}}, and point a `since_summarizer` history mode at it with `summarizerName: DOMAIN` (that key holds the summarizer's DOMAIN, not its label). Renaming the domain in the Builder rewrites those tokens and history pointers. A summarizer with no `domain` (made before #1080) writes to its `name`, which was the slot then — so leave existing ones as they are; when you add a domain to one, give it the value its name has, or move every {{summary:...}} token and summarizerName with it. Give each summarizer its own domain: two on one domain overwrite each other. Fires on a configurable trigger (`every_n_messages` or `on_transition`) AFTER the user-facing response streams — never blocks the reply. Pair with the `since_summarizer` history mode: a downstream Thinker / Talker can read just the messages added since this checkpoint last fired, cutting prompt size dramatically on long conversations. Use `on_transition` when you want a clean handoff payload between crews — the summary captures decisions and unresolved threads from the previous crew. Use `every_n_messages` to keep prompts compact over the lifetime of one chat. The synthesis is rolling-replace: each run overwrites the slot wholesale, so consumers always see the current view, not an append log of past checkpoints.",
   "icon":              "📝",
   "color":             "#0891b2",
 
@@ -21,7 +21,8 @@
   "defaultPromptTemplate": "{{prompt}}",
 
   "defaultConfig": {
-    "name":  "Summarizer",
+    "name":   "",
+    "domain": "main",
     "model": { "providerId": "openai", "modelId": "gpt-4o-mini" },
     "prompt": "{{persona}}\n\nYou are summarising a conversation so that other parts of the system can work with a compact view of what's happened.\n\nWhat you know:\n{{memory}}\n\nStyle:\n- Bullet structure when the chat has multiple distinct threads; paragraph when it has one continuous arc.\n- Keep declared intents, decisions, named entities, and unresolved questions. Drop greetings, repetition, mid-stream corrections.\n- 6–12 lines target. Hard cap 25 lines.\n- Refer to the user as \"the user\". Refer to the assistant as \"the agent\".\n\nReturn a JSON object: { \"text\": \"<your synthesis>\" }\n\nOutput JSON only — no preamble, no markdown fences."
   },

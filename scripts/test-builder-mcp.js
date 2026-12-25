@@ -794,6 +794,12 @@ async function removeIfPresent(slug) {
       addonsPage.status === 200 && (addonsPage.text.match(/config\.webSearch/g) || []).length >= 2);
     check('/addons says the Talker and the Thinker search only where the prompt allows it',
       (addonsPage.text.match(/searches ONLY where this prompt allows it/g) || []).length >= 2);
+    // #1080: the Summarizer has a Domain line (the slot) apart from its Name (the label).
+    check('/addons teaches the Summarizer domain (slot) apart from its name, and the old-agent fallback',
+      addonsPage.text.includes('{{summary:DOMAIN}}') && addonsPage.text.includes('"domain": "main"')
+      && addonsPage.text.includes('summarizerName: DOMAIN') && addonsPage.text.includes('made before #1080'));
+    check('entry page says a slot is the domain, not the label (Summarizer included)',
+      doc.text.includes('{{summary:DOMAIN}}') && doc.text.includes('Renaming a label never moves a slot'));
     check('entry page opens with which environment this is', doc.text.includes('## Environments'));
     const envRes = await get('/environments');
     const envs = envRes.status === 200 ? JSON.parse(envRes.text) : null;
@@ -951,8 +957,8 @@ async function removeIfPresent(slug) {
     section('users');
     check('entry page teaches the users pages', doc.text.includes(`${base}/agents/<slug>/users`) && doc.text.includes(`${base}/agents/<slug>/users/<user id>`));
     const usersPage = await get(`/agents/${TEST_SLUG}/users`);
-    check('users read: real and test lists', usersPage.status === 200 && usersPage.text.includes(`Users of "${TEST_SLUG}"`)
-      && /Real customers \(\d+\):/.test(usersPage.text) && /Test users \(\d+\):/.test(usersPage.text), usersPage.text.slice(0, 200));
+    check('users read: the three kinds (#1067)', usersPage.status === 200 && usersPage.text.includes(`Users of "${TEST_SLUG}"`)
+      && /Real users \(\d+/.test(usersPage.text) && /Demo users \(\d+/.test(usersPage.text) && /Us and simulations \(\d+/.test(usersPage.text), usersPage.text.slice(0, 200));
     check('users: unknown agent → 404', (await get('/agents/zz-no-such-agent/users')).status === 404);
     check('users: unknown user → 404', (await get(`/agents/${TEST_SLUG}/users/999999999`)).status === 404);
     check('users are read only (no POST)', (await post(`/agents/${TEST_SLUG}/users/1/suspend`, {})).status === 404);

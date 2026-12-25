@@ -4,8 +4,15 @@
  * Fires on its configured offline-lane trigger (every_n_messages or
  * on_transition). Reads its own slice of chat history (per its
  * `context.history`), calls the LLM, writes the synthesis to
- * `brain.summary[name]` with a watermark = highest message id this
+ * `brain.summary[DOMAIN]` with a watermark = highest message id this
  * run included.
+ *
+ * Name vs Domain (task #1080) — the same split as the Thinker and the
+ * KB Retriever: `config.name` is only the card label, `config.domain`
+ * is the slot it writes (read via `{{summary:DOMAIN}}` and the
+ * `since_summarizer` history mode). Summarizers made before #1080 have
+ * no `domain`: their slot was their name, so `summarySlotOf` falls back
+ * to the name — every existing agent keeps writing where it always did.
  *
  * Output JSON shape (the prompt teaches the LLM the convention):
  *   { "text": "<synthesis>" }
@@ -28,6 +35,17 @@ const historyService = require('../../runtime/historyService');
 const descriptor = require('../../addons/summarizer.addon.json');
 
 const SUMMARIZER_PLUGIN_ID = descriptor.pluginId;
+
+/**
+ * The `brain.summary` slot a Summarizer writes: its `domain`; when it
+ * has none (made before #1080), its `name`, which was the slot then;
+ * `main` when both are empty. The client mirrors this rule in
+ * `src/builder/plugins/summarizer/summarySlot.ts` — keep them equal.
+ */
+function summarySlotOf(cfg) {
+  const pick = v => (typeof v === 'string' ? v.trim() : '');
+  return pick(cfg?.domain) || pick(cfg?.name) || 'main';
+}
 
 /**
  * Compute the watermark for this run.
@@ -74,8 +92,9 @@ async function run(ctx) {
   } = ctx;
 
   const start = Date.now();
-  const cfg = instance.config || {};
-  const name = (typeof cfg.name === 'string' && cfg.name.trim()) ? cfg.name.trim() : 'main';
+  // The slot this run writes. The memory write keeps its `name` key —
+  // that is the slot key in `brain.summary` (builderMemory.applyWrites).
+  const name = summarySlotOf(instance.config || {});
 
   // Empty history slice — nothing to summarise. Still bump the
   // watermark (so consumers' "since checkpoint" filter accurately
@@ -140,4 +159,4 @@ registerPlugin({
   run,
 });
 
-module.exports = { SUMMARIZER_PLUGIN_ID };
+module.exports = { SUMMARIZER_PLUGIN_ID, summarySlotOf };
