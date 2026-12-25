@@ -23,6 +23,21 @@ const LONG_RUN_COOLDOWN_MS = 5 * 60 * 1000;
 let longRunsActive = 0;
 const longRunFailedAt = new Map(); // conversationId -> ms of the last failed long run
 
+// Pre-flight estimate (#134): the planner's total cost from a plain EXPLAIN
+// (no execution, ~0.1s). At or above this cost the query starts as a long run
+// right away instead of first burning 15s on a timeout. Calibrated 2026-12-25
+// on the last 30 days of chat SQL: 200K flagged 51/57 Bigud timeouts and 1/112
+// Bigud queries that finished in time. A false flag only means the query runs
+// under the longer limit and the user is told it is heavy.
+const HEAVY_QUERY_COST = parseInt(process.env.HEAVY_QUERY_COST || '200000');
+// Above this the query does not finish even as a long run: of 10 past timeouts
+// re-run under 75s, 5 of 6 between 200K and 1.5M finished, all 4 from 1.7M up
+// did not. Such a query is sent back once for a cheaper rewrite and otherwise
+// not run at all — the user gets the "shorter period?" offer at once instead
+// of after a 75s wait.
+const TOO_HEAVY_QUERY_COST = parseInt(process.env.TOO_HEAVY_QUERY_COST || '2000000');
+const EXPLAIN_TIMEOUT_MS = 3000;
+
 const SCHEMA_RE = /^[a-z0-9_]+$/i;
 const TABLE_RE  = /^[a-z0-9_]+$/i;
 
@@ -172,6 +187,7 @@ class DataQueryService {
     const MAX_ATTEMPTS = 3;
     const BUDGET_MULTIPLIER = 2.5; // total query-phase wall clock, as a multiple of one timeout
     let prevError = null, prevSql = null;
+    let rewroteForCost = false;
 
     try {
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -243,6 +259,40 @@ class DataQueryService {
         // Step 2: Execute — connection acquired only now
         const client = await this.pool.connect();
         try {
+          if (longRunAllowed && !longRun && this._longRunAvailable(conversationId)) {
+            const cost = await this._estimateCost(client, sql);
+            if (cost != null && cost >= TOO_HEAVY_QUERY_COST) {
+              if (!rewroteForCost && attempt < MAX_ATTEMPTS) {
+                rewroteForCost = true;
+                console.log(`   [attempt ${attempt}] Estimated cost ${Math.round(cost)} >= ${TOO_HEAVY_QUERY_COST}, asking for a cheaper rewrite`);
+                prevError = await this._timeoutHint(customerSchema, LONG_QUERY_TIMEOUT_MS, { keepPeriod: true });
+                prevSql = sql;
+                continue;
+              }
+              console.log(`   [attempt ${attempt}] Estimated cost ${Math.round(cost)} >= ${TOO_HEAVY_QUERY_COST}, not run`);
+              slowQueryService.logSlowQuery({
+                agentName, schemaName: customerSchema, question, sql,
+                durationMs: Date.now() - startTime, queryType: 'timeout',
+                errorMessage: `Not run: estimated cost ${Math.round(cost)} is beyond what finishes in ${Math.round(LONG_QUERY_TIMEOUT_MS / 1000)} seconds`,
+              }).catch(() => {});
+              return {
+                error: true, timeout: true,
+                message: this._getTimeoutMessage(LONG_QUERY_TIMEOUT_MS, { notRun: true }),
+                sql, explanation, confidence, data: [], rowCount: 0,
+                annotations: gateUnresolvedTerms.length ? { unresolvedTerms: gateUnresolvedTerms } : null,
+              };
+            }
+            if (cost != null && cost >= HEAVY_QUERY_COST) {
+              longRunsActive++;
+              longRun = true;
+              timeout = LONG_QUERY_TIMEOUT_MS;
+              console.log(`   [attempt ${attempt}] Estimated cost ${Math.round(cost)} >= ${HEAVY_QUERY_COST}, starting as a long run (${timeout}ms)`);
+              require('./thinking.service').addProcessingStep(
+                conversationId,
+                `Heavy question - this one takes longer than usual (up to ${Math.round(timeout / 1000)} seconds)`
+              );
+            }
+          }
           await client.query(`SET statement_timeout = ${timeout}`);
           const result = await client.query(sql);
           const duration = Date.now() - startTime;
@@ -305,8 +355,7 @@ class DataQueryService {
 
           let skippedLongRun = false;
           if (isTimeout && longRunAllowed && !longRun) {
-            const failedAt = longRunFailedAt.get(conversationId);
-            if (failedAt && Date.now() - failedAt < LONG_RUN_COOLDOWN_MS) {
+            if (this._longRunCoolingDown(conversationId)) {
               // A long run already failed in this conversation: answer now
               // instead of making the user wait through another one.
               skippedLongRun = true;
@@ -336,7 +385,9 @@ class DataQueryService {
           // the budget stops that at the point it stops being a retry and starts
           // being a second failure.
           const budgetLeft = (Date.now() - startTime) + timeout <= timeout * BUDGET_MULTIPLIER;
-          const canRetry = !skippedLongRun && attempt < MAX_ATTEMPTS && (!isTimeout || (attempt < 2 && budgetLeft));
+          // A long run that timed out is final: the user has already waited for it.
+          const canRetry = !skippedLongRun && attempt < MAX_ATTEMPTS
+            && (!isTimeout || (!longRun && attempt < 2 && budgetLeft));
           if (canRetry) {
             console.log(`   [attempt ${attempt}] SQL ${isTimeout ? 'timeout' : 'error'}, retrying: ${error.message}`);
             prevError = isTimeout ? await this._timeoutHint(customerSchema, timeout) : error.message;
@@ -508,8 +559,36 @@ class DataQueryService {
       : `${base} There are no pre-aggregated views in this schema, so narrow the date range, reduce the number of grouping columns, or drop joins that are not needed for the answer.`;
   }
 
-  _getTimeoutMessage(timeoutMs = QUERY_TIMEOUT_MS) {
-    return `The query took too long and was automatically stopped after ${Math.round(timeoutMs / 1000)} seconds.\n\nIt has been logged in the Query Optimizer dashboard where an admin can analyze it and create the necessary database indexes to make similar queries much faster.\n\nTell the user this question reads more data than can be answered right now, and OFFER to run the same question for a shorter period (e.g. the last 3 months) or a narrower scope (one store, one category). Do NOT narrow it yourself and present that as the answer — ask first. Do NOT split it into many smaller data calls in this reply.`;
+  /** @private — a failed long run in this conversation blocks further ones for a while */
+  _longRunCoolingDown(conversationId) {
+    const failedAt = longRunFailedAt.get(conversationId);
+    return !!failedAt && Date.now() - failedAt < LONG_RUN_COOLDOWN_MS;
+  }
+
+  /** @private */
+  _longRunAvailable(conversationId) {
+    return longRunsActive < LONG_RUN_MAX_ACTIVE && !this._longRunCoolingDown(conversationId);
+  }
+
+  /**
+   * @private — the planner's total cost for `sql`, without running it; null when
+   * EXPLAIN itself fails (the query then runs as usual and reports its own error).
+   */
+  async _estimateCost(client, sql) {
+    try {
+      await client.query(`SET statement_timeout = ${EXPLAIN_TIMEOUT_MS}`);
+      const { rows } = await client.query(`EXPLAIN (FORMAT JSON) ${sql}`);
+      return rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Total Cost'] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  _getTimeoutMessage(timeoutMs = QUERY_TIMEOUT_MS, { notRun = false } = {}) {
+    const what = notRun
+      ? `The query was estimated to need more than ${Math.round(timeoutMs / 1000)} seconds, so it was not run.`
+      : `The query took too long and was automatically stopped after ${Math.round(timeoutMs / 1000)} seconds.`;
+    return `${what}\n\nIt has been logged in the Query Optimizer dashboard where an admin can analyze it and create the necessary database indexes to make similar queries much faster.\n\nTell the user this question reads more data than can be answered right now, and OFFER to run the same question for a shorter period (e.g. the last 3 months) or a narrower scope (one store, one category). Do NOT narrow it yourself and present that as the answer — ask first. Do NOT split it into many smaller data calls in this reply.`;
   }
 
   /**
