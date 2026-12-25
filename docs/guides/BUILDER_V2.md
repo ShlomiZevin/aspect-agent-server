@@ -3424,3 +3424,35 @@ rewrites a short briefing from the items alone. Code: `aspect-agent-server/liveD
   (staging DB; harness-served feeds and a fake model: claim, one-run-at-a-time,
   record, cut, unchanged, tick, duplicate, delete). `test-error-registry.js`
   now scans `liveData/` too.
+
+### 80. Conversations — last activity, the channel, and the management center's page (board #1066)
+
+- **Last activity, not `updated_at`.** The V2 runtime does not move
+  `conversations.updated_at` on a turn (only a rename / crew override /
+  transition do). WhatsApp keeps ONE conversation per phone, so it sank below
+  newer Builder chats and fell out of "today". Every conversation list (Admin's
+  tab, the management center, the MCP) now orders and filters by
+  `COALESCE(last_message_at, created_at)` — the column migration 044's
+  trigger stamps on every message.
+- **The channel** is one rule, `builder/services/conversationChannel.js`
+  (JS `channelOf` and SQL `channelSql`): `conversations.channel`
+  whatsapp / voice, otherwise the surface `metadata.kind` — live → web,
+  builder-preview → builder, simulation → simulation. A filter and counts in
+  Admin's list (`?channel=`), the management center and the MCP. No WhatsApp
+  management (numbers, templates, delivery) — later.
+- **One reader service**, `builder/services/conversationReader.js` (list,
+  overview, run), behind Admin's `adminConversationsRoute.js` (now thin) and
+  the management center. The overview `withMessages` adds the chat with each
+  reply's `replyTiming` (replyMs / firstTextMs) and its turn.
+- **Management center → "שיחות"** (`/lybi/manage/<scope>/conversations`,
+  `src/manage/pages/ConversationsPage/`): the period, search, channel
+  segments, the problems page's tile filters (`?filter=act|ok|problems|slow|test`),
+  each customer conversation's status; `?c=<id>` opens ONE page — the chat in
+  turns with each reply's response time, the problem under its message, the
+  turn's steps (open one for its output, what it saved, input and raw output)
+  and what the agent knew / thought after it; "פתיחה ב־Builder" for
+  every-agent managers. Server: `builder/services/manageConversations.js`,
+  `GET /api/manage/agents/:slug/conversation-list`,
+  `…/conversations/:id/reader`, `…/runs/:runId`, `GET /api/manage/conversation-list`.
+  Turn grouping shared with Admin: `src/builder/conversationTurns.ts`.
+- **Tests:** `node scripts/test-conversation-reader.js` (offline, PGlite).

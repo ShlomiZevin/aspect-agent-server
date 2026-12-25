@@ -29,6 +29,13 @@ const builderProjects = require('../../builder/services/builderProjects');
 const { stripVersionBodies } = require('./alfredContext');
 const alfredChats = require('./alfredChats');
 const changeLog = require('./changeLog');
+const { CHANNELS, channelOf, channelSql } = require('../../builder/services/conversationChannel');
+
+/** A conversation's channel, for a line an AI reads (#1066). */
+const CHANNEL_WORDS = {
+  whatsapp: 'WhatsApp', web: 'the customer chat on the site', voice: 'the voice channel',
+  builder: 'the Builder chat', simulation: 'a simulation',
+};
 
 function drizzle() {
   return db.getDrizzle();
@@ -84,17 +91,21 @@ async function readAgent(slug, ownerUserId) {
 
 // ─── Conversations + runs ──────────────────────────────────────────
 
-async function listConversations({ agentSlug, limit = 10 }) {
+async function listConversations({ agentSlug, limit = 10, channel = null }) {
   const legacyAgentId = await alfredChats.resolveLegacyAgentId(agentSlug);
+  const onlyChannel = CHANNELS.includes(channel) ? channel : null;
   const rows = await drizzle().select()
     .from(conversations)
     .where(and(
       eq(conversations.agentId, legacyAgentId),
       eq(conversations.kind, 'user'),
+      ...(onlyChannel ? [sql`${sql.raw(channelSql('conversations'))} = ${onlyChannel}`] : []),
     ))
-    .orderBy(desc(conversations.updatedAt))
+    // Last activity = the last message (stamped by the database on every
+    // insert, #1066) — updated_at does not move on a turn.
+    .orderBy(sql`COALESCE(${conversations.lastMessageAt}, ${conversations.createdAt} AT TIME ZONE 'UTC') DESC`)
     .limit(Math.min(Math.max(Number(limit) || 10, 1), 30));
-  if (rows.length === 0) return 'No chat conversations exist for this agent yet.';
+  if (rows.length === 0) return onlyChannel ? `No conversations on ${CHANNEL_WORDS[onlyChannel]} for this agent.` : 'No chat conversations exist for this agent yet.';
   const lines = rows.map(c => {
     const crew = c.metadata?.currentCrewId ? ` · current crew: ${c.metadata.currentCrewId}` : '';
     // Which surface it was born in — a simulated conversation (an outside
@@ -102,9 +113,11 @@ async function listConversations({ agentSlug, limit = 10 }) {
     const kind = c.metadata?.kind === 'live' ? ' · customer /live'
       : c.metadata?.kind === 'simulation' ? ` · SIMULATED (a test run by ${c.metadata?.simulation?.by || 'an AI'}'s assistant${c.metadata?.simulation?.label ? ` — "${c.metadata.simulation.label}"` : ''})`
         : c.metadata?.kind === 'builder-preview' ? ' · builder preview' : '';
-    return `- conversation ${c.id} · started ${fmtTime(c.createdAt)} · last activity ${fmtTime(c.updatedAt)}${kind}${crew}`;
+    const ch = channelOf(c);
+    const channel = ch ? ` · channel: ${CHANNEL_WORDS[ch]}` : '';
+    return `- conversation ${c.id} · started ${fmtTime(c.createdAt)} · last activity ${fmtTime(c.lastMessageAt || c.createdAt)}${kind}${channel}${crew}`;
   });
-  return [`Recent chats (builder preview, customer /live and simulated test runs), newest first (times in ${TZ}):`, ...lines].join('\n');
+  return [`${onlyChannel ? `Recent chats on ${CHANNEL_WORDS[onlyChannel]}` : 'Recent chats (builder preview, customer /live — the site, WhatsApp, voice — and simulated test runs)'}, newest activity first (times in ${TZ}):`, ...lines].join('\n');
 }
 
 /** One run → a compact digest line-block. Full detail via read_run. */
@@ -152,7 +165,7 @@ async function readConversation({ conversationId }) {
   }
 
   const lines = [
-    `Conversation ${convId} — transcript with per-turn addon runs.`,
+    `Conversation ${convId} — transcript with per-turn addon runs.${channelOf(conv) ? ` Channel: ${CHANNEL_WORDS[channelOf(conv)]}.` : ''}`,
     'Prompts/outputs are truncated in this digest — zoom into any run with read_run(runId) for the FULL assembled prompt and raw output.',
     '',
   ];

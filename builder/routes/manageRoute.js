@@ -20,6 +20,18 @@
  *       every customer conversation of the period, each with its status (#1001)
  *   GET /api/manage/agents/:slug/conversations/:id
  *       one customer conversation's basic facts + last messages (the "צפייה" window)
+ *   GET /api/manage/agents/:slug/conversation-list?range=… (or from/to)[&q][&channel][&filter][&page]
+ *       the conversations page (#1066): every Builder conversation whose last
+ *       activity is in the period, newest first, 50 a page, each with its
+ *       channel (whatsapp · web · voice · builder · simulation) and, for a
+ *       customer conversation, its status; counts per channel; `filter` =
+ *       a problems-page tile (act · ok · problems · slow · test)
+ *   GET /api/manage/agents/:slug/conversations/:id/reader
+ *       one conversation turn by turn: messages (each reply's wait),
+ *       add-on runs, profile, Profiler panels, its problems
+ *   GET /api/manage/agents/:slug/runs/:runId    one add-on run in full
+ *   GET /api/manage/conversation-list?…         every agent (every-agent grant only)
+ *       (builder/services/manageConversations.js → conversationReader.js, Admin's engine)
  *   GET /api/manage/customer-problems?range=today|week (or from/to)[&agent=<slug>]
  *   GET /api/manage/conversations?range=… (or from/to)[&agent=<slug>]
  *       every agent — only for an every-agent grant (403 'not_all' otherwise)
@@ -67,6 +79,8 @@ const customerProblems = require('../services/customerProblems');
 const manageAccess = require('../services/manageAccess');
 const manageSession = require('../services/manageSession');
 const manageConversation = require('../services/manageConversation');
+const manageConversations = require('../services/manageConversations');
+const conversationReader = require('../services/conversationReader');
 const manageUsers = require('../services/manageUsers');
 const fieldSetup = require('../services/fieldSetup');
 const manageTeam = require('../services/manageTeam');
@@ -211,6 +225,47 @@ router.get('/agents/:slug/conversations/:id', requireAgentAccess, async (req, re
     res.json(conv);
   } catch (err) {
     fail(res, err, 'conversation');
+  }
+});
+
+// ─── The conversations page (#1066) ────────────────────────────────
+// Admin's conversation list and reader (builder/services/conversationReader.js)
+// with each customer conversation's problems — builder/services/manageConversations.js.
+
+const listQuery = req => ({
+  period: periodOf(req),
+  q: req.query.q ? String(req.query.q) : '',
+  channel: req.query.channel ? String(req.query.channel) : null,
+  filter: req.query.filter ? String(req.query.filter) : null,
+  page: req.query.page,
+});
+
+router.get('/agents/:slug/conversation-list', requireAgentAccess, async (req, res) => {
+  try {
+    const slug = String(req.params.slug);
+    res.json({ scope: 'agent', agentSlug: slug, ...(await manageConversations.listPage({ slug, ...listQuery(req) })) });
+  } catch (err) {
+    fail(res, err, 'conversation list');
+  }
+});
+
+router.get('/agents/:slug/conversations/:id/reader', requireAgentAccess, async (req, res) => {
+  try {
+    const data = await manageConversations.readerOf({ slug: String(req.params.slug), conversationId: req.params.id });
+    if (!data) return res.status(404).json({ error: 'No such conversation on this agent', code: 'no_conversation' });
+    res.json(data);
+  } catch (err) {
+    fail(res, err, 'conversation reader');
+  }
+});
+
+router.get('/agents/:slug/runs/:runId', requireAgentAccess, async (req, res) => {
+  try {
+    const run = await conversationReader.runOf({ slug: String(req.params.slug), runId: req.params.runId });
+    if (!run) return res.status(404).json({ error: 'No such step on this agent', code: 'no_run' });
+    res.json({ run });
+  } catch (err) {
+    fail(res, err, 'conversation step');
   }
 });
 
@@ -427,6 +482,14 @@ router.get('/conversations', requireAll, async (req, res) => {
     res.json({ scope: 'all', agentSlug: null, filter: agent, ...(await customerProblems.listConversations({ slug: agent, ...periodOf(req) })) });
   } catch (err) {
     fail(res, err, 'all conversations');
+  }
+});
+
+router.get('/conversation-list', requireAll, async (req, res) => {
+  try {
+    res.json({ scope: 'all', agentSlug: null, ...(await manageConversations.listPage({ slug: null, ...listQuery(req) })) });
+  } catch (err) {
+    fail(res, err, 'all conversation list');
   }
 });
 

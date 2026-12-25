@@ -68,6 +68,7 @@
 const db = require('../../services/db.pg');
 const { audienceOf } = require('../runtime/conversationAudience');
 const registry = require('./errorRegistry');
+const { CHANNEL_SQL } = require('./conversationChannel');
 
 /** A customer message still unanswered after this many minutes is a problem. */
 const NO_REPLY_MINUTES = 3;
@@ -379,7 +380,8 @@ async function servedCounts(from, to, slug) {
 async function conversationRows(from, to, slug) {
   const { rows } = await db.query(
     `SELECT c.id AS conversation_id, a.url_slug AS agent_slug, NULLIF(u.name, '') AS name,
-            c.metadata->>'audience' AS audience, lm.created_at AS last_at, left(lm.content, ${LAST_MESSAGE_CHARS + 20}) AS last_msg
+            c.metadata->>'audience' AS audience, ${CHANNEL_SQL} AS channel,
+            lm.created_at AS last_at, left(lm.content, ${LAST_MESSAGE_CHARS + 20}) AS last_msg
        FROM conversations c
        JOIN agents a ON a.id = c.agent_id
        LEFT JOIN users u ON u.id = c.user_id
@@ -794,6 +796,8 @@ function buildConversations(convRows, problems, nameOf) {
       agentName: nameOf.get(c.agent_slug) || c.agent_slug,
       customerName: c.name || null,
       audience: audienceOf({ audience: c.audience }),
+      // whatsapp | web | voice (#1066)
+      channel: c.channel || null,
       at: iso(c.last_at),
       lastCustomerMessage: c.last_msg ? clip(c.last_msg) : null,
       status: 'ok',
@@ -812,6 +816,7 @@ function buildConversations(convRows, problems, nameOf) {
         agentName: x.agentName,
         customerName: x.customerName,
         audience: x.audience,
+        channel: null,
         at: x.at,
         lastCustomerMessage: x.lastCustomerMessage,
         status: 'ok',
