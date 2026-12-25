@@ -37,6 +37,10 @@
  *
  * Agent: rows are found by the agent's display name (what the runtime
  * logs) or its slug — same as the MCP's /agents/<slug>/usage.
+ *
+ * The management center (#1068) reads the same report on its own period
+ * ('YYYY-MM-DD~YYYY-MM-DD', Israel days inclusive) and, for every agent at
+ * once, `overview()`.
  */
 
 const fs = require('fs');
@@ -85,10 +89,12 @@ function describeProcess(proc) {
 // ─── Period ───────────────────────────────────────────────────────────
 const PERIODS = new Set(['today', '7d', '30d', '90d', 'all']);
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// 'YYYY-MM-DD~YYYY-MM-DD' — local days, inclusive (the management center's period, #1068).
+const RANGE_RE = /^(\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})$/;
 
 function normalizePeriod(p) {
   const s = String(p || '').trim();
-  return PERIODS.has(s) || DAY_RE.test(s) ? s : '30d';
+  return PERIODS.has(s) || DAY_RE.test(s) || RANGE_RE.test(s) ? s : '30d';
 }
 
 /** SQL condition on llm_usage `u.created_at` (naive UTC) for a period. */
@@ -99,6 +105,8 @@ function periodSql(period, params) {
   const local = () => `(u.created_at at time zone 'UTC' at time zone $${params.push(TZ)})::date`;
   if (period === 'today') { const l = local(); return `${l} = (now() at time zone $${params.length})::date`; }
   if (DAY_RE.test(period)) { const l = local(); return `${l} = $${params.push(period)}::date`; }
+  const range = period.match(RANGE_RE);
+  if (range) { const l = local(); return `${l} between $${params.push(range[1])}::date and $${params.push(range[2])}::date`; }
   const days = Number(period.replace('d', '')) || 30;
   return `u.created_at > (now() at time zone 'UTC') - make_interval(days => $${params.push(days)})`;
 }
@@ -457,4 +465,70 @@ async function conversationDetail({ agentSlug, conversation, period, crew, addon
   };
 }
 
-module.exports = { report, conversationDetail, _internal: { describeProcess, instanceMap, normalizePeriod, conversationsOf, applyFilters, sumUp } };
+/**
+ * Every agent at once (the management center's "all agents" view, #1068):
+ * the period's calls, tokens and estimated cost per agent. `agents` are the
+ * Builder agents the caller may see ({ slug, name }); a row is theirs by
+ * display name or slug, as in buildPeriod. Calls of any other name (Alfred,
+ * a script, a removed agent) are summed in `other`, with their names.
+ */
+async function overview({ period, agents }) {
+  const p = normalizePeriod(period);
+  const params = [];
+  const where = periodSql(p, params);
+  const [byModel, byAgent] = await Promise.all([
+    db.query(
+      `select coalesce(u.agent_name, '') as agent, u.model,
+              count(*)::int as n, coalesce(sum(u.input_tokens), 0)::bigint as i, coalesce(sum(u.output_tokens), 0)::bigint as o
+         from llm_usage u where ${where} group by 1, 2`,
+      params,
+    ),
+    // Pairs, not counts: one agent's calls can carry its name or its slug.
+    db.query(
+      `select distinct coalesce(u.agent_name, '') as agent, trim(u.conversation_id) as conv
+         from llm_usage u where ${where} and nullif(trim(u.conversation_id), '') is not null`,
+      params,
+    ),
+  ]);
+
+  const owner = new Map();
+  for (const a of agents || []) for (const n of [a.name, a.slug]) if (n && !owner.has(n)) owner.set(n, a.slug);
+  const blank = () => ({ calls: 0, input: 0, output: 0, cost: 0, unpriced: 0, searches: 0, conversations: 0 });
+  const per = new Map();
+  const other = { ...blank(), names: [] };
+  const into = name => (owner.has(name) ? (per.get(owner.get(name)) || per.set(owner.get(name), blank()).get(owner.get(name))) : other);
+
+  for (const r of byModel.rows) {
+    const t = into(r.agent);
+    const i = Number(r.i); const o = Number(r.o);
+    const searches = models.isWebSearchUsage(r.model);
+    if (searches) t.searches += o; else { t.calls += r.n; t.input += i; t.output += o; }
+    const cost = models.costOf(r.model, i, o);
+    if (cost == null) t.unpriced += r.n; else t.cost += cost;
+    if (t === other && r.agent && !other.names.includes(r.agent)) other.names.push(r.agent);
+  }
+  const seen = new Map();
+  for (const r of byAgent.rows) {
+    const t = into(r.agent);
+    const set = seen.get(t) || seen.set(t, new Set()).get(t);
+    if (!set.has(r.conv)) { set.add(r.conv); t.conversations += 1; }
+  }
+
+  const list = (agents || [])
+    .filter(a => per.has(a.slug))
+    .map(a => ({ slug: a.slug, name: a.name || a.slug, ...per.get(a.slug) }))
+    .sort((a, b) => b.cost - a.cost || b.calls - a.calls);
+  const all = [...list, other];
+  const summary = blank();
+  for (const t of all) for (const k of Object.keys(summary)) summary[k] += t[k];
+
+  return {
+    period: p,
+    timezone: TZ,
+    summary,
+    agents: list,
+    other: other.calls || other.searches ? { ...other, names: other.names.sort() } : null,
+  };
+}
+
+module.exports = { report, conversationDetail, overview, _internal: { describeProcess, instanceMap, normalizePeriod, conversationsOf, applyFilters, sumUp } };

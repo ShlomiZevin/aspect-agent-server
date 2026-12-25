@@ -56,6 +56,13 @@
  *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
  *          data retention for the whole environment — retentionRoute.js (anyone reads;
  *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
+ *   GET    /api/manage/agents/:slug/model-usage?range…[&crew&addon&model&view=runs|conversations&offset&limit]
+ *   GET    /api/manage/agents/:slug/model-usage/conversation?id=<conversationId|unlinked>&range…
+ *          "שימוש במודלים" (#1068) — Admin's LLM Usage report (llmUsageReport.js) on this period
+ *   GET    /api/manage/model-usage?range…       every agent's calls / tokens / estimated cost (every-agent grant only)
+ *   GET    /api/manage/billing?range… (or from/to)   "חיוב בפועל" (#1068 / #964): what OpenAI and Anthropic
+ *          really charged (their Admin APIs) next to our estimate, UTC days — every-agent grant only
+ *          (builder/services/modelSpend.js, providerSpend.js)
  *
  * Who is who: builder/services/manageSession.js (the token — identity only)
  * and builder/services/manageAccess.js (the grants). The problem words come
@@ -569,6 +576,100 @@ router.post('/whatsapp/numbers/:phoneNumberId/disconnect', requireAll, async (re
       { actor: req.manageUser.email, via: 'manage', confirm: (req.body || {}).confirm === true }));
   } catch (err) {
     waFail(res, err, 'disconnecting a WhatsApp number');
+  }
+});
+
+// ─── Model usage + billing (#1068 / #964) ──────────────────────────
+// "שימוש במודלים": Admin's LLM Usage (#953) — the same report
+// (builder/services/llmUsageReport.js), on the management center's period.
+// "חיוב בפועל": what OpenAI / Anthropic really charged, next to our estimate
+// (builder/services/modelSpend.js + providerSpend.js — the Admin keys stay on the server).
+
+const llmUsage = require('../services/llmUsageReport');
+const modelSpend = require('../services/modelSpend');
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const israelDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' });
+const dayBefore = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) - n * 86400000).toISOString().slice(0, 10);
+
+/** The page's period as Israel days { from, to } — today, this week (today + 6 before) or ?from=&to=. */
+function daysOf(req) {
+  const p = periodOf(req);
+  const today = israelDay.format(new Date());
+  if (p.range === 'today') return { from: today, to: today };
+  if (p.range === 'week') return { from: dayBefore(today, 6), to: today };
+  const { from, to } = p;
+  if (!DAY_RE.test(from || '') || !DAY_RE.test(to || '')) throw new customerProblems.BadRangeError('from and to must be days, YYYY-MM-DD');
+  if (from > to) throw new customerProblems.BadRangeError('from is after to');
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 + 1 > customerProblems.MAX_RANGE_DAYS) {
+    throw new customerProblems.BadRangeError(`at most ${customerProblems.MAX_RANGE_DAYS} days`);
+  }
+  return { from, to };
+}
+
+/** llmUsageReport's period: 'today' or 'YYYY-MM-DD~YYYY-MM-DD' (Israel days). */
+function usagePeriodOf(req) {
+  if (periodOf(req).range === 'today') return 'today';
+  const { from, to } = daysOf(req);
+  return `${from}~${to}`;
+}
+
+const usageFilters = q => ({
+  crew: q.crew != null && q.crew !== '' ? String(q.crew) : undefined,
+  addon: q.addon ? String(q.addon) : undefined,
+  model: q.model ? String(q.model) : undefined,
+});
+
+router.get('/agents/:slug/model-usage', requireAgentAccess, async (req, res) => {
+  try {
+    const out = await llmUsage.report({
+      agentSlug: String(req.params.slug),
+      period: usagePeriodOf(req),
+      ...usageFilters(req.query),
+      view: req.query.view === 'conversations' ? 'conversations' : 'runs',
+      offset: req.query.offset,
+      limit: req.query.limit,
+    });
+    if (!out) return res.status(404).json({ error: `No agent "${req.params.slug}".`, code: 'no_agent' });
+    res.json({ scope: 'agent', checkedAt: new Date().toISOString(), ...out });
+  } catch (err) {
+    fail(res, err, 'model usage');
+  }
+});
+
+router.get('/agents/:slug/model-usage/conversation', requireAgentAccess, async (req, res) => {
+  try {
+    if (!req.query.id) return res.status(400).json({ error: 'Missing id', code: 'bad_request' });
+    const out = await llmUsage.conversationDetail({
+      agentSlug: String(req.params.slug),
+      conversation: String(req.query.id),
+      period: usagePeriodOf(req),
+      ...usageFilters(req.query),
+    });
+    if (!out) return res.status(404).json({ error: `No agent "${req.params.slug}".`, code: 'no_agent' });
+    res.json(out);
+  } catch (err) {
+    fail(res, err, 'model usage conversation');
+  }
+});
+
+router.get('/model-usage', requireAll, async (req, res) => {
+  try {
+    const agents = await manageAccess.agentsFor(req.manageUser);
+    const out = await llmUsage.overview({ period: usagePeriodOf(req), agents: agents.map(a => ({ slug: a.slug, name: a.name })) });
+    res.json({ scope: 'all', checkedAt: new Date().toISOString(), ...out });
+  } catch (err) {
+    fail(res, err, 'all model usage');
+  }
+});
+
+router.get('/billing', requireAll, async (req, res) => {
+  try {
+    const { from, to } = daysOf(req);
+    res.json(await modelSpend.report({ fromDay: from, toDay: to }));
+  } catch (err) {
+    if (err instanceof modelSpend.BadSpendPeriodError) return res.status(400).json({ error: err.message, code: err.code });
+    fail(res, err, 'billing');
   }
 });
 
