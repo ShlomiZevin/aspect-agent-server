@@ -957,8 +957,8 @@ async function removeIfPresent(slug) {
     section('users');
     check('entry page teaches the users pages', doc.text.includes(`${base}/agents/<slug>/users`) && doc.text.includes(`${base}/agents/<slug>/users/<user id>`));
     const usersPage = await get(`/agents/${TEST_SLUG}/users`);
-    check('users read: real and test lists', usersPage.status === 200 && usersPage.text.includes(`Users of "${TEST_SLUG}"`)
-      && /Real customers \(\d+\):/.test(usersPage.text) && /Test users \(\d+\):/.test(usersPage.text), usersPage.text.slice(0, 200));
+    check('users read: the three kinds (#1067)', usersPage.status === 200 && usersPage.text.includes(`Users of "${TEST_SLUG}"`)
+      && /Real users \(\d+/.test(usersPage.text) && /Demo users \(\d+/.test(usersPage.text) && /Us and simulations \(\d+/.test(usersPage.text), usersPage.text.slice(0, 200));
     check('users: unknown agent → 404', (await get('/agents/zz-no-such-agent/users')).status === 404);
     check('users: unknown user → 404', (await get(`/agents/${TEST_SLUG}/users/999999999`)).status === 404);
     check('users are read only (no POST)', (await post(`/agents/${TEST_SLUG}/users/1/suspend`, {})).status === 404);
