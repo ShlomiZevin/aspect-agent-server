@@ -117,6 +117,8 @@ const HE_WORD_MAP = {
   rank: 'דירוג', within: 'בתוך', segment: 'סגמנט', segments: 'סגמנטים', all: 'כל', of: 'מתוך', share: 'נתח',
   band: 'טווח', group: 'קבוצה', median: 'חציון', response: 'תגובה', minutes: 'דקות', hours: 'שעות',
   top: 'מובילים', best: 'הכי טוב', worst: 'הכי חלש', by: 'לפי',
+  gross: 'גולמי', seller: 'מוכר', sellers: 'מוכרים', salesperson: 'איש מכירות',
+  receipt: 'קבלה', receipts: 'קבלות', invoices: 'חשבוניות', distinct: 'מספר',
 };
 
 // Words and headers that belong to ONE agent's domain live in that agent's own
@@ -133,7 +135,7 @@ const AGENT_LABELS = {
 // "קוד מחסן" — code of-warehouse — not "מחסן קוד"), the reverse of English
 // ("warehouse code"). When the last English token is one of these common
 // head nouns, its Hebrew translation is moved to the front of the label.
-const HE_HEAD_NOUNS = new Set(['code', 'name', 'description', 'number', 'count', 'id', 'price', 'value', 'balance', 'type', 'date', 'lines', 'units', 'items', 'score', 'rate']);
+const HE_HEAD_NOUNS = new Set(['code', 'name', 'description', 'number', 'count', 'id', 'price', 'value', 'balance', 'type', 'date', 'lines', 'units', 'items', 'score', 'rate', 'profit']);
 
 function isHebrewText(str) {
   return HEBREW_RE.test(String(str || ''));

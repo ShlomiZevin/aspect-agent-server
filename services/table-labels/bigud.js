@@ -63,6 +63,7 @@ module.exports = {
     expected_delivery_date: 'תאריך אספקה צפוי',
     total_open_qty: 'סה"כ כמות פתוחה',
     total_open_value: 'סה"כ שווי פתוח',
+    units_sold: 'יחידות שנמכרו',
     inv_min: 'מלאי מינימום',
     inv_max: 'מלאי מקסימום',
   },

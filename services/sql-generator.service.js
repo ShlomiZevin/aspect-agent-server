@@ -364,7 +364,10 @@ measure (discount, commission, invoice count) and a missing grain alike.`;
    */
   _buildDataRecencySection(schemaName, dataThroughDate) {
     if (!dataThroughDate) return '';
-    const year = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }).slice(0, 4);
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+    const year = today.slice(0, 4);
+    const y = new Date(`${today}T12:00:00Z`); y.setUTCDate(y.getUTCDate() - 1);
+    const yesterday = y.toISOString().slice(0, 10);
     return `
 
 ## ⏱ DATA RECENCY — ANCHOR EVERY RELATIVE DATE TO THIS
@@ -377,6 +380,8 @@ This is a periodic export, not a live feed. \`CURRENT_DATE\` is NOT the end of t
 - RIGHT: \`WHERE d >= DATE '${dataThroughDate}' - INTERVAL '4 weeks' AND d <= DATE '${dataThroughDate}'\`
 
 Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison. "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.
+
+**"Yesterday" / "אתמול" and "today" / "היום" are calendar days, not offsets from the data's end: today is ${today}, yesterday is ${yesterday}.** A nightly export usually ends on yesterday, so "yesterday's sales" is \`d = DATE '${yesterday}'\` — never ${dataThroughDate} minus one day. If the day asked for is after ${dataThroughDate}, query ${dataThroughDate} (the latest day there is) and say in the explanation that the data ends on ${dataThroughDate}.
 
 **A month or quarter named WITHOUT a year ("in November", "בנובמבר", "Q3") means that month or quarter of the current year, ${year} — never another year, even when the data also holds it.** If that period of ${year} has no data (it starts after ${dataThroughDate}), still query it for ${year} and say in the explanation: "There is no data for <month> ${year} — please name the year." Do not answer about an earlier year instead.`;
   }
