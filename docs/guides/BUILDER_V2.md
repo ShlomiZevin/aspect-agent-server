@@ -3458,3 +3458,43 @@ The Summarizer now has the same two lines as the Thinker and the KB Retriever.
   old summarizer unchanged, a new one on its own domain read downstream). `--dump <folder>` prints
   what an agent's summarizer writes and the next steps read on that folder's code; master and this
   change print the same for an old summarizer.
+
+### 81. Management center — model usage and the real bill (board #1068 / #964)
+
+- **"שימוש במודלים"** (`/lybi/manage/<slug>/model-usage`, every scope) is Admin's
+  LLM Usage (#953) in the center's look: the same report
+  (`builder/services/llmUsageReport.js`), on the center's period (today / week /
+  from–to — a new `YYYY-MM-DD~YYYY-MM-DD` period of Israel days). "All agents" =
+  `overview()`: calls, tokens and estimated cost per agent (by display name or
+  slug); calls under any other name (Alfred, scripts) are summed as "מחוץ לסוכנים".
+- **"חיוב בפועל"** (`/lybi/manage/all/billing`, every-agent grant only) — what
+  OpenAI and Anthropic really charged, next to our estimate:
+  - **Actual** — `builder/services/providerSpend.js`, the providers' Admin APIs:
+    OpenAI `/organization/costs` (USD per day × API key × line item × project) +
+    `/usage/completions|embeddings` (tokens per key); Anthropic
+    `/organizations/cost_report` (per workspace × description — **amounts are
+    cents**) + `/usage_report/messages` (tokens per key). Anthropic cannot split
+    cost by key. The whole organization: every environment, every script.
+  - **Keys** — `openai_admin_api_key` / `anthropic_admin_api_key` through
+    provider-config (a `provider_config` row beats `OPENAI_ADMIN_API_KEY` /
+    `ANTHROPIC_ADMIN_API_KEY` in the env file). Never the model key; nothing
+    returns or logs a key. No key → the provider shows "אין מפתח ניהול"
+    (the variable in the tooltip); a refusal is not cached.
+  - **This environment's key** = the model key the server sends, found in the
+    providers' key lists by its redacted hint; its row carries our tokens and
+    estimate — the one exact comparison.
+  - **Estimate** — `builder/services/modelSpend.js`: this environment's
+    `llm_usage` × list price per provider × UTC day × model (dated provider ids
+    joined to ours, the web-search line to `web-search-<provider>`). Vertex calls
+    (`<p>@vertex`) are billed by Google: kept apart, out of the gap.
+  - UTC days (as the providers bill), default this month, at most 92 days;
+    answers cached 5 minutes. Read-only, no table.
+- Admin → Billing now opens the center's page. The old screen read the
+  organization's usage with the model key (OpenAI) or no key, parsed Anthropic's
+  usage report wrongly (no cost there, a date instead of a time) and read one page
+  of 7 days; the Aspect dashboard keeps its own (`services/billing.service.js`).
+- **Not in the MCP**: the organization's bill is Lybi's, not something an AI
+  building agents reads or changes. Per-customer keys (#964 part 1) are not built:
+  they need decisions (what a customer is, who makes the projects / workspaces)
+  and a change to how the LLM services pick a key.
+- **Battery:** `scripts/test-model-spend.js` (offline: fake providers, PGlite).
