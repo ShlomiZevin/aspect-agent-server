@@ -737,6 +737,16 @@ POST ${base}/environments/<env>/agents/<slug>/copy
     \`full\` export) — that is how you check what a prompt actually got.
   - Switching a live field to several values is the person's call (it
     changes what the agent injects) — propose it, don't just do it.
+- Add-ons that write a brain slot have TWO lines: \`name\` is only the card
+  label; the slot is \`domain\` — Thinker → \`{{thinking:DOMAIN}}\`, KB
+  Retriever ("Writes to") → \`{{kb:DOMAIN}}\`, Summarizer →
+  \`{{summary:DOMAIN}}\` and \`"history": { "mode": "since_summarizer",
+  "summarizerName": "<its DOMAIN>" }\`. A Summarizer without \`domain\` (made
+  before #1080) writes to its \`name\` — leave it; if you give it a domain,
+  use the value its name has, or move every \`{{summary:…}}\` token and
+  \`summarizerName\` that points at it. Renaming a label never moves a slot —
+  except on such an old Summarizer: set its \`domain\` to the old name in the
+  same change (the Builder does that for you).
 - Crews are separate entities, saved one at a time, but the agent has ONE
   version number: every save — the agent or one crew — becomes the agent's
   next version (v7 = the agent and each crew as of v7). Adding a crew means

@@ -52,7 +52,7 @@
       "token": "{{summary}}",
       "category": "section",
       "trigger": "%",
-      "render": "Full ## Summary dump as markdown. Every declared summarizer with a current text, rendered as a ### NAME sub-block. Empty if no summarizer has fired yet.",
+      "render": "Full ## Summary dump as markdown. Every summarizer slot with a current text, rendered as a ### DOMAIN sub-block. Empty if no summarizer has fired yet.",
       "example": "{{summary}}",
       "picker_label": "All summaries"
     }
@@ -181,10 +181,10 @@
       "picker_group": "Field DC"
     },
     {
-      "token": "{{summary:NAME}}",
+      "token": "{{summary:DOMAIN}}",
       "category": "value",
       "trigger": "%",
-      "render": "The current text of one summarizer slot, inline (bare — no `### NAME` heading; wrap in your own copy if you want one). Empty string when the named summarizer hasn't fired yet or no longer exists.",
+      "render": "The current text of one summarizer slot, inline (bare — no `### DOMAIN` heading; wrap in your own copy if you want one). DOMAIN is the Summarizer's Domain line (`config.domain`; a summarizer made before #1080 has none and writes to its `name`). Empty string when that summarizer hasn't fired yet or no longer exists.",
       "example": "## Where things stand\n{{summary:main}}",
       "picker_group": "Summaries"
     },

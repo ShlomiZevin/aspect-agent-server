@@ -177,12 +177,27 @@ shape as every other addon descriptor.
 
 ### Config shape
 
+> **Updated by task #1080 (2026-12-25): Name and Domain are two lines**, like
+> the Thinker and the KB Retriever. `name` is the card label; `domain` is the
+> slot (`brain.summary[domain]`, `{{summary:DOMAIN}}`, `since_summarizer`'s
+> `summarizerName`). Slot rule: `domain` → else `name` → else `main`
+> (`summarySlotOf` in the plugin, `summarySlot` on the client). Summarizers
+> made before #1080 have no `domain` and keep writing to their name; no data
+> migration. New ones start with `name: ""`, `domain: "main"`. In the
+> Builder, renaming the Domain cascades the tokens and history pointers
+> (`useSlotRenameCascade(agentId, 'summarizer')`); editing the Name of an old
+> summarizer first pins `domain` to its current slot, so the label edit never
+> moves the slot.
+
 ```ts
 interface SummarizerConfig {
-  /** Token name. Used in `{{summary:NAME}}` AND in `since_summarizer: NAME`
-   *  history mode. Free-form, lowercase + underscores by convention.
-   *  Unique per agent (validator enforces). */
+  /** Card label. Empty → the plugin name. (Before #1080 it was also the
+   *  slot; it still is on a summarizer with no `domain`.) */
   name: string;
+  /** The slot: `{{summary:DOMAIN}}` AND `since_summarizer`'s
+   *  `summarizerName`. Lowercase + underscores by convention. Give each
+   *  summarizer its own. */
+  domain?: string;
   /** Synthesis prompt. Mention-aware; standard tokens available
    *  (`@memory`, `!thinking`, `#parameters`, `^persona`, `*dynamic`,
    *  `/summary` to reference other summarizers). */
@@ -191,9 +206,8 @@ interface SummarizerConfig {
 }
 ```
 
-There's no `displayName` — the chain card uses `config.name` (the
-token name itself), since seeing the token at a glance is what the
-author needs.
+The chain card shows `config.name` (empty → "Summarizer"), like every
+other addon; the Domain line under it shows the token.
 
 ### Output shape
 
@@ -530,9 +544,9 @@ history mode that points at `coarse`'s watermark.
    addons triggered in the same turn.
 4. **Per conversation.** Trigger counters AND output blobs are
    per-conversation. Cross-conversation accumulation is out of scope.
-5. **Free-form `name`.** The author picks it; it's the token name AND
-   the history-mode reference. Validator enforces uniqueness per
-   agent.
+5. **Free-form `domain`** (was `name` until #1080). The author picks
+   it; it's the token name AND the history-mode reference. `name` is
+   only the label.
 6. **One trigger per addon.** Want both "every 5 steps" and "after
    transition"? Make two summarizers — they're cheap.
 7. **Rolling replace.** Each run overwrites
