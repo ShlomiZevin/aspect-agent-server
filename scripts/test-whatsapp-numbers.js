@@ -13,6 +13,9 @@
  *      Meta, the 'sent' row linked to the message, a connected number, a
  *      failure.
  *   C. manageRoute.js's WhatsApp doors — mounted alone over the same stand-ins.
+ *   E. a customer's phone matched to an agent on a number (#1092): phones.js,
+ *      numbers.agentFor(number, phone), the replier answering by phone, and
+ *      each sent part linked to its conversation message (#1100).
  */
 const path = require('path');
 const http = require('http');
@@ -41,6 +44,8 @@ const agents = [
 let numbersTable = [];
 let changes = [];
 let events = [];
+let phonesTable = [];      // whatsapp_phone_agents (#1092)
+let phonesMissing = false;
 let tablesMissing = false;
 const config = new Map();   // provider_config (team phones, #1077)
 
@@ -50,6 +55,34 @@ function query(sql, params = []) {
   }
   const s = sql.replace(/\s+/g, ' ').trim();
   if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(s)) return { rows: [] };
+  if (/whatsapp_phone_agents/.test(s)) {
+    if (phonesMissing) { const e = new Error('relation "whatsapp_phone_agents" does not exist'); e.code = '42P01'; throw e; }
+    const agentOf = id => agents.find(a => a.id === id);
+    if (s.startsWith('SELECT p.agent_id FROM whatsapp_phone_agents p JOIN builder_agents a')) {
+      const p = phonesTable.find(x => x.phone_number_id === params[0] && x.phone === params[1]);
+      return { rows: p && !agentOf(p.agent_id).archived_at ? [{ agent_id: p.agent_id }] : [] };
+    }
+    if (s.startsWith('SELECT p.phone_number_id, p.phone, p.updated_by')) {
+      return { rows: [...phonesTable].reverse().map(p => ({ ...p, ...agentOf(p.agent_id), contact_name: p.phone === '972541112222' ? 'Dana' : null })) };
+    }
+    if (s.startsWith('SELECT p.agent_id, a.slug, a.archived_at')) {
+      const p = phonesTable.find(x => x.phone_number_id === params[0] && x.phone === params[1]);
+      return { rows: p ? [{ agent_id: p.agent_id, ...agentOf(p.agent_id) }] : [] };
+    }
+    if (s.startsWith('SELECT count(*)::int AS n FROM whatsapp_phone_agents')) return { rows: [{ n: phonesTable.filter(p => p.phone_number_id === params[0]).length }] };
+    if (s.startsWith('INSERT INTO whatsapp_phone_agents')) {
+      const [pnid, phone, agentId, by] = params;
+      const cur = phonesTable.find(x => x.phone_number_id === pnid && x.phone === phone);
+      if (cur) Object.assign(cur, { agent_id: agentId, updated_by: by, updated_at: new Date() });
+      else phonesTable.push({ phone_number_id: pnid, phone, agent_id: agentId, created_by: by, updated_by: by, updated_at: new Date() });
+      return { rows: [], rowCount: 1 };
+    }
+    if (s.startsWith('DELETE FROM whatsapp_phone_agents')) {
+      const hit = phonesTable.find(x => x.phone_number_id === params[0] && x.phone === params[1]);
+      phonesTable = phonesTable.filter(x => x !== hit);
+      return { rows: hit ? [{ ...agentOf(hit.agent_id) }] : [], rowCount: hit ? 1 : 0 };
+    }
+  }
   if (s.startsWith('SELECT a.id, a.slug, a.archived_at')) {
     let rows = agents;
     if (/WHERE a\.id = \$1/.test(s)) rows = agents.filter(a => a.id === params[0]);
@@ -81,8 +114,8 @@ function query(sql, params = []) {
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith("INSERT INTO whatsapp_events (id, kind, wamid, phone_number_id, display_phone, to_phone, msg_type, text, occurred_at, payload, reply_to")) {
-    const [id, wamid, pnid, display, to, text, payload, replyTo, handledBy, agentId, convId] = params;
-    events.push({ id, kind: 'sent', wamid, phone_number_id: pnid, display_phone: display, to_phone: to, text, payload: JSON.parse(payload), reply_to: replyTo, handled_by: handledBy, agent_id: agentId, conversation_id: convId });
+    const [id, wamid, pnid, display, to, msgType, text, payload, replyTo, handledBy, agentId, convId, messageId] = params;
+    events.push({ id, kind: 'sent', wamid, phone_number_id: pnid, display_phone: display, to_phone: to, msg_type: msgType, text, payload: JSON.parse(payload), reply_to: replyTo, handled_by: handledBy, agent_id: agentId, conversation_id: convId, message_id: messageId });
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith('UPDATE whatsapp_events SET handled_at = now()')) {
@@ -182,7 +215,7 @@ process.env.WHATSAPP_WABA_ID = '1177688877535155';
 const numbers = require(path.join(ROOT, 'whatsappWebhook/numbers.js'));
 // The agent's turn: stubbed for B (what the replier does with it); the real
 // agentTurn.js is tested in D over a fake runtime endpoint.
-const replying = (...texts) => async a => { for (const t of texts) await a.onReply(t, 77); return { conversationId: 77, replies: texts, blocked: false, created: true }; };
+const replying = (...texts) => async a => { for (const [i, t] of texts.entries()) await a.onReply(t, 77, 501 + i); return { conversationId: 77, replies: texts, blocked: false, created: true }; };
 let agentAnswer = replying('שלום! איך אפשר לעזור?');
 const agentCalls = [];
 // Like the real answer(): a words-producer (a voice note) runs first; null → no turn.
@@ -298,6 +331,7 @@ async function expectError(fn, code) {
   check('agent: its reply goes back through Meta (no default reply)', sentToMeta.length === 2 && sentToMeta[1].body.text.body === '\u200Fשלום! איך אפשר לעזור?');
   const agentSent = events.filter(x => x.kind === 'sent' && x.reply_to === 'in3');
   check('agent: the reply is recorded as sent by the agent, in its conversation', agentSent.length === 1 && agentSent[0].handled_by === 'agent' && agentSent[0].agent_id === 'ag1' && agentSent[0].conversation_id === 77);
+  check('agent: the sent row carries the conversation message it is (#1100)', agentSent[0].message_id === 501);
   const in3 = events.find(x => x.id === 'in3');
   check('agent: the message is handled by the agent, with the conversation', in3.handled_by === 'agent' && in3.agent_id === 'ag1' && in3.conversation_id === 77 && !in3.handle_error);
 
@@ -306,6 +340,7 @@ async function expectError(fn, code) {
   events.push(msg('in5', 'text', { text: 'ספר לי הכל' }));
   res = await replier.handleNew([events[events.length - 1]]);
   const longParts = events.filter(x => x.kind === 'sent' && x.reply_to === 'in5');
+  check('agent: every part of a split reply carries the same conversation message (#1100)', longParts.length >= 2 && longParts.every(x => x.message_id === 501));
   check('agent: a reply longer than WhatsApp allows is split, each part ≤ 4000 and sent in order',
     longParts.length >= 2 && longParts.every(x => x.text.length <= 4000) && longParts.map(x => x.text).join(' ').replace(/\s+/g, ' ').trim() === long.replace(/\s+/g, ' ').trim(), `${longParts.length} parts, sizes ${longParts.map(x => x.text.length)}`);
 
@@ -517,6 +552,9 @@ async function expectError(fn, code) {
   check('Meta refuses the reply: recorded in the error center (whatsapp_reply_failed)', recorded.length === before + 1 && recorded[recorded.length - 1].ctx.code === 'whatsapp_reply_failed');
   sendFails = false;
 
+  // ── E. phones matched to agents (#1092) ───────────────────────────
+  await phonesSection();
+
   // ── D. agentTurn.js itself ────────────────────────────────────────
   await agentTurnItself();
 
@@ -604,8 +642,9 @@ async function agentTurnItself() {
   const agentTurn = require(real);
   try {
     const handed = [];
-    const a = await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, contactName: 'Dana', text: 'שלום', onReply: async (t, cid) => { handed.push({ t, cid, inTurn }); } });
+    const a = await agentTurn.answer({ agentId: 'ag2', phone: '972541112222', phoneNumberId: LYBI, contactName: 'Dana', text: 'שלום', onReply: async (t, cid, mid) => { handed.push({ t, cid, mid, inTurn }); } });
     check('turn: the reply is handed over as it arrives (the stream still open), with the conversation', handed.length === 1 && handed[0].t === 'echo: שלום' && handed[0].cid === a.conversationId && handed[0].inTurn === 1);
+    check('turn: …and with its message id from the runtime\'s assistant.message (#1100)', handed[0].mid === 1);
     check('turn: the replies come back too', a.replies.join() === 'echo: שלום' && !a.blocked);
     check('turn: one end user per phone — wa_<phone>, source whatsapp, phone, name', usersRows.length === 1 && usersRows[0].externalId === 'wa_972541112222' && usersRows[0].source === 'whatsapp' && usersRows[0].phone === '972541112222' && usersRows[0].name === 'Dana');
     check('turn: a customer conversation is started (source live), marked channel whatsapp', convs.length === 1 && convs[0].source === 'live' && convs[0].owner === 'wa_972541112222' && convs[0].channel === 'whatsapp' && a.created);
@@ -688,7 +727,92 @@ async function manageDoors() {
     check('manage: a line that can\'t be a phone → 400 bad_phone, nothing saved', r.status === 400 && r.body.code === 'bad_phone' && JSON.parse(config.get('whatsapp')).teamPhones.length === 2);
     r = await call('PUT', '/api/manage/whatsapp/team', 'one', { phones: [] });
     check('manage: a one-agent grant can\'t set team phones', r.status === 403);
+
+    // A customer's phone matched to an agent (#1092)
+    r = await call('PUT', `/api/manage/whatsapp/numbers/${LYBI}/phones`, 'one', { phone: '0541112222', agentId: 'ag2' });
+    check('manage: a one-agent grant can\'t match phones', r.status === 403);
+    r = await call('PUT', `/api/manage/whatsapp/numbers/${LYBI}/phones`, 'all', { phone: '0541112222', agentId: 'ag2' });
+    check('manage: PUT a phone match → 200, normalized, to the agent', r.status === 200 && r.body.changed && r.body.phone === '972541112222' && r.body.to.id === 'ag2' && phonesTable[0].created_by === 'noa@lybi.ai');
+    r = await call('GET', '/api/manage/whatsapp', 'all');
+    check('manage: GET carries each number\'s matched phones', r.status === 200 && r.body.phones[LYBI].length === 1 && r.body.phones[LYBI][0].agent.id === 'ag2');
+    r = await call('PUT', `/api/manage/whatsapp/numbers/${LYBI}/phones`, 'all', { phone: 'abc', agentId: 'ag2' });
+    check('manage: a phone that can\'t be one → 400 bad_phone', r.status === 400 && r.body.code === 'bad_phone');
+    r = await call('DELETE', `/api/manage/whatsapp/numbers/${LYBI}/phones/972541112222`, 'all');
+    check('manage: DELETE the match → removed', r.status === 200 && r.body.removed && phonesTable.length === 0);
   } finally {
     server.close();
   }
+}
+
+async function phonesSection() {
+  const phones = require(path.join(ROOT, 'whatsappWebhook/phones.js'));
+  await numbers.connect(LYBI, { agentId: 'ag1' }, { via: 'manage', confirm: true });
+  const DANA = '972541112222';
+  const OTHER = '972549998888';
+  let r = await phones.setPhone(LYBI, '054-111-2222', { agentSlug: 'onboarding' }, { actor: 'noa@lybi.ai' });
+  check('phones: match a phone → stored as Meta writes it, to the agent, by who', r.changed && r.phone === DANA && r.to.id === 'ag2' && r.from === null
+    && phonesTable.length === 1 && phonesTable[0].created_by === 'noa@lybi.ai');
+  check('phones: agentFor(number, the matched phone) → the phone\'s agent', await numbers.agentFor(LYBI, DANA) === 'ag2');
+  check('phones: agentFor(number, any other phone) → the number\'s own agent', await numbers.agentFor(LYBI, OTHER) === 'ag1');
+  check('phones: agentFor(number) with no phone → the number\'s own agent', await numbers.agentFor(LYBI) === 'ag1');
+  check('phones: a match is per number — the same phone on another number goes to that number\'s agent', await numbers.agentFor('2000', DANA) === null);
+  r = await phones.setPhone(LYBI, '+972 54-111-2222', { agentId: 'ag2' });
+  check('phones: the same match again → no change', !r.changed && phonesTable.length === 1);
+  r = await phones.setPhone(LYBI, DANA, { agentId: 'ag1' }, { actor: 'hila@lybi.ai' });
+  check('phones: move it to another agent → still one row (one agent per phone per number), from → to', r.changed && r.from.id === 'ag2' && r.to.id === 'ag1'
+    && phonesTable.length === 1 && phonesTable[0].agent_id === 'ag1' && phonesTable[0].updated_by === 'hila@lybi.ai');
+  await phones.setPhone(LYBI, DANA, { agentId: 'ag2' });
+
+  let e = await expectError(() => phones.setPhone(LYBI, 'call me', { agentId: 'ag2' }), 'bad_phone');
+  check('phones: something that can\'t be a phone → bad_phone', e.ok && e.err.status === 400, e.got);
+  e = await expectError(() => phones.setPhone('999', DANA, { agentId: 'ag2' }), 'number_not_found');
+  check('phones: a number that is not in the Meta account → number_not_found', e.ok, e.got);
+  e = await expectError(() => phones.setPhone(LYBI, OTHER, { agentSlug: 'old' }), 'agent_archived');
+  check('phones: an archived agent → refused', e.ok, e.got);
+  e = await expectError(() => phones.setPhone(LYBI, OTHER, { agentSlug: 'twin' }), 'agent_ambiguous');
+  check('phones: a slug that names two agents → agent_ambiguous', e.ok, e.got);
+  e = await expectError(() => phones.setPhone(LYBI, OTHER, {}), 'agent_required');
+  check('phones: no agent said → agent_required', e.ok, e.got);
+  check('phones: refusals change nothing', phonesTable.length === 1);
+
+  phonesTable[0].agent_id = 'ag3';
+  check('phones: a match whose agent was archived falls back to the number\'s agent', await numbers.agentFor(LYBI, DANA) === 'ag1');
+  phonesTable[0].agent_id = 'ag2';
+
+  const list = await phones.list();
+  check('phones: the list, per number, with the agent and the person\'s WhatsApp name', list[LYBI] && list[LYBI].length === 1 && list[LYBI][0].phone === DANA
+    && list[LYBI][0].agent.name === 'סוכן הצטרפות' && list[LYBI][0].contactName === 'Dana' && !list['2000']);
+
+  // The replier answers by phone.
+  const now = Math.floor(Date.now() / 1000);
+  const inbound = (id, from) => ({ id, kind: 'message', wamid: `wamid.${id}`, msg_type: 'text', text: 'שלום', from_phone: from, phone_number_id: LYBI, display_phone: '+972 55-988-0607', occurred: now });
+  agentAnswer = replying('היי');
+  let before = agentCalls.length;
+  events.push(inbound('ph1', DANA), inbound('ph2', OTHER));
+  await replier.handleNew(events.slice(-2));
+  check('replier: the matched phone is answered by its agent, any other phone by the number\'s agent',
+    agentCalls.length === before + 2 && agentCalls[before].agentId === 'ag2' && agentCalls[before].phone === DANA && agentCalls[before + 1].agentId === 'ag1');
+  check('replier: each answer is recorded with the agent that gave it', events.find(x => x.reply_to === 'ph1').agent_id === 'ag2' && events.find(x => x.reply_to === 'ph2').agent_id === 'ag1');
+
+  await numbers.disconnect(LYBI, { via: 'manage', confirm: true });
+  before = agentCalls.length;
+  const sentBefore = sentToMeta.length;
+  events.push(inbound('ph3', DANA), inbound('ph4', OTHER));
+  await replier.handleNew(events.slice(-2));
+  check('replier: a number on the default reply — its matched phone still gets its agent, the others the default reply',
+    agentCalls.length === before + 1 && agentCalls[before].agentId === 'ag2' && sentToMeta.slice(sentBefore).some(m => m.body.to === OTHER && m.body.text.body === replier.DEFAULT_REPLY));
+
+  r = await phones.removePhone(LYBI, '0541112222');
+  check('phones: remove the match → removed, says from which agent', r.removed && r.phone === DANA && r.from.id === 'ag2' && phonesTable.length === 0);
+  check('phones: after removing, the phone goes to the number\'s own agent (here: the default reply)', await numbers.agentFor(LYBI, DANA) === null);
+  r = await phones.removePhone(LYBI, DANA);
+  check('phones: removing a phone that is not matched → removed: false', !r.removed);
+
+  phonesMissing = true;
+  check('phones: before migration 085 → agentFor still answers by the number (never throws)', await numbers.agentFor(LYBI, DANA) === null);
+  check('phones: before migration 085 → the list is empty', JSON.stringify(await phones.list()) === '{}');
+  e = await expectError(() => phones.setPhone(LYBI, DANA, { agentId: 'ag2' }), 'whatsapp_phones_missing');
+  check('phones: before migration 085 → matching is refused (503)', e.ok && e.err.status === 503, e.got);
+  phonesMissing = false;
+  phonesTable = [];
 }

@@ -2,7 +2,8 @@
  * Answering incoming WhatsApp messages (#1037). Runs AFTER the webhook has
  * stored the delivery and answered Meta 200 — never before.
  *
- * Who answers: the agent connected to the number (numbers.agentFor) runs a
+ * Who answers: the agent matched to the sender's phone on this number, else
+ * the agent connected to the number (numbers.agentFor, #1092) — it runs a
  * real turn (agentTurn.js) and its reply goes back through Meta, split when
  * longer than WhatsApp's limit. A number with no agent: every new incoming
  * customer message — text, image, voice, document, location… — gets
@@ -52,11 +53,11 @@ function seen(row, { typing = false } = {}) {
     .catch(err => console.warn(`[whatsapp] could not mark ${row.wamid} read${typing ? ' / show typing' : ''}: ${err.message}`));
 }
 
-async function send(row, text, { handledBy, agentId = null, conversationId = null }) {
+async function send(row, text, { handledBy, agentId = null, conversationId = null, messageId = null }) {
   const out = await meta.sendText(row.phone_number_id, row.from_phone, text);
   await events.recordSent({
     phoneNumberId: row.phone_number_id, displayPhone: row.display_phone, to: row.from_phone, text,
-    wamid: out.wamid, replyTo: row.id, handledBy, agentId, conversationId,
+    wamid: out.wamid, replyTo: row.id, handledBy, agentId, conversationId, messageId,
     payload: { request: out.request, response: out.response },
   });
   return out.wamid;
@@ -121,10 +122,10 @@ async function agentReply(row, agentId) {
   seen(row, { typing: true });
   const typing = setInterval(() => seen(row, { typing: true }), TYPING.refreshMs);
   if (typing.unref) typing.unref();
-  const onReply = async (reply, conversationId) => {
+  const onReply = async (reply, conversationId, messageId) => {
     clearInterval(typing);   // a reply is out: "typing…" would only mislead during the tail
     for (const part of splitMessage(reply)) {
-      wamids.push(await send(row, part, { handledBy: 'agent', agentId, conversationId }));
+      wamids.push(await send(row, part, { handledBy: 'agent', agentId, conversationId, messageId }));
     }
   };
   let turn;
@@ -153,7 +154,8 @@ async function agentReply(row, agentId) {
 }
 
 async function answer(row) {
-  const agentId = await numbers.agentFor(row.phone_number_id);
+  // The phone's own agent on this number when it is matched to one (#1092), else the number's.
+  const agentId = await numbers.agentFor(row.phone_number_id, row.from_phone);
   if (agentId) return agentReply(row, agentId);
   seen(row);
   return defaultReply(row);

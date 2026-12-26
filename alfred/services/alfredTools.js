@@ -164,6 +164,13 @@ async function readConversation({ conversationId }) {
     if (runs.length > 0) runsByMessage.set(m.id, runs);
   }
 
+  // On WhatsApp: where each reply got to (#1100) — whatsappWebhook/delivery.js.
+  const delivery = channelOf(conv) === 'whatsapp'
+    ? await require('../../whatsappWebhook/delivery').forConversation(convId).catch(() => new Map())
+    : new Map();
+  const DELIVERY_WORDS = { sent: 'sent from Lybi', delivered: 'delivered to the phone', read: 'read', failed: 'FAILED' };
+  const deliveryLine = d => `(WhatsApp: ${d.notSent ? 'NOT SENT' : DELIVERY_WORDS[d.state]}${d.at ? ` ${d.at}` : ''}${d.reason ? ` — ${d.reason}` : ''}${d.template ? ` · went as template ${d.template.name}` : ''}${d.parts > 1 ? ` · ${d.parts} parts` : ''})`;
+
   const lines = [
     `Conversation ${convId} — transcript with per-turn addon runs.${channelOf(conv) ? ` Channel: ${CHANNEL_WORDS[channelOf(conv)]}.` : ''}`,
     'Prompts/outputs are truncated in this digest — zoom into any run with read_run(runId) for the FULL assembled prompt and raw output.',
@@ -171,6 +178,7 @@ async function readConversation({ conversationId }) {
   ];
   for (const m of msgs) {
     lines.push(`[${m.role.toUpperCase()}] ${truncate(m.content, 500)}`);
+    if (delivery.has(m.id)) lines.push(deliveryLine(delivery.get(m.id)));
     const runs = runsByMessage.get(m.id);
     if (runs) {
       for (const r of runs) lines.push(digestRun(r));

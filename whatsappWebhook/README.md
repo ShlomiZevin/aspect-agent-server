@@ -15,9 +15,12 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 | `agentTurn.js` | One turn of the connected Builder agent: the WhatsApp user, the conversation, the turn through the real runtime endpoint, one turn at a time per phone. Also `reset` (a fresh conversation). |
 | `outbox.js` | Trigger messages written on a WhatsApp conversation → the phone (#1087), after every trigger clock tick. |
 | `team.js` | Our team's phones (`provider_config` key `whatsapp`) and the hidden `#reset` command (#1077). |
-| `templates.js` | The templates a number sends when the customer hasn't written for over a day (#1094): Meta's live list, each number's picks (`provider_config` key `whatsapp`, `awayTemplates`), which one to send now. |
-| `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql` | The tables (`run-08x-… --env <id>`). |
-| `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js`, `scripts/test-whatsapp-triggers.js` | Offline batteries. |
+| `templates.js` | The templates a number sends when the customer hasn't written for over a day (#1094): Meta's live list, each number's picks (`provider_config` key `whatsapp`, `awayTemplates`), which one to send now. Also a template's blanks: checking values, Meta's `components`, the words sent (#1101). |
+| `phones.js` | Customers' phones answered by another agent on a number (#1092): the list, match / move / remove. `numbers.agentFor(number, phone)` reads it first. |
+| `delivery.js` | Where each message of a WhatsApp conversation got to (#1100): sent / delivered / read / failed, from `sent` rows joined to Meta's statuses by `wamid`. |
+| `sendTemplate.js` | One approved template sent on its own from a conversation in the management center (#1101). |
+| `db/migrations/082_whatsapp_events.sql`, `083_whatsapp_numbers.sql`, `085_whatsapp_phone_agents.sql` | The tables (`run-08x-… --env <id>`). |
+| `scripts/test-whatsapp-webhook.js`, `scripts/test-whatsapp-numbers.js`, `scripts/test-whatsapp-triggers.js`, `scripts/test-whatsapp-delivery.js` | Offline batteries. |
 | `scripts/whatsapp-profile-photo.js` | Sets a number's Business profile picture (resumable upload → `profile_picture_handle`). |
 
 ## Addresses
@@ -35,6 +38,14 @@ Where Meta's WhatsApp Cloud API delivers on a Lybi environment: incoming message
 - **History.** Every change is a row in `whatsapp_number_changes`: from, to, who, and via (`manage`, `mcp` or `agent-deleted`).
 - **Deleting an agent** returns its numbers to the default reply (`builderProjects.deleteProject`).
 - **Copying and duplicating.** The link isn't part of the agent body, so a copy or duplicate never carries it.
+
+## A customer's phone with its own agent (#1092, 085)
+
+- **The rule.** On a number, a phone can be matched to another agent (`whatsapp_phone_agents`, keyed by `phone_number_id` + the phone's digits): that phone is answered by its agent, every other phone by the number's own agent. One agent per phone per number. The match holds even while the number has no agent of its own.
+- **Who answers** is always `numbers.agentFor(phoneNumberId, phone)`: the phone's agent when it is matched and not archived, else the number's. Replies, trigger messages (`outbox.js`) and the template send all ask it, so they never disagree.
+- **Moving a phone** to another agent: its next message starts a conversation with the new agent (or goes on with an earlier one with it), the same as switching a number. A trigger message of the old agent is not sent any more (`whatsapp_trigger_not_sent`, "this phone is no longer answered by this agent on the number").
+- **Where.** The management center's WhatsApp page ("ניתוב לפי מספר הלקוח", `PUT /api/manage/whatsapp/numbers/:phoneNumberId/phones { phone, agentId }`, `DELETE …/phones/:phone`) and the Builder MCP (`POST /whatsapp/<phoneNumberId>/phones { phone, agent }`, `agent: null` removes). The phone is normalized like the team's phones (`050-…` → `97250…`). At most 500 per number. No confirmation and no history table: `updated_by` / `updated_at` on the row.
+- **Deleting an agent** removes its matches (`ON DELETE CASCADE` to `builder_agents`); an archived agent's matches stay but don't answer. Not in the agent body: never copied.
 
 ## Answering
 
@@ -78,6 +89,19 @@ The trigger engine knows nothing about channels: a trigger that speaks saves its
 - **The number is no longer connected to the agent that spoke**: not sent, `whatsapp_trigger_not_sent`.
 - **Meta refuses** a text: `whatsapp / whatsapp_trigger_failed`, and the row keeps the error.
 
+## Sending a template from a conversation (#1101)
+
+In the management center's conversation page, a WhatsApp conversation has "שליחת תבנית" (every-agent grant only): pick one of the WhatsApp account's APPROVED templates, fill its blanks (header, body, a URL button's ending; numbered or named), confirm, and it is sent to the conversation's phone from the conversation's number (`sendTemplate.js`, `GET / POST /api/manage/agents/:slug/conversations/:id/whatsapp-templates { name, language, values }`).
+
+- **Like a trigger template**, it becomes the agent's message in the conversation (`messages`, role `assistant`, the filled words, `metadata.whatsappTemplate = { name, language, by }`), so the agent reads it from its next turn, and a `sent` row (`handled_by = 'manage'`, `msg_type = 'template'`, `payload.template` + `values`) joined to that message. Message and row are written in one transaction after Meta accepts; if that write fails the answer is 500 `sent_not_recorded` with the wamid (it went out: never send it again).
+- **Only when the person's answer would come back here**: the phone must be answered by this conversation's agent on that number now, and this must be the person's newest conversation with it — else 409 `phone_elsewhere` / `newer_conversation` (the window says so before anything is picked). It runs in the phone's turn order (`agentTurn.inPhoneOrder`), so it never lands in the middle of a reply.
+- **Not sendable from here**: templates with a media header, authentication (code) templates, and buttons other than quick replies, phone and URL. Meta's window rule doesn't apply to templates: one can go any time.
+- Not in the Builder MCP: the MCP never puts words into a customer conversation.
+
+## Where a message got to (#1100)
+
+Every `sent` row carries `message_id`, the conversation message it carries (085): an agent reply's parts (the runtime's `assistant.message` gives its id), a trigger message, a template sent from the management center. Default replies and voice replies are not conversation messages and have none. `delivery.forConversation(id)` joins those rows to Meta's `status` rows by `wamid`: **sent** (Meta took it), **delivered**, **read**, or **failed** with Meta's reason (`errors[0]` title, details, code). A row without a wamid never reached Meta (a trigger message not sent): failed, with our own reason. A message in several parts is as far as its least advanced part; any failed part fails it. Shown next to each agent message in the management center's conversation page, and in the Builder MCP's transcript (`GET /conversations/<id>`). Migration 085 linked what was sent before it (trigger rows by `payload.triggerEventId`, agent replies by their words).
+
 Picking the templates: the management center (WhatsApp → "כשהלקוח לא כתב יותר מיממה", `PUT /api/manage/whatsapp/numbers/:phoneNumberId/templates { templates: [{ name, language }] }`) or the Builder MCP (`POST /whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`) — the whole list each time. Each one is checked against Meta's list; a template with variables, media or a dynamic button is refused (we send templates as they are). Any status may be picked: a pending one is shown as pending and is sent once Meta approves it. The templates themselves are written and approved in Meta.
 
 ## Environment
@@ -89,7 +113,7 @@ Picking the templates: the management center (WhatsApp → "כשהלקוח לא 
 `whatsapp_events` holds one row per event: `kind`, `wamid`, `status`, our number (`phone_number_id`), `from_phone` / `to_phone`, `contact_name`, `msg_type`, `text` (the words of a text, a caption, or a button or list reply), `occurred_at` (Meta's time) and `payload` (the object as Meta sent it).
 
 - **Re-sends.** Meta re-sends until it gets a 200. The unique index on `(kind, wamid, status)` keeps a re-sent event as one row.
-- **Who handled a message**: `handled_by`, `agent_id`, `conversation_id`, `handled_at` and `handle_error` on the message row; what we sent is a `sent` row with `reply_to`.
+- **Who handled a message**: `handled_by`, `agent_id`, `conversation_id`, `handled_at` and `handle_error` on the message row; what we sent is a `sent` row with `reply_to` and `message_id` (the conversation message it carries, #1100).
 
 ## The old `/webhook`
 

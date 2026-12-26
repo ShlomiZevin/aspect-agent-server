@@ -16,13 +16,16 @@
  *
  * The reader: one conversation turn by turn — every message (each reply
  * with how long the person waited), every add-on run, the profile and the
- * Profiler panels — and, on a customer conversation, its problems under
- * the message they happened on.
+ * the Profiler panels — and, on a customer conversation, its problems under
+ * the message they happened on. On a WhatsApp conversation every message that
+ * went out on WhatsApp carries `whatsapp`: where it got to — sent / delivered /
+ * read / failed with Meta's reason (whatsappWebhook/delivery.js, #1100).
  */
 
 const reader = require('./conversationReader');
 const customerProblems = require('./customerProblems');
 const manageConversation = require('./manageConversation');
+const waDelivery = require('../../whatsappWebhook/delivery');
 
 const FILTERS = ['act', 'ok', 'problems', 'slow', 'test'];
 const PAGE = 50;
@@ -98,8 +101,10 @@ async function readerOf({ slug, conversationId }) {
     ? await customerProblems.problemsOfConversation({ slug, conversationId: data.conversation.id, since: data.conversation.createdAt })
     : [];
   const shown = data.messages.map(m => ({ id: m.id, at: m.createdAt ? new Date(m.createdAt).toISOString() : null }));
+  const delivery = data.conversation.channel === 'whatsapp' ? await waDelivery.forConversation(data.conversation.id) : null;
   return {
     ...data,
+    messages: delivery ? data.messages.map(m => ({ ...m, whatsapp: delivery.get(m.id) || null })) : data.messages,
     problems: problems.map(p => ({ ...p, anchorMessageId: manageConversation._internal.anchorOf(p, shown) })),
   };
 }

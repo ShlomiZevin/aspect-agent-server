@@ -133,15 +133,17 @@ async function runTurn({ slug, conversationId, ownerUserId, text, onReply = asyn
   let blocked = false;
   let sending = Promise.resolve();
   let sendError = null;
-  const hand = t => {
+  // messageId: the reply's row in the conversation (the runtime's assistant.message
+  // carries it), so what goes to WhatsApp stays linked to it (#1100).
+  const hand = (t, messageId = null) => {
     const textOut = String(t || '').trim();
     if (!textOut) return;
     replies.push(textOut);
-    sending = sending.then(() => onReply(textOut)).catch(err => { sendError = sendError || err; });
+    sending = sending.then(() => onReply(textOut, messageId)).catch(err => { sendError = sendError || err; });
   };
   await readEvents(res, ev => {
     if (ev.type === 'protection.blocked') { blocked = true; hand(ev.message); }
-    else if (ev.type === 'assistant.message') hand(ev.text);
+    else if (ev.type === 'assistant.message') hand(ev.text, Number.isInteger(ev.messageId) ? ev.messageId : null);
     else if (ev.type === 'addon.error' && ev.instanceId == null) failure = (ev.error && ev.error.message) || 'the turn failed';
   });
   await sending;
@@ -170,8 +172,8 @@ function oneAtATime(key, fn) {
 }
 
 /**
- * The agent answers one incoming message; onReply(text, conversationId) sends
- * each reply as it comes.
+ * The agent answers one incoming message; onReply(text, conversationId,
+ * messageId) sends each reply as it comes.
  * `text` is the words, or an async function that produces them (a voice
  * note's transcription). It runs INSIDE this phone's turn, so a voice note
  * keeps its place in the order the person wrote; null from it means no turn.
@@ -188,7 +190,7 @@ function answer({ agentId, phone, phoneNumberId, contactName, text, onReply = as
     const user = await userFor(phone, contactName);
     const conv = await conversationFor({ user, phone, phoneNumberId, slug });
     try {
-      const turn = await runTurn({ slug, conversationId: conv.id, ownerUserId: user.externalId, text, onReply: t => onReply(t, conv.id) });
+      const turn = await runTurn({ slug, conversationId: conv.id, ownerUserId: user.externalId, text, onReply: (t, messageId) => onReply(t, conv.id, messageId) });
       return { conversationId: conv.id, created: conv.created, ...turn };
     } catch (err) {
       throw Object.assign(err, { conversationId: conv.id, repliesSent: err.repliesSent || 0 });
@@ -210,4 +212,11 @@ function reset({ agentId, phone, phoneNumberId, contactName }) {
   });
 }
 
-module.exports = { answer, reset, _internals: { userFor, conversationFor, runTurn, oneAtATime, readEvents } };
+/**
+ * Run fn in this phone's turn order on this number — after any turn that is
+ * running, before the next. Anything else that writes to the phone's
+ * conversation (a template sent from the management center, #1101) waits here.
+ */
+const inPhoneOrder = (phoneNumberId, phone, fn) => oneAtATime(`wa:${phoneNumberId}:${phone}`, fn);
+
+module.exports = { answer, reset, inPhoneOrder, _internals: { userFor, conversationFor, runTurn, oneAtATime, readEvents } };
