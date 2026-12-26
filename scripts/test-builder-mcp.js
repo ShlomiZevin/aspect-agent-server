@@ -1106,6 +1106,41 @@ async function removeIfPresent(slug) {
       await removeIfPresent('zz-mcp-live-dup').catch(() => {});
     }
 
+    // ── WhatsApp: a phone matched to an agent on a number (#1092), where a reply got to (#1100) ──
+    section('WhatsApp phones and delivery');
+    check('entry page teaches matching a phone', doc.text.includes(`POST ${base}/whatsapp/<phoneNumberId>/phones`));
+    const waNumber = (await require('../whatsappWebhook/numbers').listNumbers().catch(() => ({ numbers: [] }))).numbers[0];
+    const WA_PHONE = '972500000099'; // nobody's phone: matched and removed again here
+    if (!waNumber) {
+      console.log('SKIP  no WhatsApp number in this environment');
+    } else {
+      try {
+        const pn = waNumber.phoneNumberId;
+        check('match: no phone → 400', (await post(`/whatsapp/${pn}/phones`, { agent: TEST_SLUG })).status === 400);
+        const m1 = await post(`/whatsapp/${pn}/phones`, { phone: '+972 50-000-0099', agent: TEST_SLUG });
+        check('match: a phone → the test agent', m1.status === 200 && m1.text.startsWith('Done') && m1.text.includes(`+${WA_PHONE}`), m1.text.slice(0, 120));
+        const row = (await db.query('SELECT agent_id FROM whatsapp_phone_agents WHERE phone_number_id = $1 AND phone = $2', [pn, WA_PHONE])).rows[0];
+        check('match: stored for that number, by agent id', row && row.agent_id === (await hydrate(TEST_SLUG)).agents[0].id);
+        check('match: the same again → no change', (await post(`/whatsapp/${pn}/phones`, { phone: WA_PHONE, agent: TEST_SLUG })).text.startsWith('No change'));
+        const wa = await get('/whatsapp');
+        check('GET /whatsapp lists the match under its number', wa.status === 200 && wa.text.includes('## Phones matched to an agent') && wa.text.includes(`+${WA_PHONE}`) && wa.text.includes(`\`${TEST_SLUG}\``));
+        check('match: an unknown agent → refused', (await post(`/whatsapp/${pn}/phones`, { phone: WA_PHONE, agent: 'definitely-not-real-xyz' })).status >= 400);
+        const rm = await post(`/whatsapp/${pn}/phones`, { phone: WA_PHONE, agent: null });
+        check('remove: agent null → back to the number\'s agent', rm.status === 200 && rm.text.startsWith('Done')
+          && !(await db.query('SELECT 1 FROM whatsapp_phone_agents WHERE phone = $1', [WA_PHONE])).rows.length);
+        check('remove: again → no change', (await post(`/whatsapp/${pn}/phones`, { phone: WA_PHONE, agent: null })).text.startsWith('No change'));
+      } finally {
+        await db.query('DELETE FROM whatsapp_phone_agents WHERE phone = $1', [WA_PHONE]).catch(() => {});
+      }
+    }
+    const waConv = (await db.query(`SELECT e.conversation_id AS id FROM whatsapp_events e WHERE e.kind = 'sent' AND e.message_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM whatsapp_events s WHERE s.kind = 'status' AND s.wamid = e.wamid) ORDER BY e.received_at DESC LIMIT 1`).catch(() => ({ rows: [] }))).rows[0];
+    if (!waConv) console.log('SKIP  no WhatsApp reply with a status in this environment');
+    else {
+      const tr = await get(`/conversations/${waConv.id}`);
+      check('transcript: a WhatsApp reply says where it got to', tr.status === 200 && /\(WhatsApp: (sent from Lybi|delivered to the phone|read|FAILED|NOT SENT)/.test(tr.text), tr.text.slice(0, 120));
+    }
+
     // ── refusals ──
     section('refusals');
     check('string body → 400', (await post(`/agents/${TEST_SLUG}`, { body: 'nope' })).status === 400);

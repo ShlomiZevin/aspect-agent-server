@@ -194,7 +194,61 @@ async function pick(phoneNumberId, conversationId) {
   return { template: { name: t.name, language: t.language, text: t.text } };
 }
 
+// ─── Filling a template's variables (#1101) ─────────────────────────
+
+const MAX_VALUE = 1000;
+
+/**
+ * Check the values for a template's variables (meta.js `variables`, by key).
+ * Every variable needs one; Meta refuses a value with a line break, a tab or
+ * more than four spaces in a row. → the clean values, or throws TemplatesError.
+ */
+function checkValues(t, values) {
+  const given = values && typeof values === 'object' ? values : {};
+  const clean = {};
+  for (const v of t.variables || []) {
+    const raw = given[v.key];
+    const value = raw == null ? '' : String(raw).trim();
+    if (!value) throw new TemplatesError(`Fill "${v.name}" (${v.where}) — every blank of the template needs a value.`, 400, 'template_value_missing');
+    if (/[\n\r\t]/.test(value) || / {5,}/.test(value)) {
+      throw new TemplatesError(`"${v.name}" can't have a line break, a tab or more than four spaces in a row (Meta's rule).`, 400, 'template_value_bad');
+    }
+    if (value.length > MAX_VALUE) throw new TemplatesError(`"${v.name}" is longer than ${MAX_VALUE} characters.`, 400, 'template_value_bad');
+    clean[v.key] = value;
+  }
+  return clean;
+}
+
+/** The template's components for Meta's send call, from checked values. */
+function componentsFor(t, values) {
+  const named = t.parameterFormat === 'NAMED';
+  const param = v => ({ type: 'text', text: values[v.key], ...(named && v.where !== 'button' ? { parameter_name: v.name } : {}) });
+  const vars = t.variables || [];
+  const out = [];
+  for (const where of ['header', 'body']) {
+    const list = vars.filter(v => v.where === where);
+    if (list.length) out.push({ type: where, parameters: list.map(param) });
+  }
+  const buttons = new Map();
+  for (const v of vars.filter(x => x.where === 'button')) {
+    if (!buttons.has(v.buttonIndex)) buttons.set(v.buttonIndex, []);
+    buttons.get(v.buttonIndex).push(v);
+  }
+  for (const [index, list] of buttons) out.push({ type: 'button', sub_type: 'url', index: String(index), parameters: list.map(param) });
+  return out;
+}
+
+/** The words the person gets: the header and the body with the values in. */
+function render(t, values = {}) {
+  const fill = (text, where) => String(text || '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (m, name) => {
+    const v = values[`${where}:${name}`];
+    return v == null || v === '' ? m : v;
+  });
+  return [t.header ? fill(t.header, 'header') : null, t.text ? fill(t.text, 'body') : null].filter(Boolean).join('\n\n');
+}
+
 module.exports = {
   TemplatesError, APPROVED, MAX_PICKED, listAll, allChoices, choicesFor, setChoices, view, pick, sentSinceLastWords,
+  checkValues, componentsFor, render,
   _resetCache: () => { cache = { at: 0, list: null }; },
 };

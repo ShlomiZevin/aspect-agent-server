@@ -87,6 +87,7 @@ async function claim(ev) {
     if (taken.rowCount) { await client.query('ROLLBACK'); return null; }
     const id = await events.claimTriggerSend({
       phoneNumberId: ev.phone_number_id, to: ev.phone, text: ev.text, agentId: ev.agent_id, conversationId: ev.conversation_id,
+      messageId: ev.message_id,
       payload: { triggerEventId: ev.trigger_event_id, triggerId: ev.trigger_id, triggerType: ev.trigger_type, messageId: ev.message_id },
     }, client);
     await client.query('COMMIT');
@@ -162,9 +163,10 @@ async function deliverOne(ev, claimId) {
     await notSent(ev, claimId, 'The conversation has no WhatsApp phone on it.');
     return 'not-sent';
   }
-  const answering = await numbers.agentFor(ev.phone_number_id);
+  // Who answers this phone on the number now — its own matched agent (#1092), else the number's.
+  const answering = await numbers.agentFor(ev.phone_number_id, ev.phone);
   if (String(answering || '') !== String(ev.agent_id)) {
-    await notSent(ev, claimId, 'Not sent to WhatsApp: the number is no longer connected to this agent.');
+    await notSent(ev, claimId, 'Not sent to WhatsApp: this phone is no longer answered by this agent on the number.');
     return 'not-sent';
   }
   if (!(await windowOpen(ev.phone, ev.phone_number_id))) return deliverTemplate(ev, claimId);
@@ -178,7 +180,7 @@ async function deliverOne(ev, claimId) {
       } else {
         await events.recordSent({
           phoneNumberId: ev.phone_number_id, to: ev.phone, text: part, wamid: out.wamid, replyTo: null, handledBy: 'trigger',
-          agentId: ev.agent_id, conversationId: ev.conversation_id,
+          agentId: ev.agent_id, conversationId: ev.conversation_id, messageId: ev.message_id,
           payload: { triggerEventId: ev.trigger_event_id, request: out.request, response: out.response },
         });
       }

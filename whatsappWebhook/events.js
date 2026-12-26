@@ -100,15 +100,23 @@ async function store(rows) {
   return added;
 }
 
-/** One message we sent (kind 'sent'), linked to the event it answers. */
-async function recordSent({ phoneNumberId, displayPhone, to, text, wamid, replyTo, handledBy, agentId = null, conversationId = null, payload }) {
+/**
+ * One message we sent (kind 'sent'), linked to the event it answers and, when
+ * it carries a conversation message, to that message (`messageId`, #1100) —
+ * its sent → delivered → read statuses join it by wamid.
+ */
+async function recordSent({
+  phoneNumberId, displayPhone, to, text, wamid, replyTo, handledBy, agentId = null, conversationId = null, messageId = null,
+  msgType = 'text', payload,
+}, client = db) {
   const id = newId();
-  await db.query(
+  await client.query(
     `INSERT INTO whatsapp_events (id, kind, wamid, phone_number_id, display_phone, to_phone, msg_type, text,
-       occurred_at, payload, reply_to, handled_by, agent_id, conversation_id)
-     VALUES ($1,'sent',$2,$3,$4,$5,'text',$6, now(), $7,$8,$9,$10,$11)
+       occurred_at, payload, reply_to, handled_by, agent_id, conversation_id, message_id)
+     VALUES ($1,'sent',$2,$3,$4,$5,$6,$7, now(), $8,$9,$10,$11,$12,$13)
      ON CONFLICT DO NOTHING`,
-    [id, wamid, phoneNumberId, displayPhone || null, to, text, JSON.stringify(payload || {}), replyTo, handledBy, agentId, conversationId]);
+    [id, wamid, phoneNumberId, displayPhone || null, to, msgType, text, JSON.stringify(payload || {}), replyTo, handledBy, agentId,
+      conversationId, messageId || null]);
   return id;
 }
 
@@ -117,13 +125,13 @@ async function recordSent({ phoneNumberId, displayPhone, to, text, wamid, replyT
  * claims the trigger event with it). No wamid yet; handled_at stays empty
  * until finishTriggerSend says how it went. → the row id
  */
-async function claimTriggerSend({ phoneNumberId, to, text, agentId, conversationId, payload }, client = db) {
+async function claimTriggerSend({ phoneNumberId, to, text, agentId, conversationId, messageId = null, payload }, client = db) {
   const id = newId();
   await client.query(
     `INSERT INTO whatsapp_events (id, kind, phone_number_id, to_phone, msg_type, text, occurred_at, payload,
-       handled_by, agent_id, conversation_id)
-     VALUES ($1,'sent',$2,$3,'text',$4, now(), $5,'trigger',$6,$7)`,
-    [id, phoneNumberId || null, to || null, text || null, JSON.stringify(payload || {}), agentId || null, conversationId || null]);
+       handled_by, agent_id, conversation_id, message_id)
+     VALUES ($1,'sent',$2,$3,'text',$4, now(), $5,'trigger',$6,$7,$8)`,
+    [id, phoneNumberId || null, to || null, text || null, JSON.stringify(payload || {}), agentId || null, conversationId || null, messageId || null]);
   return id;
 }
 
@@ -169,7 +177,7 @@ function out(r) {
     from: r.from_phone, to: r.to_phone, contactName: r.contact_name, type: r.msg_type, text: r.text,
     occurredAt: iso(r.occurred_at), receivedAt: iso(r.received_at),
     replyTo: r.reply_to || null, handledBy: r.handled_by || null,
-    agentId: r.agent_id, conversationId: r.conversation_id, handledAt: iso(r.handled_at), handleError: r.handle_error,
+    agentId: r.agent_id, conversationId: r.conversation_id, messageId: r.message_id ?? null, handledAt: iso(r.handled_at), handleError: r.handle_error,
     voice: (r.payload && r.payload._voice) || null,
   };
 }

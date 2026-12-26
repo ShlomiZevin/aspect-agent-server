@@ -384,7 +384,7 @@ saved for the others unless the person passes it on.
 | Every agent — names and slugs | \`${base}/agents\` |
 | One agent, full body and crews | \`${base}/agents/<slug>\` |
 | Its recent conversations, newest activity first, each with its channel (WhatsApp, the customer chat on the site, voice, the Builder chat, a simulation) | \`${base}/agents/<slug>/conversations\` — optional \`?channel=whatsapp\` (or \`web\`, \`voice\`, \`builder\`, \`simulation\`), \`&limit=30\` |
-| A transcript, with what each addon did per turn | \`${base}/conversations/<id>\` |
+| A transcript, with what each addon did per turn — on WhatsApp each reply also says where it got to (sent / delivered / read / failed, with Meta's reason) | \`${base}/conversations/<id>\` |
 | One addon run in full — assembled prompt, raw and parsed output | \`${base}/runs/<id>\` |
 | **A whole conversation as JSON, for analysis** — every message, and under each reply the addon runs of that turn with their outputs and field writes. \`include=messages\` for the text only, \`include=full\` to add every assembled prompt (large). Default \`outputs\` | \`${base}/conversations/<id>/export?include=outputs\` |
 | **Where a conversation stands right now** — every field's value, the thinking, the summaries, and the crew it is in | \`${base}/conversations/<id>/state\` |
@@ -1189,11 +1189,19 @@ show it to the person and ask before sending again with confirm. The
 connection is not in the agent body: it makes no version, and copying or
 duplicating an agent never carries it.
 
+Several agents can work on one number: a customer's phone can be matched to
+another agent on that number. A matched phone is answered by its agent;
+every other phone by the number's own agent. One agent per phone per number;
+its next message starts (or goes on with) that agent's conversation. Like
+the number's link, a match is not in the agent body and is never copied.
+
 | To | Call |
 |---|---|
 | See the numbers and who answers each | \`GET ${base}/whatsapp\` |
 | Connect a number to an agent (or switch it) | \`POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>", "confirm"? }\` |
 | Disconnect it (back to the default reply) | \`POST ${base}/whatsapp/<phoneNumberId>/disconnect { "confirm"? }\` |
+| Match a customer's phone to an agent on a number (or move it to another agent) | \`POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "+972 50-123-4567", "agent": "<slug>" }\` |
+| Remove a phone's match (back to the number's own agent) | \`POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "+972 50-123-4567", "agent": null }\` |
 | Set our team's phones (the whole list) | \`POST ${base}/whatsapp/team { "phones": ["+972 50-123-4567", ...] }\` |
 | Pick the templates a number sends when the customer hasn't written for over a day (the whole list; \`[]\` = none) | \`POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>" or { "name", "language" }, ...] }\` |
 
@@ -1777,8 +1785,9 @@ router.post('/agents/:slug/live-data/:key/delete', async (req, res) => {
 const waNumbers = require('../../whatsappWebhook/numbers');
 const waTeam = require('../../whatsappWebhook/team');
 const waTemplates = require('../../whatsappWebhook/templates');
+const waPhones = require('../../whatsappWebhook/phones');
 
-function waText(base, view, team = null, templates = null) {
+function waText(base, view, team = null, templates = null, phones = null) {
   const lines = ['# WhatsApp numbers', ''];
   if (view.metaError) lines.push(`⚠ Meta could not be read just now (${view.metaError}) — showing the numbers we know.`, '');
   if (!view.numbers.length) lines.push('No WhatsApp numbers in this environment\'s Meta account.');
@@ -1787,6 +1796,16 @@ function waText(base, view, team = null, templates = null) {
     for (const n of view.numbers) {
       const who = n.agent ? `${n.agent.name} (\`${n.agent.slug}\`) — since ${n.connectedAt || '?'}, by ${n.connectedBy || '?'}` : 'default reply';
       lines.push(`| ${n.displayPhone || '—'} | ${n.name || '—'} | \`${n.phoneNumberId}\` | ${who} | ${n.quality || '—'} | ${n.limit || '—'} | ${n.status || '—'} |`);
+    }
+  }
+  lines.push('', '## Phones matched to an agent', '');
+  if (!phones) lines.push('Could not be read just now.');
+  else if (!view.numbers.length) lines.push('No numbers.');
+  else {
+    lines.push('On a number, a matched phone is answered by its agent; every other phone by the number\'s own agent (above). One agent per phone per number.', '');
+    for (const n of view.numbers) {
+      const list = phones[n.phoneNumberId] || [];
+      lines.push(`- ${n.displayPhone || n.phoneNumberId}: ${list.length ? list.map(p => `+${p.phone}${p.contactName ? ` (${p.contactName})` : ''} → ${p.agent.name} (\`${p.agent.slug}\`)${p.agent.archived ? ' — archived, so the number\'s agent answers' : ''}`).join('; ') : 'none — every phone goes to the number\'s agent'}`);
     }
   }
   lines.push('', '## Latest changes', '');
@@ -1821,7 +1840,7 @@ function waText(base, view, team = null, templates = null) {
       }
     }
   }
-  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {} · Team phones: POST ${base}/whatsapp/team { "phones": [...] } · Templates: POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`);
+  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {} · Match a phone: POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "<phone>", "agent": "<slug>" or null } · Team phones: POST ${base}/whatsapp/team { "phones": [...] } · Templates: POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`);
   return lines.join('\n');
 }
 
@@ -1841,10 +1860,11 @@ function waDone(r) {
 
 router.get('/whatsapp', async (req, res) => {
   try {
-    const [view, team, templates] = await Promise.all([
+    const [view, team, templates, phones] = await Promise.all([
       waNumbers.listNumbers(), waTeam.getTeam({ fresh: true }).catch(() => null), waTemplates.view().catch(() => null),
+      waPhones.list().catch(() => null),
     ]);
-    sendText(res, waText(urls(req).base, view, team, templates));
+    sendText(res, waText(urls(req).base, view, team, templates, phones));
   } catch (err) { waFail(res, err, 'read the WhatsApp numbers'); }
 });
 
@@ -1870,6 +1890,25 @@ router.post('/whatsapp/:phoneNumberId/templates', async (req, res) => {
     if (err instanceof waTemplates.TemplatesError) return res.status(err.status).type('text/plain').send(`Not saved — ${err.message}`);
     liveFail(res, err, 'save the WhatsApp templates');
   }
+});
+
+// A customer's phone → an agent on a number (#1092); "agent": null removes the match.
+router.post('/whatsapp/:phoneNumberId/phones', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (b.phone == null || b.phone === '') return res.status(400).type('text/plain').send('Not saved — say which phone: { "phone": "+972 50-123-4567", "agent": "<slug>" } (or "agent": null to remove the match).');
+    if (b.agent === null && !b.agentId) {
+      const r = await waPhones.removePhone(req.params.phoneNumberId, b.phone);
+      return sendText(res, r.removed
+        ? `Done: +${r.phone} is no longer matched (was ${r.from ? r.from.name : '?'}). It goes to the number's own agent again.`
+        : `No change: +${r.phone} was not matched on this number.`);
+    }
+    const r = await waPhones.setPhone(req.params.phoneNumberId, b.phone, { agentId: b.agentId, agentSlug: b.agent }, { actor: liveActor(req) });
+    const phone = r.number.displayPhone || r.number.phoneNumberId;
+    sendText(res, !r.changed
+      ? `No change: +${r.phone} already goes to ${r.to.name} on ${phone}.`
+      : `Done: on ${phone}, +${r.phone} is now answered by ${r.to.name} (\`${r.to.slug}\`)${r.from ? ` (was ${r.from.name})` : ''}. Its next message starts a conversation with ${r.to.name} (or goes on with an earlier one with it).`);
+  } catch (err) { waFail(res, err, 'match the phone'); }
 });
 
 router.post('/whatsapp/:phoneNumberId/connect', async (req, res) => {

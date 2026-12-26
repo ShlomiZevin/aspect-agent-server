@@ -8,6 +8,8 @@
  * agent that answers on it (switch or disconnect) needs `confirm: true`; without
  * it the answer is 409 `confirm_needed` with the warning to show — the same
  * warning wherever it is asked. Every change is a row in whatsapp_number_changes.
+ * A customer's phone matched to another agent on the number (phones.js, #1092)
+ * is answered by that agent instead — agentFor(phoneNumberId, phone) decides.
  */
 const crypto = require('crypto');
 const db = require('../services/db.pg');
@@ -148,8 +150,17 @@ async function listNumbers({ changesLimit = 20 } = {}) {
   };
 }
 
-/** The agent that answers this number, or null (the default reply). Never throws. */
-async function agentFor(phoneNumberId) {
+/**
+ * The agent that answers this phone on this number, or null (the default
+ * reply). A phone matched to an agent on the number (phones.js, #1092) goes
+ * to that agent; any other phone — or no phone given — to the number's own
+ * agent. Never throws.
+ */
+async function agentFor(phoneNumberId, phone = null) {
+  if (phone) {
+    const matched = await require('./phones').agentFor(phoneNumberId, phone);
+    if (matched) return matched;
+  }
   try {
     const [row] = (await db.query(
       `SELECT n.agent_id FROM whatsapp_numbers n JOIN builder_agents a ON a.id = n.agent_id
@@ -231,6 +242,6 @@ const connect = (phoneNumberId, agent, opts) => setAgent(phoneNumberId, agent, o
 const disconnect = (phoneNumberId, opts) => setAgent(phoneNumberId, null, opts);
 
 module.exports = {
-  NumbersError, MISSING, listNumbers, agentFor, connect, disconnect, resolveAgent, warningFor, newChangeId: newId,
+  NumbersError, MISSING, listNumbers, agentFor, connect, disconnect, resolveAgent, agentNames, numberAtMeta, warningFor, newChangeId: newId,
   _resetCache: () => { cache = { at: 0, numbers: null }; },
 };

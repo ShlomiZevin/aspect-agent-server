@@ -42,6 +42,7 @@ const NOW = Date.now();
 let triggerEvents = [];       // what the engine recorded (already joined: conversation + message)
 let waEvents = [];            // whatsapp_events
 let connected = { [LYBI]: 'agent21' };
+let phoneRoutes = {};        // whatsapp_phone_agents: '<number>:<phone>' → agent (#1092)
 const config = new Map();
 let configFails = false;
 let tablesMissing = false;
@@ -68,8 +69,8 @@ function query(sql, params = []) {
     return { rows: hit ? [{ '?column?': 1 }] : [], rowCount: hit ? 1 : 0 };
   }
   if (s.startsWith("INSERT INTO whatsapp_events (id, kind, phone_number_id, to_phone, msg_type, text, occurred_at, payload, handled_by")) {
-    const [id, pnid, to, text, payload, agentId, convId] = params;
-    waEvents.push({ id, kind: 'sent', wamid: null, phone_number_id: pnid, to_phone: to, text, payload: JSON.parse(payload), handled_by: 'trigger', agent_id: agentId, conversation_id: convId, handled_at: null, handle_error: null, occurredAt: Date.now() });
+    const [id, pnid, to, text, payload, agentId, convId, messageId] = params;
+    waEvents.push({ id, kind: 'sent', wamid: null, phone_number_id: pnid, to_phone: to, text, payload: JSON.parse(payload), handled_by: 'trigger', agent_id: agentId, conversation_id: convId, message_id: messageId, handled_at: null, handle_error: null, occurredAt: Date.now() });
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith('UPDATE whatsapp_events SET wamid = COALESCE($2, wamid)')) {
@@ -79,8 +80,8 @@ function query(sql, params = []) {
     return { rows: [], rowCount: e ? 1 : 0 };
   }
   if (s.startsWith('INSERT INTO whatsapp_events (id, kind, wamid, phone_number_id, display_phone, to_phone, msg_type, text, occurred_at, payload, reply_to')) {
-    const [id, wamid, pnid, display, to, text, payload, replyTo, handledBy, agentId, convId] = params;
-    waEvents.push({ id, kind: 'sent', wamid, phone_number_id: pnid, to_phone: to, text, payload: JSON.parse(payload), reply_to: replyTo, handled_by: handledBy, agent_id: agentId, conversation_id: convId });
+    const [id, wamid, pnid, display, to, msgType, text, payload, replyTo, handledBy, agentId, convId, messageId] = params;
+    waEvents.push({ id, kind: 'sent', wamid, phone_number_id: pnid, to_phone: to, msg_type: msgType, text, payload: JSON.parse(payload), reply_to: replyTo, handled_by: handledBy, agent_id: agentId, conversation_id: convId, message_id: messageId });
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith('UPDATE whatsapp_events SET handled_at = now()')) {
@@ -96,6 +97,10 @@ function query(sql, params = []) {
   }
   if (s.startsWith("SELECT count(*)::int AS n FROM whatsapp_events WHERE kind = 'sent' AND handled_by = 'trigger' AND wamid IS NOT NULL AND payload ? 'template' AND conversation_id = $1")) {
     return { rows: [{ n: waEvents.filter(w => w.kind === 'sent' && w.handled_by === 'trigger' && w.wamid && w.payload.template && w.conversation_id === params[0]).length }] };
+  }
+  if (s.startsWith('SELECT p.agent_id FROM whatsapp_phone_agents p JOIN builder_agents a')) {
+    const a = phoneRoutes[`${params[0]}:${params[1]}`];
+    return { rows: a ? [{ agent_id: a }] : [] };
   }
   if (s.startsWith('SELECT n.agent_id FROM whatsapp_numbers n JOIN builder_agents')) {
     return { rows: connected[params[0]] ? [{ agent_id: connected[params[0]] }] : [] };
@@ -174,6 +179,7 @@ const team = require(path.join(ROOT, 'whatsappWebhook/team.js'));
   const row = rowFor('tev_in');
   check('…its row: kind sent, handled by trigger, the wamid, the message id, no error', row && row.wamid === 'wamid.T1' && row.payload.messageId === 5000 && row.handled_at && !row.handle_error && row.conversation_id === 900);
   check('…claimed under the event\'s own advisory lock', locks.includes('wa:trigger:tev_in'));
+  check('…the row carries the conversation message it is (#1100)', row && row.message_id === 5000);
   check('…no error recorded', recorded.length === 0);
 
   r = await outbox.deliver();
@@ -198,7 +204,18 @@ const team = require(path.join(ROOT, 'whatsappWebhook/team.js'));
   wrote(IDO, 1);
   spoke('tev_moved', { conv: 903, agent: 'agent_other' });
   r = await outbox.deliver();
-  check('the number is now another agent\'s: not sent, says so', r.notSent === 1 && /no longer connected/.test(rowFor('tev_moved').handle_error) && sent.length === 1);
+  check('the number is now another agent\'s: not sent, says so', r.notSent === 1 && /no longer answered by this agent/.test(rowFor('tev_moved').handle_error) && sent.length === 1);
+
+  // #1092: the phone matched to another agent on the number.
+  phoneRoutes[`${LYBI}:${IDO}`] = 'agent_other';
+  spoke('tev_phone_moved', { conv: 907 });
+  r = await outbox.deliver();
+  check('the phone is matched to another agent on the number: the number\'s agent\'s trigger is not sent', r.notSent === 1 && /no longer answered by this agent/.test(rowFor('tev_phone_moved').handle_error) && sent.length === 1, JSON.stringify(r));
+  spoke('tev_phone_agent', { conv: 908, agent: 'agent_other' });
+  r = await outbox.deliver();
+  check('…and the matched agent\'s trigger on that phone is sent', r.sent === 1 && sent.length === 2 && sent[1].to === IDO, JSON.stringify(r));
+  phoneRoutes = {};
+  sent.splice(1);
 
   spoke('tev_stale', { conv: 904, minutesAgo: 45 });
   r = await outbox.deliver();
@@ -209,6 +226,7 @@ const team = require(path.join(ROOT, 'whatsappWebhook/team.js'));
   r = await outbox.deliver();
   const parts = waEvents.filter(w => w.kind === 'sent' && w.payload.triggerEventId === 'tev_long');
   check('a long message goes in parts, each row tied to the trigger event', r.sent === 1 && sent.length === 3 && parts.length === 2 && parts.every(p => p.wamid));
+  check('…and every part to the same conversation message (#1100)', parts.every(p => p.message_id === parts[0].message_id && p.message_id));
 
   sendFails = true;
   spoke('tev_meta', { conv: 906 });

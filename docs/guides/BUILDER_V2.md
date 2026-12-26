@@ -3709,3 +3709,43 @@ from the server. Client only — how the server saves is unchanged (#1085).
   Back to your agents.
 - **Code.** `builder/state/idleLock.ts` (`useIdleLock`, `useIdleHold`,
   `IDLE_LIMIT_MS`), mounted in `BuilderApp.tsx` once the agent has loaded.
+
+### 86. WhatsApp — a customer's phone with its own agent, where each message got to, a template from the conversation (board #1092, #1095, #1100, #1101)
+
+All three are in the WhatsApp wrapper (`whatsappWebhook/`) and the
+management center; the engine (runtime, Cortex, crews, triggers) is
+unchanged. Details: `whatsappWebhook/README.md`. Migration 085.
+
+- **A customer's phone with its own agent (#1092 / #1095).** On a number, a
+  phone can be matched to another agent (`whatsapp_phone_agents`): that phone
+  is answered by its agent, every other phone by the number's. One agent per
+  phone per number. `numbers.agentFor(number, phone)` is the one answer for
+  replies, trigger messages and the template send. Moving a phone: its next
+  message starts (or resumes) a conversation with the new agent. Management
+  center → WhatsApp → "ניתוב לפי מספר הלקוח" (per number: "every other phone
+  ← the number's agent", a row per phone, add / change in a window, remove
+  after a confirm). Builder MCP: `POST /whatsapp/<id>/phones`.
+- **Where each message got to (#1100).** Every `sent` row carries
+  `message_id` (the conversation message), so Meta's statuses join to it by
+  `wamid`: sent from Lybi / delivered / read / failed (Meta's reason on
+  hover). The agent reply's id comes from the runtime's `assistant.message`
+  event (already in the stream). Shown before the "agent · time" line of each
+  agent message in the management center's conversation page
+  (`readerOf` adds `whatsapp` to each message), and in the MCP transcript.
+- **A template from the conversation (#1101).** The conversation page of a
+  WhatsApp conversation has "שליחת תבנית" (every-agent grant): pick an approved
+  template, fill its blanks with a live preview, confirm. It goes from the
+  conversation's number to its phone and becomes the agent's message in the
+  conversation, like a trigger template; refused when the person's answer
+  would not come back to this conversation (the phone is answered by another
+  agent now, or there is a newer conversation). Not in the MCP (it never
+  writes to customer conversations).
+- **Code.** Server: `whatsappWebhook/phones.js`, `delivery.js`,
+  `sendTemplate.js` (+ `meta.js` template variables, `templates.js` values /
+  components); `builder/routes/manageRoute.js`. Client:
+  `src/manage/pages/WhatsAppPage/` (`PhonesCard`, `PhoneMatchModal`),
+  `src/manage/pages/ConversationsPage/ConversationReader.tsx`
+  (`DeliveryMark`), `SendTemplateModal.tsx`. Batteries:
+  `scripts/test-whatsapp-numbers.js` (E), `test-whatsapp-triggers.js`,
+  `test-whatsapp-delivery.js`, and the MCP battery's WhatsApp section.
+  Design: `lybi-website/art-source/ui/whatsapp-1092-1100-1101/`.

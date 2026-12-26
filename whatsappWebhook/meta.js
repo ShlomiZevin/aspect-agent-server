@@ -70,13 +70,59 @@ async function listNumbers(opts) {
   }));
 }
 
-const TEMPLATE_FIELDS = 'id,name,status,language,category,components,rejected_reason';
+const TEMPLATE_FIELDS = 'id,name,status,language,category,components,rejected_reason,parameter_format';
 const NEEDS_PARAMS = /\{\{\s*[\w.]+\s*\}\}/;
+const VAR = /\{\{\s*([\w.]+)\s*\}\}/g;
+
+/** The distinct {{variables}} of a text, in the order they first appear. */
+function varsIn(text) {
+  const seen = [];
+  for (const m of String(text || '').matchAll(VAR)) if (!seen.includes(m[1])) seen.push(m[1]);
+  return seen;
+}
+
+/**
+ * A template's variables (#1101), each a blank the sender fills:
+ * { key, where: 'header' | 'body' | 'button', name, buttonIndex?, example }.
+ * `key` is how a filled value is named when sending ("body:1", "header:name",
+ * "button:0:1"). Positional ones ({{1}}, {{2}}…) come in number order.
+ */
+function variablesOf(t, comps) {
+  const named = t.parameter_format === 'NAMED';
+  const order = list => (named ? list : [...list].sort((a, b) => Number(a) - Number(b)));
+  const exampleOf = (ex, kind, name, i) => {
+    if (!ex) return null;
+    if (named) {
+      const n = (ex[`${kind}_text_named_params`] || []).find(p => p.param_name === name);
+      return n ? String(n.example) : null;
+    }
+    const raw = ex[`${kind}_text`];
+    const list = Array.isArray(raw) && Array.isArray(raw[0]) ? raw[0] : raw;
+    return Array.isArray(list) && list[i] != null ? String(list[i]) : null;
+  };
+  const out = [];
+  const header = comps.find(c => c.type === 'HEADER' && (!c.format || c.format === 'TEXT'));
+  if (header) order(varsIn(header.text)).forEach((name, i) => out.push({ key: `header:${name}`, where: 'header', name, example: exampleOf(header.example, 'header', name, i) }));
+  const body = comps.find(c => c.type === 'BODY');
+  if (body) order(varsIn(body.text)).forEach((name, i) => out.push({ key: `body:${name}`, where: 'body', name, example: exampleOf(body.example, 'body', name, i) }));
+  comps.filter(c => c.type === 'BUTTONS').flatMap(c => c.buttons || []).forEach((b, index) => {
+    if (b.type !== 'URL') return;
+    order(varsIn(b.url)).forEach((name, i) => out.push({
+      key: `button:${index}:${name}`, where: 'button', name, buttonIndex: index,
+      example: Array.isArray(b.example) && b.example[i] != null ? String(b.example[i]) : null,
+    }));
+  });
+  return out;
+}
 
 /**
  * The WABA's message templates as Meta has them now (#1094) — every status.
  * `needsParams`: the template has a variable, a media header or a dynamic
- * button, so it can't be sent as is (we send templates without parameters).
+ * button, so it can't be sent as is (the away templates send without parameters).
+ * `variables` / `header` / `fillable` (#1101): the blanks a person fills when
+ * sending one from a conversation; `fillable` = every blank is text we can
+ * fill (no media or location header, no code / flow / catalog button, not an
+ * authentication template).
  */
 async function listTemplates(opts) {
   const waba = process.env.WHATSAPP_WABA_ID;
@@ -90,6 +136,7 @@ async function listTemplates(opts) {
       const body = comps.find(c => c.type === 'BODY');
       const header = comps.find(c => c.type === 'HEADER');
       const buttons = comps.filter(c => c.type === 'BUTTONS').flatMap(c => c.buttons || []);
+      const mediaHeader = !!(header && header.format && header.format !== 'TEXT');
       out.push({
         id: String(t.id),
         name: t.name,
@@ -97,10 +144,15 @@ async function listTemplates(opts) {
         status: t.status || null,                 // APPROVED | PENDING | REJECTED | PAUSED | DISABLED | …
         category: t.category || null,             // MARKETING | UTILITY | AUTHENTICATION
         text: body && body.text ? body.text : null,
+        header: header && !mediaHeader && header.text ? header.text : null,
         rejectedReason: t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : null,
         needsParams: comps.some(c => NEEDS_PARAMS.test(c.text || ''))
-          || !!(header && header.format && header.format !== 'TEXT')
+          || mediaHeader
           || buttons.some(b => NEEDS_PARAMS.test(b.url || '')),
+        parameterFormat: t.parameter_format === 'NAMED' ? 'NAMED' : 'POSITIONAL',
+        variables: variablesOf(t, comps),
+        fillable: !mediaHeader && t.category !== 'AUTHENTICATION'
+          && !buttons.some(b => ['COPY_CODE', 'OTP', 'FLOW', 'CATALOG', 'MPM', 'SPM'].includes(b.type)),
       });
     }
     const after = data.paging && data.paging.cursors && data.paging.next ? data.paging.cursors.after : null;
@@ -109,9 +161,14 @@ async function listTemplates(opts) {
   return out;
 }
 
-/** Send one approved template without parameters. → { wamid, request, response } */
-async function sendTemplate(phoneNumberId, to, { name, language }, opts) {
-  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'template', template: { name, language: { code: language } } };
+/**
+ * Send one approved template; `components` carries its filled variables
+ * (templates.componentsFor, #1101) — none for one that sends as it is.
+ * → { wamid, request, response }
+ */
+async function sendTemplate(phoneNumberId, to, { name, language, components = null }, opts) {
+  const template = { name, language: { code: language }, ...(Array.isArray(components) && components.length ? { components } : {}) };
+  const request = { messaging_product: 'whatsapp', recipient_type: 'individual', to: String(to), type: 'template', template };
   const response = await graph('POST', `${encodeURIComponent(phoneNumberId)}/messages`, request, opts);
   const wamid = response.messages && response.messages[0] && response.messages[0].id;
   if (!wamid) throw new MetaError('Meta accepted the template but returned no id.', 502, 'meta_no_id', response);

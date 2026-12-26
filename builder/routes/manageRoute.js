@@ -28,8 +28,14 @@
  *       customer conversation, its status; counts per channel; `filter` =
  *       a problems-page tile (act · ok · problems · slow · test)
  *   GET /api/manage/agents/:slug/conversations/:id/reader
- *       one conversation turn by turn: messages (each reply's wait),
+ *       one conversation turn by turn: messages (each reply's wait; on
+ *       WhatsApp each reply's delivery — sent / delivered / read / failed, #1100),
  *       add-on runs, profile, Profiler panels, its problems
+ *   GET  /api/manage/agents/:slug/conversations/:id/whatsapp-templates
+ *   POST /api/manage/agents/:slug/conversations/:id/whatsapp-templates { name, language, values }
+ *       a WhatsApp conversation: the number's approved templates; send one on
+ *       its own to the conversation's phone (#1101) — every-agent grant only
+ *       (whatsappWebhook/sendTemplate.js)
  *   GET /api/manage/agents/:slug/runs/:runId    one add-on run in full
  *   GET /api/manage/conversation-list?…         every agent (every-agent grant only)
  *       (builder/services/manageConversations.js → conversationReader.js, Admin's engine)
@@ -587,6 +593,8 @@ router.get('/live-data', requireAll, async (req, res) => {
 const waNumbers = require('../../whatsappWebhook/numbers');
 const waTeam = require('../../whatsappWebhook/team');
 const waTemplates = require('../../whatsappWebhook/templates');
+const waPhones = require('../../whatsappWebhook/phones');
+const waSend = require('../../whatsappWebhook/sendTemplate');
 
 function waFail(res, err, what) {
   if (err instanceof waNumbers.NumbersError) {
@@ -600,11 +608,11 @@ function waFail(res, err, what) {
 
 router.get('/whatsapp', requireAll, async (req, res) => {
   try {
-    const [view, agents, team, templates] = await Promise.all([
+    const [view, agents, team, templates, phones] = await Promise.all([
       waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser), waTeam.getTeam({ fresh: true }).catch(() => null),
-      waTemplates.view().catch(() => null),
+      waTemplates.view().catch(() => null), waPhones.list(),
     ]);
-    res.json({ ...view, team, templates, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+    res.json({ ...view, team, templates, phones, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
   } catch (err) {
     waFail(res, err, 'WhatsApp numbers');
   }
@@ -627,6 +635,54 @@ router.put('/whatsapp/numbers/:phoneNumberId/templates', requireAll, async (req,
   } catch (err) {
     if (err instanceof waTemplates.TemplatesError) return res.status(err.status).json({ error: err.message, code: err.code });
     fail(res, err, 'saving the WhatsApp templates');
+  }
+});
+
+// A customer's phone matched to an agent on a number (#1092): add or move (PUT), remove (DELETE).
+router.put('/whatsapp/numbers/:phoneNumberId/phones', requireAll, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json(await waPhones.setPhone(req.params.phoneNumberId, body.phone, { agentId: body.agentId, agentSlug: body.agent },
+      { actor: req.manageUser.email }));
+  } catch (err) {
+    waFail(res, err, 'matching a phone to an agent');
+  }
+});
+
+router.delete('/whatsapp/numbers/:phoneNumberId/phones/:phone', requireAll, async (req, res) => {
+  try {
+    res.json(await waPhones.removePhone(req.params.phoneNumberId, req.params.phone));
+  } catch (err) {
+    waFail(res, err, 'removing a phone match');
+  }
+});
+
+// A WhatsApp conversation: send one of the number's approved templates on its own (#1101).
+function sendFail(res, err, what) {
+  if (err instanceof waSend.SendError || err instanceof waTemplates.TemplatesError) {
+    return res.status(err.status).json({ error: err.message, code: err.code, ...(err.detail ? { detail: err.detail } : {}) });
+  }
+  if (err && err.name === 'MetaError') return res.status(502).json({ error: err.message, code: err.code || 'meta_refused' });
+  return fail(res, err, what);
+}
+
+router.get('/agents/:slug/conversations/:id/whatsapp-templates', requireAll, async (req, res) => {
+  try {
+    res.json(await waSend.options({ slug: String(req.params.slug), conversationId: req.params.id }));
+  } catch (err) {
+    sendFail(res, err, 'WhatsApp templates of a conversation');
+  }
+});
+
+router.post('/agents/:slug/conversations/:id/whatsapp-templates', requireAll, async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json(await waSend.send({
+      slug: String(req.params.slug), conversationId: req.params.id,
+      template: { name: body.name, language: body.language }, values: body.values, actor: req.manageUser.email,
+    }));
+  } catch (err) {
+    sendFail(res, err, 'sending a WhatsApp template');
   }
 });
 
