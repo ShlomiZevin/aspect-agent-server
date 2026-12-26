@@ -292,15 +292,13 @@ Shlomi brings it up. Still apply the board holds (tasks he parked or said to ign
 
 **Shlomi, 2026-12-26 — the rule, in his words: we handle only what Noa asks for, in her
 order of priority and the way she wants it. "לא מגדילים ראש" — nothing that wasn't asked for.**
-- A batch you propose holds **only tasks Noa opened**. Never slip in our own tasks
-  (Claude- or Kosta-opened, bugs we found, agenda items we raised), however small,
-  "while we're at it". On 26.12 I put #965, #966 and #1083 (all ours) into a WhatsApp batch,
-  and he removed them.
+- A batch you propose holds **only tasks Noa opened**. Tasks that someone else opened
+  never go in, however small: Claude, Kosta, bugs we found ourselves, agenda items we
+  raised.
 - Build each task **as her words say**. No extras, no options, no "more correct" version.
   Her process wording in customer documents wins: she knows the processes better than we do.
-- **The same applies to Shlomi's instructions to you.** Do exactly the items in front of you.
-  A wider sweep (e.g. closing 200 old tasks when he meant the few you listed) needs his yes
-  first.
+- **The same applies to Shlomi's instructions to you.** Do exactly the items he named.
+  Anything wider than those items needs his yes first.
 
 ## 12. How a task runs (so the summary can be that short)
 
