@@ -3749,3 +3749,63 @@ unchanged. Details: `whatsappWebhook/README.md`. Migration 085.
   `scripts/test-whatsapp-numbers.js` (E), `test-whatsapp-triggers.js`,
   `test-whatsapp-delivery.js`, and the MCP battery's WhatsApp section.
   Design: `lybi-website/art-source/ui/whatsapp-1092-1100-1101/`.
+
+### 87. Publishing asks first, and says what goes live (board #1093)
+
+Noa: changing the PUBLISH version needs an extra confirmation. Shlomi: a
+confirmation window, not a password.
+
+- **What moves the published pointer in the Builder:** the top bar's
+  `🚀 Publish` (publishes the version on screen — a first publish, a new
+  version, or an older one brought back: preview it from the version pill,
+  "Edit this version", then Publish) and `🚀 Published` (unpublish). Both
+  already went through the shared `useConfirm` window; it now says which
+  agent, which version becomes live and what was live before (the
+  published version, or — never published — the active one, the runtime's
+  published → active fallback), that live conversations (site, WhatsApp,
+  links) use it from their next message (only when the live version really
+  changes), and that unsaved edits are not included. Cancel changes
+  nothing; confirm runs the same `setPublishedAgentVersion` as before.
+  `setPublishedCrewVersion` has no button (per-crew publish left in #923).
+- **Not a publish in the Builder:** Save all / Save as / Set as active /
+  Edit this version write or move the ACTIVE line. They reach customers at
+  once only when the version they touch is the one customers run (saving
+  into the published version, or any active change on a never-published
+  agent) — those paths do not ask.
+- **The Builder MCP** cannot publish at all (every write is a new active
+  version; see `mcpRoute.js` header). An agent never published runs its
+  active version, so there an MCP write is live at once (the answers say
+  so). An environment copy with `"refresh": true` copies the source's
+  published pointer, only after the person agreed to the listed changes.
+- **Code.** `src/builder/components/VersionMenu/VersionMenu.tsx`
+  (`runPublish`, `runUnpublish`) + `.confirmLine` in its CSS module.
+
+### 88. Emoji button in the customer chat (board #566)
+
+Typing emoji from the keyboard always worked and the agents read them; the
+customer chat now also has an emoji button, like every messaging app.
+
+- **Where.** The customer chat composer (`src/live-chat/components/Composer.tsx`)
+  — both the welcome card and the bottom bar — so every surface built on
+  `LiveChatPage`: `/:agent/live`, `/:agent/go` (the signed-in customer page),
+  and the site widget (`?embed=1`). The Builder's test chat
+  (`ChatPanel/UserChat.tsx`) is a different input and has no button.
+- **How it behaves.** The button sits next to the microphone / Send. It opens
+  a panel with six groups (faces, hands, hearts & symbols, celebrate,
+  everyday, nature & food — ~210 everyday emoji, Emoji 11 or older). A pick
+  goes in at the cursor (over a selection, if any) and the cursor lands
+  after it; the panel stays open for more, closes on a press outside, Esc,
+  or the button. A press never takes the focus away from the message box (so
+  a phone's keyboard stays as it was); on a computer the cursor is put back
+  in the box. Keyboard: Tab to the button, Enter opens with the focus on the
+  first emoji, arrows move (RTL-aware), Enter picks, Esc closes back to the
+  button. Hebrew / English names and labels from the chat's own dictionary
+  (`emoji`, `emojiGroups`).
+- **Nothing moves.** The panel is absolute, anchored to the composer box
+  (`.composer-inner` / `.composer-card` are `position: relative`), width
+  `min(340px, 100%)`, so it fits any screen and never resizes the chat.
+- **No dependency.** An in-house grid (`EmojiPicker.tsx`, a few kB) drawn by
+  the device's emoji font; no library, no download, no outside service.
+  Messages are sent and stored exactly as before (emoji are plain text).
+- **Design.** `lybi-website/art-source/ui/emoji-566/` — concept prompts,
+  four options; built to `a-sunburst.jpg`.
