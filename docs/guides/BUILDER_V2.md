@@ -3750,7 +3750,7 @@ unchanged. Details: `whatsappWebhook/README.md`. Migration 085.
   `test-whatsapp-delivery.js`, and the MCP battery's WhatsApp section.
   Design: `lybi-website/art-source/ui/whatsapp-1092-1100-1101/`.
 
-### 87. Publishing asks first, and says what goes live (board #1093)
+### 87. Publishing, and saving into the published version, asks first (board #1093)
 
 Noa: changing the PUBLISH version needs an extra confirmation. Shlomi: a
 confirmation window, not a password.
@@ -3767,18 +3767,39 @@ confirmation window, not a password.
   changes), and that unsaved edits are not included. Cancel changes
   nothing; confirm runs the same `setPublishedAgentVersion` as before.
   `setPublishedCrewVersion` has no button (per-crew publish left in #923).
-- **Not a publish in the Builder:** Save all / Save as / Set as active /
-  Edit this version write or move the ACTIVE line. They reach customers at
-  once only when the version they touch is the one customers run (saving
-  into the published version, or any active change on a never-published
-  agent) — those paths do not ask.
+- **A save INTO the published version asks too** — Noa's actual words ("an
+  update in the PUBLISH version"). A save writes into the version that is
+  open; when that is the published one (the entity's `viewingVersionId ===
+  publishedVersionId` — the agent, or a crew), it goes live at once. So every
+  save path asks first through `usePublishedSaveGuard`: Save all (also its
+  Alfred-attribution route), the add-on window's Done and Remove, Move /
+  Duplicate add-on, and the persona window (those four save only with
+  auto-save on). The window: "Save into the published version?", version N
+  of "<agent>" (its saved name) is the one customers run, the change goes
+  live to live conversations (site, WhatsApp, links) from their next
+  message; "Save — goes live" runs the same save as before, Cancel saves
+  nothing and the edits stay unsaved on screen (the usual unsaved marks).
+  No window when nothing published is touched, or a published entity has
+  no change in it.
+- **Auto-save never writes into the published version.** While the open
+  version is the published one, `useAutoSave` skips that agent / crew; its
+  edits wait for a manual save through the window. Other entities still
+  auto-save as before.
+- **Unchanged on purpose:** Save as a new version, Set as active, Edit this
+  version (they don't write into the published version); a never-published
+  agent (it runs its active version, so its saves are live at once with no
+  window); the crew tree's grouping (written straight into the open body as
+  organisation, #855); and every server / MCP path.
 - **The Builder MCP** cannot publish at all (every write is a new active
   version; see `mcpRoute.js` header). An agent never published runs its
   active version, so there an MCP write is live at once (the answers say
   so). An environment copy with `"refresh": true` copies the source's
   published pointer, only after the person agreed to the listed changes.
 - **Code.** `src/builder/components/VersionMenu/VersionMenu.tsx`
-  (`runPublish`, `runUnpublish`) + `.confirmLine` in its CSS module.
+  (`runPublish`, `runUnpublish`, `saveAllGuarded`) + `.confirmLine` in its
+  CSS module; `src/builder/hooks/usePublishedSaveGuard.ts` (`isPublishedOpen`,
+  the guard); its callers `AddonModal.tsx`, `MoveAddonModal.tsx`,
+  `PersonaModal.tsx`; `hooks/useAutoSave.ts`.
 
 ### 88. Emoji button in the customer chat (board #566)
 
