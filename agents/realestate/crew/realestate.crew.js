@@ -112,7 +112,7 @@ User: "אילו דירות לא נמכרות?" → fetch_realestate_data("stuck 
             properties: {
               question: {
                 type: 'string',
-                description: 'The business question to answer. Hebrew or English. Examples: "conversion by lead source", "buyer profile by purchase purpose", "stuck units in Haifa"',
+                description: 'The business question to answer. Hebrew or English. Examples: "conversion by lead source", "buyer profile by purchase purpose", "stuck units in Haifa" Keep the user\'s time period in their own words: "last 3 months" stays "last 3 months" - never turn it into calendar months or dates.',
               },
               table_title: {
                 type: 'string',

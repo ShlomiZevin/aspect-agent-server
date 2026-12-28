@@ -43,6 +43,18 @@ function check(ok, label, detail) {
   check(!a?.askedBeyondData, 'explicit past date does not flag');
   a = await ann('סה"כ רווח מתחילת השנה');
   check(!a?.askedBeyondData, 'YTD does not flag');
+  a = await ann('מכירות לפי שעה בכל סניף בשלושת החודשים האחרונים');
+  check(!a?.askedBeyondData, '"החודשים האחרונים" (last months) does not flag as this month');
+  a = await ann('מכירות לפי שעה ביום ב-3 החודשים האחרונים');
+  check(!a?.askedBeyondData, '"ביום" / "החודשים" do not flag');
+  a = await ann('מה המכירות היומיות בסניף יהוד?');
+  check(!a?.askedBeyondData, '"היומיות" (daily) does not flag as today');
+  a = await ann('מה המכירות החודש?');
+  check(a?.askedBeyondData?.partial === true && !a?.suggestedRequests, 'this month (he) = partial, no re-anchor offers');
+  a = await ann('Sales this month by store');
+  check(a?.askedBeyondData?.partial === true, 'this month (en) = partial');
+  a = await ann('מה היה מחזור המכירות מהיום?');
+  check(!!a?.askedBeyondData && !a.askedBeyondData.partial, 'prefixed "מהיום" still flags as today');
 
   // ── 2. Validated suggestions (A3) — property: never beyond data ──
   console.log('\n2 · suggestion validity');
@@ -83,6 +95,15 @@ function check(ok, label, detail) {
   check(/guaranteed to have data/.test(out.summary) && out.summary.includes('2026-08-21'), 'suggestions render with real dates');
   check(/do NOT invent other suggestions/i.test(out.summary), 'suggestion exclusivity stated');
   check(/PRESENTATION: begin your reply with ONE direct sentence/.test(out.summary), 'answer-first line renders (manifest gate)');
+  const partialOut = tableFormat.buildFetchResult({
+    question: 'q', tableTitle: null, schema: 'zolstock',
+    result: {
+      data: [], rowCount: 0, columns: [], sql: 's', explanation: '', confidence: 90, manifestActive: true,
+      annotations: { askedBeyondData: { asked: 'current period', dataThrough: DT, partial: true } },
+    },
+  });
+  check(/COVERED ONLY UP TO/.test(partialOut.summary) && !/FIRST sentence must state plainly that there is no data/.test(partialOut.summary),
+    'partial period renders "covered up to", never "no data"');
 
   const plain = tableFormat.buildFetchResult({
     question: 'q', tableTitle: null, schema: 'zer4u',

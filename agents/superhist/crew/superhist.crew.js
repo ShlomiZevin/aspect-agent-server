@@ -184,11 +184,11 @@ User: "מה המלאי של מוצר X?"
             properties: {
               question: {
                 type: 'string',
-                description: 'The business question to answer. Hebrew or English. Examples: "revenue and orders this week", "top selling products", "subsidy funded per week", "repeat customer rate"',
+                description: 'The business question to answer. Hebrew or English. Examples: "revenue and orders this week", "top selling products", "subsidy funded per week", "repeat customer rate" Keep the user\'s time period in their own words: "last 3 months" stays "last 3 months" - never turn it into calendar months or dates.',
               },
               table_title: {
                 type: 'string',
-                description: 'A SHORT title for the resulting table, in the SAME language the user used (e.g. Hebrew), describing what this specific table shows (max ~8 words). Shown above the full-data table in the UI. Example: "20 המוצרים הנמכרים ביותר".',
+                description: 'A SHORT title for the resulting table, in the SAME language the user wrote their message in (English message: English title; Hebrew message: Hebrew title), describing what this specific table shows (max ~8 words). Shown above the full-data table in the UI. Example: "20 המוצרים הנמכרים ביותר".',
               },
             },
             required: ['question'],

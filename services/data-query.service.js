@@ -662,7 +662,8 @@ class DataQueryService {
         const asked = this._askedPeriodEnd(question || '');
         if (asked && asked.end > String(dataThroughDate)) {
           a.askedBeyondData = { asked: asked.label, dataThrough: String(dataThroughDate) };
-          a.suggestedRequests = this._buildSuggestions(String(dataThroughDate));
+          if (asked.partial) a.askedBeyondData.partial = true;
+          else a.suggestedRequests = this._buildSuggestions(String(dataThroughDate));
         }
       }
 
@@ -719,13 +720,20 @@ class DataQueryService {
       const end = found.sort().pop();
       return { end, label: end };
     }
-    if (/\b(today)\b|היום/i.test(question)) return { end: iso(today), label: 'today' };
-    if (/\b(yesterday)\b|אתמול/i.test(question)) {
+    // Hebrew words must match whole (\b does not work on Hebrew letters), with
+    // an optional one-letter prefix: a bare substring test read "החודש" inside
+    // "בשלושת החודשים האחרונים" (the last three months) as "this month", and
+    // the answer opened with "there is no data for the asked period" (2026-12-28).
+    const he = word => new RegExp(`(?<![\\u0590-\\u05FF])[ובלמשכ]?${word}(?![\\u0590-\\u05FF])`);
+    if (/\b(today)\b/i.test(question) || he('היום').test(question)) return { end: iso(today), label: 'today' };
+    if (/\b(yesterday)\b/i.test(question) || he('אתמול').test(question)) {
       const y = new Date(today); y.setDate(y.getDate() - 1);
       return { end: iso(y), label: 'yesterday' };
     }
-    if (/this week|השבוע/i.test(question) || /this month|החודש/i.test(question)) {
-      return { end: iso(today), label: 'current period' };
+    // This week / month has data up to the last loaded day: covered in part,
+    // not "no data".
+    if (/\bthis (week|month)\b/i.test(question) || he('השבוע').test(question) || he('החודש').test(question)) {
+      return { end: iso(today), label: 'current period', partial: true };
     }
     return null;
   }

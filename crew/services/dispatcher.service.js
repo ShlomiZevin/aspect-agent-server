@@ -433,6 +433,9 @@ class DispatcherService {
       conversationId: conversation?.id ?? null,
       externalConversationId: conversationId,
       agentName,
+      // The user's own words: tools read the reply language from here, never
+      // from the model's paraphrase (table headers, 2026-12-28).
+      userMessage: typeof message === 'string' ? message : null,
     };
 
     // ========== LOAD DB PROMPT (needed for persona + prompt resolution) ==========

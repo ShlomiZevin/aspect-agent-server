@@ -14,6 +14,8 @@
  * `displayColumns` metadata to render the popup and build the Excel file.
  */
 
+const requestContext = require('../crew/base/request-context');
+
 const PREVIEW_ROW_LIMIT = 20;
 
 // Column-name heuristic for "this numeric column is money" — used to prefix ₪
@@ -139,6 +141,15 @@ const HE_HEAD_NOUNS = new Set(['code', 'name', 'description', 'number', 'count',
 
 function isHebrewText(str) {
   return HEBREW_RE.test(String(str || ''));
+}
+
+// A message is Hebrew when Hebrew letters outnumber Latin ones: an English
+// question that names a store ("sales in יהוד last week") stays English.
+function writesHebrew(str) {
+  const text = String(str || '');
+  const hebrew = (text.match(/[֐-׿]/g) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  return hebrew > 0 && hebrew >= latin;
 }
 
 /** @param {string} [schema] the agent's schema — its own words and headers apply on top of the shared ones. */
@@ -297,12 +308,14 @@ function buildFetchResult({ question, tableTitle, schema, result }) {
 
   const data = result.data || [];
   const rowCount = result.rowCount ?? data.length;
-  // `question` is often the model's own English paraphrase (several crews'
-  // tool descriptions explicitly ask for that, since it drives SQL
-  // generation) — NOT reliable for detecting the user's language. `table_title`
-  // is the one field every crew is instructed to write in the user's own
-  // language, so prefer it; fall back to `question` if it's missing.
-  const hebrew = isHebrewText(tableTitle) || isHebrewText(question);
+  // The user's own message decides the header language. `question` is often
+  // the model's English paraphrase, and `table_title` came back in Hebrew for
+  // an English question (2026-12-28), so both are only the fallback outside a
+  // chat turn (scripts, reports).
+  const userMessage = requestContext.get()?.userMessage;
+  const hebrew = userMessage
+    ? writesHebrew(userMessage)
+    : (isHebrewText(tableTitle) || isHebrewText(question));
 
   let summary;
   let displayColumns = [];
@@ -369,7 +382,11 @@ function buildFetchResult({ question, tableTitle, schema, result }) {
     }
     if (a.exclusions) lines.push(`Known exclusion: ${a.exclusions}.`);
     if (a.dataThrough) lines.push(`Data runs through ${a.dataThrough}.`);
-    if (a.askedBeyondData) {
+    if (a.askedBeyondData?.partial) {
+      lines.push(`THE ASKED PERIOD (${a.askedBeyondData.asked}) IS COVERED ONLY UP TO ${a.askedBeyondData.dataThrough}, the last loaded day. `
+        + `Say in your first sentence that the figures run up to ${a.askedBeyondData.dataThrough}. `
+        + `Do NOT say there is no data for the period — there is, up to that day.`);
+    } else if (a.askedBeyondData) {
       lines.push(`THE ASKED PERIOD (${a.askedBeyondData.asked}) ENDS AFTER THE DATA DOES (${a.askedBeyondData.dataThrough}). `
         + `Your FIRST sentence must state plainly that there is no data for the asked period and that data ends ${a.askedBeyondData.dataThrough}. `
         + `Do not present older figures as if they answered the asked period.`);

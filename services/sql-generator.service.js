@@ -379,7 +379,9 @@ This is a periodic export, not a live feed. \`CURRENT_DATE\` is NOT the end of t
 - WRONG: \`WHERE d >= CURRENT_DATE - INTERVAL '4 weeks'\`
 - RIGHT: \`WHERE d >= DATE '${dataThroughDate}' - INTERVAL '4 weeks' AND d <= DATE '${dataThroughDate}'\`
 
-Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison. "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.
+Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison.
+
+**"The last N months / weeks / days" ("ב-N החודשים האחרונים", "past 3 months") is ALWAYS a rolling window ending on ${dataThroughDate}:** \`d >= DATE '${dataThroughDate}' - INTERVAL 'N months' AND d <= DATE '${dataThroughDate}'\` — never calendar months, never "complete months only", never starting on the 1st. The same words must give the same dates in every language. Name the exact first and last date in the explanation. "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.
 
 **"Yesterday" / "אתמול" and "today" / "היום" are calendar days, not offsets from the data's end: today is ${today}, yesterday is ${yesterday}.** A nightly export usually ends on yesterday, so "yesterday's sales" is \`d = DATE '${yesterday}'\` — never ${dataThroughDate} minus one day. If the day asked for is after ${dataThroughDate}, query ${dataThroughDate} (the latest day there is) and say in the explanation that the data ends on ${dataThroughDate}.
 

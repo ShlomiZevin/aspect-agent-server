@@ -142,11 +142,11 @@ User: "מה שיא שעת הזמן?"
             properties: {
               question: {
                 type: 'string',
-                description: 'The business question to answer. Hebrew or English. Examples: "total revenue this month", "top 5 branches by orders", "order type breakdown"',
+                description: 'The business question to answer. Hebrew or English. Examples: "total revenue this month", "top 5 branches by orders", "order type breakdown" Keep the user\'s time period in their own words: "last 3 months" stays "last 3 months" - never turn it into calendar months or dates.',
               },
               table_title: {
                 type: 'string',
-                description: 'A SHORT title for the resulting table, in the SAME language the user used (e.g. Hebrew), describing what this specific table shows (max ~8 words). Shown above the full-data table in the UI. Example: "100 המוצרים הנמכרים ביותר ב-2026".',
+                description: 'A SHORT title for the resulting table, in the SAME language the user wrote their message in (English message: English title; Hebrew message: Hebrew title), describing what this specific table shows (max ~8 words). Shown above the full-data table in the UI. Example: "100 המוצרים הנמכרים ביותר ב-2026".',
               },
             },
             required: ['question'],

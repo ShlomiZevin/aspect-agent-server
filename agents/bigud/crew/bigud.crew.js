@@ -143,11 +143,11 @@ User: "כמה החזרות היו החודש?"
             properties: {
               question: {
                 type: 'string',
-                description: 'The business question to answer, in clear English (it drives SQL generation). Examples: "total sales this month", "top 10 items by quantity", "margin by category"',
+                description: 'The business question to answer, in clear English (it drives SQL generation). Examples: "total sales this month", "top 10 items by quantity", "margin by category" Keep the user\'s time period in their own words: "last 3 months" stays "last 3 months" - never turn it into calendar months or dates.',
               },
               table_title: {
                 type: 'string',
-                description: 'A SHORT title for the resulting table, written in the SAME language the user used (e.g. Hebrew), describing what this specific table shows (max ~8 words). Shown above the data table in the UI. Example: "10 הפריטים הנמכרים ביותר ב-2026".',
+                description: 'A SHORT title for the resulting table, written in the SAME language the user wrote their message in (English message: English title; Hebrew message: Hebrew title), describing what this specific table shows (max ~8 words). Shown above the data table in the UI. Example: "10 הפריטים הנמכרים ביותר ב-2026".',
               },
             },
             required: ['question'],
