@@ -23,6 +23,54 @@ const LONG_RUN_COOLDOWN_MS = 5 * 60 * 1000;
 let longRunsActive = 0;
 const longRunFailedAt = new Map(); // conversationId -> ms of the last failed long run
 
+// A heavy question that finds the long run busy WAITS for it, in order, and
+// is told so (2026-12-28: a second user got a 15s timeout and a period the
+// model had narrowed on its own). Bounded both ways: at most this many wait,
+// for at most this long — past that the user is told the chat is busy and
+// offered a retry or a shorter period, at once.
+const LONG_RUN_QUEUE_MAX = parseInt(process.env.LONG_RUN_QUEUE_MAX || '3');
+const LONG_RUN_QUEUE_MAX_WAIT_MS = parseInt(process.env.LONG_RUN_QUEUE_MAX_WAIT_MS || '90000');
+const longRunQueue = []; // { resolve, timer, onPosition }
+
+function notifyQueuePositions() {
+  longRunQueue.forEach((entry, index) => entry.onPosition?.(longRunsActive + index));
+}
+
+/**
+ * Takes a long-run slot, waiting in line when they are all busy.
+ * @param {(ahead: number) => void} [onPosition] called on entering the line and whenever it moves
+ * @returns {Promise<boolean>} true = slot held (release with releaseLongRunSlot), false = line full or waited too long
+ */
+function acquireLongRunSlot(onPosition) {
+  if (longRunsActive < LONG_RUN_MAX_ACTIVE && longRunQueue.length === 0) {
+    longRunsActive++;
+    return Promise.resolve(true);
+  }
+  if (longRunQueue.length >= LONG_RUN_QUEUE_MAX) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const entry = { resolve, onPosition };
+    entry.timer = setTimeout(() => {
+      const index = longRunQueue.indexOf(entry);
+      if (index !== -1) longRunQueue.splice(index, 1);
+      resolve(false);
+      notifyQueuePositions();
+    }, LONG_RUN_QUEUE_MAX_WAIT_MS);
+    longRunQueue.push(entry);
+    onPosition?.(longRunsActive + longRunQueue.length - 1);
+  });
+}
+
+function releaseLongRunSlot() {
+  longRunsActive--;
+  const next = longRunQueue.shift();
+  if (next) {
+    clearTimeout(next.timer);
+    longRunsActive++;
+    next.resolve(true);
+  }
+  notifyQueuePositions();
+}
+
 // The rows of recent long runs. The chat's full-table viewer and Excel
 // export re-run the answer's SQL (POST /api/data-query/rerun), and a query
 // that needed the long run timed out there at 15s: "HTTP 500" in the viewer
@@ -276,7 +324,7 @@ class DataQueryService {
         // Step 2: Execute — connection acquired only now
         const client = await this.pool.connect();
         try {
-          if (longRunAllowed && !longRun && this._longRunAvailable(conversationId)) {
+          if (longRunAllowed && !longRun && !this._longRunCoolingDown(conversationId)) {
             const cost = await this._estimateCost(client, sql);
             if (cost != null && cost >= TOO_HEAVY_QUERY_COST) {
               if (!rewroteForCost && attempt < MAX_ATTEMPTS) {
@@ -300,7 +348,9 @@ class DataQueryService {
               };
             }
             if (cost != null && cost >= HEAVY_QUERY_COST) {
-              longRunsActive++;
+              if (!await this._takeLongRunSlot(conversationId)) {
+                return this._longRunBusyResult({ agentName, customerSchema, question, sql, explanation, confidence, startTime, gateUnresolvedTerms });
+              }
               longRun = true;
               timeout = LONG_QUERY_TIMEOUT_MS;
               console.log(`   [attempt ${attempt}] Estimated cost ${Math.round(cost)} >= ${HEAVY_QUERY_COST}, starting as a long run (${timeout}ms)`);
@@ -378,8 +428,7 @@ class DataQueryService {
               // A long run already failed in this conversation: answer now
               // instead of making the user wait through another one.
               skippedLongRun = true;
-            } else if (longRunsActive < LONG_RUN_MAX_ACTIVE) {
-              longRunsActive++;
+            } else if (await this._takeLongRunSlot(conversationId)) {
               longRun = true;
               timeout = LONG_QUERY_TIMEOUT_MS;
               console.log(`   [attempt ${attempt}] SQL timeout, retrying as a long run (${timeout}ms)`);
@@ -391,9 +440,11 @@ class DataQueryService {
               prevError = await this._timeoutHint(customerSchema, QUERY_TIMEOUT_MS, { keepPeriod: true });
               prevSql = sql;
               continue;
+            } else {
+              // The line is full or did not move in time. Never the 15s retry
+              // here: its hint lets the model narrow the period the user asked for.
+              return this._longRunBusyResult({ agentName, customerSchema, question, sql, explanation, confidence, startTime, gateUnresolvedTerms });
             }
-            // Another long run is in progress on this instance: the ordinary
-            // 15s retry below, so the shared DB never carries two at once.
           }
           if (isTimeout && longRun) longRunFailedAt.set(conversationId, Date.now());
 
@@ -442,8 +493,47 @@ class DataQueryService {
         }
       }
     } finally {
-      if (longRun) longRunsActive--;
+      if (longRun) releaseLongRunSlot();
     }
+  }
+
+  /**
+   * @private — a long-run slot for this conversation's question, waiting in
+   * line when needed; the chat is told its place and every move of the line.
+   */
+  async _takeLongRunSlot(conversationId) {
+    let lastAhead = null;
+    return acquireLongRunSlot(ahead => {
+      if (ahead === lastAhead) return;
+      lastAhead = ahead;
+      console.log(`   Long run busy: waiting in line, ${ahead} ahead`);
+      const thinkingService = require('./thinking.service');
+      thinkingService.addProcessingStep(conversationId, `Waiting in line - ${ahead} heavy question(s) ahead`, {
+        longRun: true,
+        queued: true,
+        ahead,
+        limitSeconds: Math.round(LONG_QUERY_TIMEOUT_MS / 1000),
+        elapsedMs: thinkingService.getElapsedMs(conversationId),
+      });
+    });
+  }
+
+  /** @private — the answer when the line was full or did not move in time */
+  _longRunBusyResult({ agentName, customerSchema, question, sql, explanation, confidence, startTime, gateUnresolvedTerms }) {
+    console.log('   Long run busy: line full or wait exceeded, not run');
+    slowQueryService.logSlowQuery({
+      agentName, schemaName: customerSchema, question, sql: sql ?? '',
+      durationMs: Date.now() - startTime, queryType: 'timeout',
+      errorMessage: `Not run: other heavy questions were running (line of ${LONG_RUN_QUEUE_MAX}, up to ${Math.round(LONG_RUN_QUEUE_MAX_WAIT_MS / 1000)}s wait)`,
+    }).catch(() => {});
+    return {
+      error: true, timeout: true,
+      message: 'Several heavy questions are being answered right now, and this one could not start in time, so it was not run.\n\n'
+        + 'Tell the user this plainly, and OFFER to run the same question again in a minute, or for a shorter period. '
+        + 'Do NOT narrow it yourself and present that as the answer — ask first. Do NOT split it into many smaller data calls in this reply.',
+      sql, explanation, confidence, data: [], rowCount: 0,
+      annotations: gateUnresolvedTerms.length ? { unresolvedTerms: gateUnresolvedTerms } : null,
+    };
   }
 
   /**
@@ -585,10 +675,6 @@ class DataQueryService {
     return !!failedAt && Date.now() - failedAt < LONG_RUN_COOLDOWN_MS;
   }
 
-  /** @private */
-  _longRunAvailable(conversationId) {
-    return longRunsActive < LONG_RUN_MAX_ACTIVE && !this._longRunCoolingDown(conversationId);
-  }
 
   /**
    * Rows of a long run of exactly this SQL in the last 30 minutes, or null.
@@ -810,3 +896,5 @@ const instance = new DataQueryService();
 module.exports = instance;
 module.exports.DataQueryService = DataQueryService;
 module.exports.findFanOutSelfJoin = findFanOutSelfJoin;
+// For the offline queue check (scripts/test-stage3-unit.js) only.
+module.exports._longRunSlots = { acquire: acquireLongRunSlot, release: releaseLongRunSlot };

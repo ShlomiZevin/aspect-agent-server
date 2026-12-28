@@ -167,6 +167,31 @@ function check(ok, label, detail) {
   r = await freshness.assertFreshness('zolstock', { query: async () => { throw new Error('boom'); } }, emit);
   check(r === null, 'pool error → swallowed, never throws');
 
+  // ── 7. Long-run line (chat): one runs, the rest wait in order, told their place ──
+  console.log('\n7 · long-run line');
+  {
+    const { acquire, release } = require('../services/data-query.service')._longRunSlots;
+    const seen = { b: [], c: [], d: [] };
+    const first = await acquire();
+    check(first === true, 'free slot is taken at once');
+    const order = [];
+    const b = acquire(n => seen.b.push(n)).then(ok => { order.push('b'); return ok; });
+    const c = acquire(n => seen.c.push(n)).then(ok => { order.push('c'); return ok; });
+    const d = acquire(n => seen.d.push(n)).then(ok => { order.push('d'); return ok; });
+    check(seen.b[0] === 1 && seen.c[0] === 2 && seen.d[0] === 3, 'each waiter is told how many are ahead', JSON.stringify(seen));
+    const e = await acquire(() => {});
+    check(e === false, 'a full line refuses at once (no 15s retry)');
+    release();
+    check(await b === true && seen.c.at(-1) === 1 && seen.d.at(-1) === 2, 'release starts the next and moves the line', JSON.stringify(seen));
+    release();
+    check(await c === true, 'next in order');
+    release();
+    check(await d === true && order.join('') === 'bcd', 'FIFO order', order.join(''));
+    release();
+    check(await acquire() === true, 'slot free again after the line drains');
+    release();
+  }
+
   console.log(`\n─────────────────────\n${pass}/${pass + fail} checks passed`);
   process.exit(fail > 0 ? 1 : 0);
 })().catch(e => { console.error('❌', e); process.exit(1); });
