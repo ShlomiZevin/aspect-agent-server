@@ -26,7 +26,7 @@ function idan2000Rules(schemaName) {
 
 ### What this dataset is
 עידן 2000 is a toy store chain in Israel: 35 stores under two brands — "עידן 2000" and
-"כפר השעשועים" (stores.store_group). Sales history runs from 2021-01-01 to the latest loaded day
+"כפר השעשועים" (stores.store_group). Sales history runs from 2021-01-01 (a fixed fact of this dataset — date-ok) to the latest loaded day
 (~5.9 years, ~8.8M receipt lines). Read the latest day from MAX(sale_date) of mv_sales_daily rather
 than assuming it.
 

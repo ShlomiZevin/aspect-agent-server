@@ -8,7 +8,8 @@
  * services/schema-rules/zolstock.rules.js.
  */
 module.exports = {
-  words: {},
+  // revenue_list_ex_vat is revenue at catalogue list price ("הכנסות list לפני מע"מ" before).
+  words: { list: 'לפי מחירון' },
 
   columns: {
     warehouse_cartons: 'מלאי נוכחי במחסן בקרטונים',

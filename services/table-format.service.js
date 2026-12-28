@@ -41,6 +41,8 @@ const QUANTITY_WORDS = new Set([
   'tickets', 'receipt', 'receipts', 'basket', 'baskets', 'sku', 'skus', 'member', 'members', 'num', 'number',
 ]);
 
+const CALENDAR_WORDS = new Set(['year', 'month', 'quarter', 'week', 'day', 'date', 'hour', 'weekday']);
+
 function keyWords(key) {
   return String(key)
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -54,6 +56,7 @@ function isMoneyKey(key) {
   if (STRONG_MONEY_KEY_RE.test(key) || words.includes('ils')) return true;
   if (!words.some(w => w.startsWith('sale'))) return false;
   if (words.some(w => QUANTITY_WORDS.has(w))) return false;           // sales_lines, sale_count
+  if (words.some(w => CALENDAR_WORDS.has(w))) return false;           // sale_year, sale_month ("₪2,026", 2026-12-28)
   const isDuration = (words[0] === 'days' || words[0] === 'day') || words.includes('since');
   return !isDuration;                                                  // days_since_last_sale
 }
@@ -123,6 +126,13 @@ const HE_WORD_MAP = {
   receipt: 'קבלה', receipts: 'קבלות', invoices: 'חשבוניות', distinct: 'מספר',
 };
 
+// Whole headers the word-by-word translation gets wrong for every agent:
+// "sale_year" read "מכירה שנה", "units_sold" read "יחידות שנמכרה" (2026-12-28).
+const HE_COLUMN_MAP = {
+  sale_year: 'שנה', sale_month: 'חודש', year_month: 'שנה-חודש',
+  units_sold: 'יחידות שנמכרו', items_sold: 'פריטים שנמכרו', products_sold: 'מוצרים שנמכרו',
+};
+
 // Words and headers that belong to ONE agent's domain live in that agent's own
 // file and apply to its tables only — this map stays domain-neutral, so one
 // client's vocabulary never shows up in another's ("total apartments" on a
@@ -165,9 +175,15 @@ function prettifyLabel(key, hebrew = false, schema = null) {
 
   if (hebrew) {
     const own = AGENT_LABELS[schema] || {};
-    const whole = own.columns?.[String(key).toLowerCase()];
+    const whole = own.columns?.[String(key).toLowerCase()] || HE_COLUMN_MAP[String(key).toLowerCase()];
     if (whole) return whole;
     const translated = words.map(w => own.words?.[w.toLowerCase()] || HE_WORD_MAP[w.toLowerCase()] || w);
+    // "transaction_count" counts transactions: the noun before "count" takes
+    // its plural ("מספר עסקאות", not "מספר עסקה").
+    if (words.length === 2 && words[1].toLowerCase() === 'count') {
+      const plural = own.words?.[`${words[0].toLowerCase()}s`] || HE_WORD_MAP[`${words[0].toLowerCase()}s`];
+      if (plural) translated[0] = plural;
+    }
     // A trailing unit ("visit_rate_pct") stays last; the head noun before it
     // still leads: "שיעור ביקור %", not "ביקור שיעור %".
     const unit = words.length > 2 && PERCENT_KEY_RE.test(words[words.length - 1]) ? translated.pop() : null;
@@ -425,6 +441,16 @@ function buildFetchResult({ question, tableTitle, schema, result }) {
   if (result.manifestActive) {
     summary += '\n\nPRESENTATION: begin your reply with ONE direct sentence answering the question '
       + '(the key figure or fact) BEFORE any table, breakdown, or caveat detail.';
+  }
+
+  // Decided from the user's own message, so it cannot drift with the data:
+  // the real-estate chat answered an English question in Hebrew (2026-12-28).
+  // It only mirrors the message — naming a language as "the clients' main
+  // one" made English questions come back in Hebrew (see CLAUDE.md).
+  if (userMessage) {
+    const language = hebrew ? 'Hebrew' : 'the language of the user\'s message (not Hebrew)';
+    summary += `\n\nREPLY LANGUAGE: write every sentence of your reply in ${language} — mirror the user's message. `
+      + 'Hebrew in the data (names, statuses, sources) says nothing about the reply language; data values and ₪ stay as they are.';
   }
 
   return {

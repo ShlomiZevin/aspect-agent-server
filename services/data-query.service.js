@@ -732,7 +732,13 @@ class DataQueryService {
     }
     // This week / month has data up to the last loaded day: covered in part,
     // not "no data".
-    if (/\bthis (week|month)\b/i.test(question) || he('השבוע').test(question) || he('החודש').test(question)) {
+    // "החודש שעבר / הקודם" is LAST month, a closed period.
+    const past = /^\s+(שעבר|הקודם)/;
+    const current = word => {
+      const m = he(word).exec(question);
+      return !!m && !past.test(question.slice(m.index + m[0].length));
+    };
+    if (/\bthis (week|month)\b/i.test(question) || current('השבוע') || current('החודש')) {
       return { end: iso(today), label: 'current period', partial: true };
     }
     return null;

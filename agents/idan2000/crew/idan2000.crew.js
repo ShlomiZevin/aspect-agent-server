@@ -36,7 +36,7 @@ You help עידן 2000 management understand their business performance:
 
 ## AVAILABLE DATA
 
-You have access to real business data in the \`idan2000\` schema: sales from 2021-01-01 to the latest loaded day (about six years). Year-over-year comparisons work for every year from 2022 on.
+You have access to real business data in the \`idan2000\` schema: sales from 2021-01-01 (a fixed start — date-ok) to the latest loaded day (about six years). Year-over-year comparisons work for every year from 2022 on.
 
 ### idan2000.sales — one row per receipt line
 - \`sale_date\` (DATE), \`hour\` (e.g. '10:00'), \`invoice_id\`, \`invoice_number\`

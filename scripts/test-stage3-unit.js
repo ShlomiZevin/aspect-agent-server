@@ -53,6 +53,10 @@ function check(ok, label, detail) {
   check(a?.askedBeyondData?.partial === true && !a?.suggestedRequests, 'this month (he) = partial, no re-anchor offers');
   a = await ann('Sales this month by store');
   check(a?.askedBeyondData?.partial === true, 'this month (en) = partial');
+  a = await ann('מה היו המכירות החודש שעבר?');
+  check(!a?.askedBeyondData, '"החודש שעבר" (last month) does not flag');
+  a = await ann('השוואה בין השבוע הקודם לשבוע שלפניו');
+  check(!a?.askedBeyondData, '"השבוע הקודם" (previous week) does not flag');
   a = await ann('מה היה מחזור המכירות מהיום?');
   check(!!a?.askedBeyondData && !a.askedBeyondData.partial, 'prefixed "מהיום" still flags as today');
 
