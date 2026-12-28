@@ -118,6 +118,61 @@ function mvs(schema) {
       ],
     },
 
+    // ── mv_sales_daily_promo — day x store x promotion x category ──────────
+    // ~35% of sales lines carry a promotion (promo_code / promo_name /
+    // promo_type; voucher_* repeats the same values). "How did the pyjama
+    // promotion do yesterday" grouped facts by promo_name and timed out even
+    // for one day (2026-12-15). Lines without a promotion are left out: the
+    // promotion share of sales is this view over mv_sales_daily(_store).
+    // invoice_count is distinct per row — additive over days and stores,
+    // NOT over categories or promotions (one receipt can hold several).
+    {
+      name: 'mv_sales_daily_promo',
+      sql: `
+        SELECT
+          transaction_date,
+          warehouse_code,
+          promo_code,
+          MAX(promo_name)                     AS promo_name,
+          MAX(promo_type)                     AS promo_type,
+          category,${MEASURES},
+          COUNT(DISTINCT invoice_number)      AS invoice_count
+        FROM ${schema}.facts
+        WHERE record_type = 'מכירות' AND promo_code IS NOT NULL AND promo_code <> ''
+        GROUP BY transaction_date, warehouse_code, promo_code, category
+      `,
+      indexes: [
+        { name: 'idx_mv_sales_daily_promo_date',  col: 'transaction_date' },
+        { name: 'idx_mv_sales_daily_promo_promo', col: 'promo_code' },
+      ],
+    },
+
+    // ── mv_sales_daily_seller — day x store x seller ───────────────────────
+    // Seller rankings ("sales by seller in each store, with receipts") read
+    // millions of facts lines: a year of it is ~3M in EXPLAIN cost, past
+    // anything the chat can run. invoice_count is distinct per seller and day:
+    // additive over days, and over sellers within a store (a receipt has one
+    // seller).
+    {
+      name: 'mv_sales_daily_seller',
+      sql: `
+        SELECT
+          transaction_date,
+          warehouse_code,
+          MAX(store_name)                     AS store_name,
+          seller,${MEASURES},
+          COUNT(DISTINCT invoice_number)      AS invoice_count,
+          COUNT(DISTINCT invoice_number) FILTER (WHERE member_status = 'חבר מועדון') AS member_invoice_count
+        FROM ${schema}.facts
+        WHERE record_type = 'מכירות' AND seller IS NOT NULL AND seller <> ''
+        GROUP BY transaction_date, warehouse_code, seller
+      `,
+      indexes: [
+        { name: 'idx_mv_sales_daily_seller_date',   col: 'transaction_date' },
+        { name: 'idx_mv_sales_daily_seller_wh',     col: 'warehouse_code' },
+      ],
+    },
+
     // ── mv_inventory_current — item x store/warehouse (~400K rows) ─────────
     // The ~300K inventory lines ('מלאי') are scattered across the 7.5 GB facts
     // heap, so even the narrowest inventory question (one category, one store)

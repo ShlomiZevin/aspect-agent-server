@@ -30,6 +30,7 @@ const MANIFESTS = {
   zolstock: () => require('./zolstock.manifest'),
   superhist: () => require('./superhist.manifest'),
   tevanaot: () => require('./tevanaot.manifest'),
+  bigud: () => require('./bigud.manifest'),
 };
 
 const cache = new Map();

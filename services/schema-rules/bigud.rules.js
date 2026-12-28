@@ -40,7 +40,7 @@ MIN(transaction_date) from mv_sales_daily rather than assuming it.
 stores (~70 rows), warehouses (15 warehouses x 74 stores), item_promotions,
 calendar; MVs mv_sales_daily, mv_sales_daily_store, mv_sales_daily_category,
 mv_sales_daily_item, mv_inventory_current (RULE 6), mv_club_customer_monthly (RULE 9),
-mv_facts_nonsales (RULE 10).
+mv_facts_nonsales (RULE 10), mv_sales_daily_promo (RULE 11), mv_sales_daily_seller (RULE 12).
 
 ### RULE 1 — facts mixes EIGHT kinds of row. Always say which one you want.
 | kind | how to select it | dated? | measures |
@@ -72,14 +72,23 @@ returned_qty, returned_value_ex_vat (returns by category or item come from their
 Only mv_sales_daily_store and facts carry store_name.
 invoice_count is a distinct count per day (per day and store). Summing it over days and stores is
 correct — a receipt belongs to one day and one store — but it cannot be split by item or category.
-Go to raw facts only for what the views do not carry (seller, hour, promotion, voucher, model,
-customer_code, member-only item breakdowns).
+Promotions: RULE 11. Sellers: RULE 12. Go to raw facts only for what the views do not carry (hour,
+model, single receipts, customer_code detail, member-only item breakdowns) — and then RULE 13 limits
+the period.
 
 **Category (קטגוריה) = department (מחלקה)**: the \`category\` column of facts and mv_sales_daily_category.
 products has NO category column — the same value there is \`products.department\`. Any sales question by
 department or category (incl. "vs last year", by store, one department such as בייבי) reads
 mv_sales_daily_category filtered on \`category\`. NEVER join facts to products to group sales by
 department: it scans millions of lines and times out.
+
+The category values, exactly as stored (the same in every view): 'ילדים', 'בית ספר', 'הלבשה תחתונה',
+'אקססוריז', 'נשים', 'נעליים', 'בייבי', 'טייצים', 'גברים', 'טקסטיל בית', 'אונליין', 'משפחת מוצר כללית',
+'מוצר קופה', 'צירופי וחידושי מועדון'. Map the user's word onto one of them — underwear / lingerie /
+תחתונים / הלבשה תחתונה → 'הלבשה תחתונה'; kids → 'ילדים'; school → 'בית ספר'; women → 'נשים';
+men → 'גברים'; shoes → 'נעליים'; leggings → 'טייצים'; baby → 'בייבי'; accessories → 'אקססוריז';
+home textile → 'טקסטיל בית'. Never filter on a value that is not in this list: a made-up value
+('תחתונים') returns zero rows and the answer says there is nothing.
 
 ### RULE 3 — Measures and their meaning
 - Revenue = \`sales_ex_vat\` (ex VAT) unless the user asks for incl. VAT (\`sales_inc_vat\`).
@@ -115,6 +124,16 @@ WITH prod AS (
 )
 \`\`\`
   then \`JOIN prod p ON p.item_code = f.item_code\` (or on the MV's item_code).
+- **Store names** of the stores selling now, exactly as stored (2026-12): אופקים, אור עקיבא, אריאל, אשדוד,
+  באקה, באר שבע, ביג אור עקיבא, ביג כפר החורש, ביג כרמיאל, ביג כרמי גת, בית שאן, בית שמש, ברנע, גדרה,
+  גן יבנה, דימונה, זכרון, חיפה, חריש, טייבה, טירה, יבנה, יהוד, יוקנעם, כפר סבא, כרכור, כרמיאל עודפים,
+  מבקיעים, מגדל העמק, מול החוף, נס ציונה, נצרת, נתניה עודפים, סגולה פתח תקווה, עזריאלי הנגב עודפים,
+  עכו עודפים, עפולה, פולג, פרדס חנה, פתח תקווה, קניון חדרה, קריית אתא, קריית שמונה, ראשון לציון, רגבה,
+  רמות ירושלים, רמלה, רעננה, שדרות, שילת, תלפיות ירושלים. A store the user names in English or
+  transliterated (Big Karmiel, Mol HaHof, Netanya Outlets) maps onto one of these — filter
+  \`store_name = '<exact name>'\`; never guess a spelling with ILIKE ('%קרמיאל%' matches nothing). Several
+  towns have two stores (ביג כרמיאל and כרמיאל עודפים): pick the one the user named, and an "outlet"
+  / "עודפים" one only when asked.
 - **stores**: \`JOIN ${s}.stores st ON st.warehouse_code = f.warehouse_code\` — one row per code.
   Gives \`region\` (חתך אזורי) and \`net_sales_area_sqm\` (sales per m² = revenue / area).
   facts.store_name already carries the store's name on sales lines; code 291 (the online store)
@@ -129,6 +148,11 @@ WITH prod AS (
   otherwise the club fees top every ranking by units. Keep them in revenue totals: they are real money.
 - **item_promotions**: an item can have several active promotions (61.6K rows for 42.8K items) —
   aggregate or DISTINCT before joining.
+- **Clearance / outlet (עודפים)**: \`products.surplus\` is EMPTY on every item — never filter on it.
+  Item promotions do not mark clearance items either: a promotion named עודפים is active on ~85% of
+  items (it is the outlet stores' price list), so never exclude items by promotion name. "Excluding
+  outlet / clearance" = leave out the outlet STORES (store_name ending in עודפים) and say in the
+  explanation that clearance items themselves are not marked in the data.
 
 ### RULE 5 — Time
 - \`facts.transaction_date\` is a DATE. This year: \`transaction_date >= DATE_TRUNC('year', CURRENT_DATE)\`.
@@ -240,6 +264,38 @@ facts runs past the timeout. The view holds them with the same column names as f
 - **Targets** (\`row_kind = 'target'\`): RULE 7.
 - **Min / max levels** (\`row_kind = 'min_max'\`): inv_min, inv_max per item and warehouse_code.
 Item names / supplier: join products after aggregating (RULE 4).
+
+### RULE 11 — Promotions: \`${s}.mv_sales_daily_promo\`, NEVER facts grouped by promotion
+One row per (transaction_date, warehouse_code, promo_code, category), promotion lines only (~35% of
+sales). Columns: promo_name, promo_type, the RULE 2 measures, invoice_count. No store_name: LEFT JOIN
+\`${s}.stores\` for it (RULE 2).
+- Find a promotion by name with \`promo_name ILIKE '%פיג%'\` (the user's word, short stem) and show
+  promo_code and promo_name together; several codes can match — group by both.
+- invoice_count adds up over days and stores, NOT over categories or promotions (one receipt can hold
+  several): receipts for one promotion = SUM(invoice_count) only when the query is not split by
+  category; never add receipts across promotions.
+- Promotion share of sales = SUM(revenue) here / SUM(revenue_ex_vat) from mv_sales_daily (or
+  mv_sales_daily_store for a store) over the same days.
+- promo_name digits come reversed from the source ("2 ב05" = 2 for 50): show the name as stored.
+- Promotion by item or model is not in the view: facts for a narrow period (RULE 13), filtered on
+  promo_code.
+
+### RULE 12 — Sellers: \`${s}.mv_sales_daily_seller\`, NEVER facts grouped by seller
+One row per (transaction_date, warehouse_code, seller). Columns: store_name, the RULE 2 measures,
+invoice_count, member_invoice_count. seller is the salesperson's name as stored.
+- invoice_count adds up over days, and over sellers within a store (a receipt has one seller).
+  Average receipt per seller = SUM(revenue_inc_vat) / SUM(invoice_count) (RULE 3: incl. VAT).
+- A seller can work in several stores: "by seller" across the chain groups by seller only;
+  "by seller in each store" groups by warehouse_code, store_name, seller.
+- Seller by item or category is not in the view: facts for a narrow period (RULE 13).
+
+### RULE 13 — Raw facts: always a bounded period
+When a question can only be answered from facts (hour of day, model, single receipts, one customer's
+purchases, promotion or seller by item), the query MUST filter transaction_date:
+- the period the user named; if none was named, the last 30 days of data;
+- at most 3 months. For a longer period, query the last 3 months and say in the explanation that
+  this detail is available for up to 3 months at a time.
+Always state the period used in the explanation.
 
 ### Reference examples
 
