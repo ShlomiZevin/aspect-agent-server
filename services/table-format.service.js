@@ -124,6 +124,7 @@ const HE_WORD_MAP = {
   top: 'מובילים', best: 'הכי טוב', worst: 'הכי חלש', by: 'לפי',
   gross: 'גולמי', seller: 'מוכר', sellers: 'מוכרים', salesperson: 'איש מכירות',
   receipt: 'קבלה', receipts: 'קבלות', invoices: 'חשבוניות', distinct: 'מספר',
+  change: 'שינוי', prev: 'קודם', previous: 'קודם', prior: 'קודם', diff: 'הפרש', delta: 'הפרש',
 };
 
 // Whole headers the word-by-word translation gets wrong for every agent:
@@ -131,6 +132,7 @@ const HE_WORD_MAP = {
 const HE_COLUMN_MAP = {
   sale_year: 'שנה', sale_month: 'חודש', year_month: 'שנה-חודש',
   units_sold: 'יחידות שנמכרו', items_sold: 'פריטים שנמכרו', products_sold: 'מוצרים שנמכרו',
+  prev_month_revenue: 'הכנסות חודש קודם', prev_revenue: 'הכנסות תקופה קודמת', revenue_change_pct: 'שינוי בהכנסות %',
 };
 
 // Words and headers that belong to ONE agent's domain live in that agent's own
@@ -147,7 +149,7 @@ const AGENT_LABELS = {
 // "קוד מחסן" — code of-warehouse — not "מחסן קוד"), the reverse of English
 // ("warehouse code"). When the last English token is one of these common
 // head nouns, its Hebrew translation is moved to the front of the label.
-const HE_HEAD_NOUNS = new Set(['code', 'name', 'description', 'number', 'count', 'id', 'price', 'value', 'balance', 'type', 'date', 'lines', 'units', 'items', 'score', 'rate', 'profit']);
+const HE_HEAD_NOUNS = new Set(['change', 'diff', 'delta', 'code', 'name', 'description', 'number', 'count', 'id', 'price', 'value', 'balance', 'type', 'date', 'lines', 'units', 'items', 'score', 'rate', 'profit']);
 
 function isHebrewText(str) {
   return HEBREW_RE.test(String(str || ''));
