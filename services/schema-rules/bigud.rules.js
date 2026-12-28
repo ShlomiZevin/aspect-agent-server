@@ -40,7 +40,8 @@ MIN(transaction_date) from mv_sales_daily rather than assuming it.
 stores (~70 rows), warehouses (15 warehouses x 74 stores), item_promotions,
 calendar; MVs mv_sales_daily, mv_sales_daily_store, mv_sales_daily_category,
 mv_sales_daily_item, mv_inventory_current (RULE 6), mv_club_customer_monthly (RULE 9),
-mv_facts_nonsales (RULE 10), mv_sales_daily_promo (RULE 11), mv_sales_daily_seller (RULE 12).
+mv_facts_nonsales (RULE 10), mv_sales_daily_promo (RULE 11), mv_sales_daily_seller (RULE 12),
+mv_sales_daily_store_hour (RULE 12b).
 
 ### RULE 1 — facts mixes EIGHT kinds of row. Always say which one you want.
 | kind | how to select it | dated? | measures |
@@ -72,9 +73,9 @@ returned_qty, returned_value_ex_vat (returns by category or item come from their
 Only mv_sales_daily_store and facts carry store_name.
 invoice_count is a distinct count per day (per day and store). Summing it over days and stores is
 correct — a receipt belongs to one day and one store — but it cannot be split by item or category.
-Promotions: RULE 11. Sellers: RULE 12. Go to raw facts only for what the views do not carry (hour,
-model, single receipts, customer_code detail, member-only item breakdowns) — and then RULE 13 limits
-the period.
+Promotions: RULE 11. Sellers: RULE 12. Hour of day: RULE 12b. Go to raw facts only for what the views
+do not carry (hour by item or category, model, single receipts, customer_code detail, member-only item
+breakdowns) — and then RULE 13 limits the period.
 
 **Category (קטגוריה) = department (מחלקה)**: the \`category\` column of facts and mv_sales_daily_category.
 products has NO category column — the same value there is \`products.department\`. Any sales question by
@@ -289,9 +290,17 @@ invoice_count, member_invoice_count. seller is the salesperson's name as stored.
   "by seller in each store" groups by warehouse_code, store_name, seller.
 - Seller by item or category is not in the view: facts for a narrow period (RULE 13).
 
+### RULE 12b — Hour of day: \`${s}.mv_sales_daily_store_hour\`, NEVER facts grouped by hour
+One row per (transaction_date, warehouse_code, hour). Columns: store_name, hour (text, e.g. '08:00'),
+the RULE 2 measures, invoice_count. Any "by hour" question for the chain or by store reads this view,
+for any period — RULE 13 does not apply to it.
+- invoice_count adds up over hours, days and stores (a receipt has one hour).
+- Chain by hour: GROUP BY hour. By store and hour: GROUP BY warehouse_code, store_name, hour.
+- Hour by item, category or seller is not in the view: facts for a narrow period (RULE 13).
+
 ### RULE 13 — Raw facts: always a bounded period
-When a question can only be answered from facts (hour of day, model, single receipts, one customer's
-purchases, promotion or seller by item), the query MUST filter transaction_date:
+When a question can only be answered from facts (hour by item or category, model, single receipts, one
+customer's purchases, promotion or seller by item), the query MUST filter transaction_date:
 - the period the user named; if none was named, the last 30 days of data;
 - at most 3 months. For a longer period, query the last 3 months and say in the explanation that
   this detail is available for up to 3 months at a time.

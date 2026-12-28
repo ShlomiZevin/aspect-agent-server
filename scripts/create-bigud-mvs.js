@@ -173,6 +173,29 @@ function mvs(schema) {
       ],
     },
 
+    // ── mv_sales_daily_store_hour — day x store x hour (~500K rows) ────────
+    // "Sales by hour of day for each store, last 3 months" read ~5M facts
+    // lines: 48-55s warm, past the 75s long run cold (2026-12-28). A receipt
+    // has one hour, so invoice_count adds up over hours, days and stores.
+    {
+      name: 'mv_sales_daily_store_hour',
+      sql: `
+        SELECT
+          transaction_date,
+          warehouse_code,
+          MAX(store_name)                     AS store_name,
+          hour,${MEASURES},
+          COUNT(DISTINCT invoice_number)      AS invoice_count
+        FROM ${schema}.facts
+        WHERE record_type = 'מכירות' AND hour IS NOT NULL
+        GROUP BY transaction_date, warehouse_code, hour
+      `,
+      indexes: [
+        { name: 'idx_mv_sales_daily_store_hour_date', col: 'transaction_date' },
+        { name: 'idx_mv_sales_daily_store_hour_wh',   col: 'warehouse_code' },
+      ],
+    },
+
     // ── mv_inventory_current — item x store/warehouse (~400K rows) ─────────
     // The ~300K inventory lines ('מלאי') are scattered across the 7.5 GB facts
     // heap, so even the narrowest inventory question (one category, one store)
