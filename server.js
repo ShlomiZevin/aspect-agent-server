@@ -3731,6 +3731,7 @@ const optimizationJobService = require('./services/optimization-job.service');
 const cloudRunLogsService = require('./services/cloud-run-logs.service');
 const scheduleConfigService = require('./services/schedule-config.service');
 const schedulerTickService = require('./services/scheduler-tick.service');
+const { forwardToReloadWorker } = require('./services/reload-worker-forward');
 
 // List slow queries
 app.get('/api/admin/slow-queries', async (req, res) => {
@@ -4233,7 +4234,7 @@ app.put('/api/admin/data-loader/:schema/settings', async (req, res) => {
 });
 
 // POST /api/admin/data-loader/:schema/load — Phase 1: import data only
-app.post('/api/admin/data-loader/:schema/load', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/load', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const { triggeredBy = 'manual' } = req.body;
@@ -4251,7 +4252,7 @@ app.post('/api/admin/data-loader/:schema/load', async (req, res) => {
 });
 
 // POST /api/admin/data-loader/:schema/index — Phase 2: create indexes + swap
-app.post('/api/admin/data-loader/:schema/index', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/index', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const dataReloadService = req.app.get('dataReloadService');
@@ -4271,7 +4272,7 @@ app.post('/api/admin/data-loader/:schema/index', async (req, res) => {
 // POST /api/admin/data-loader/:schema/ensure-loaded — called by Cloud Scheduler at 07-11:00
 // Idempotent: starts import only if not already running and not completed today.
 // Enables automatic retry: 07:00 fails → 08:00 retries, etc.
-app.post('/api/admin/data-loader/:schema/ensure-loaded', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/ensure-loaded', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const dataReloadService = req.app.get('dataReloadService');
@@ -4287,7 +4288,7 @@ app.post('/api/admin/data-loader/:schema/ensure-loaded', async (req, res) => {
 });
 
 // POST /api/admin/data-loader/:schema/ensure-indexed — called by Cloud Scheduler every 15 min
-app.post('/api/admin/data-loader/:schema/ensure-indexed', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/ensure-indexed', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const dataReloadService = req.app.get('dataReloadService');
@@ -4306,7 +4307,7 @@ app.post('/api/admin/data-loader/:schema/ensure-indexed', async (req, res) => {
 // Cloud Scheduler calls this daily (~05:00 IL), BEFORE the import crons (07-11h) pick up the
 // fresh files. ?dryRun=true returns the plan synchronously; live runs fire-and-forget so a
 // multi-GB upload never blocks the HTTP request / Scheduler.
-app.post('/api/admin/data-loader/:schema/drive-sync', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/drive-sync', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const driveToGcs = require('./services/drive-to-gcs.service');
@@ -4334,7 +4335,7 @@ app.post('/api/admin/data-loader/:schema/drive-sync', async (req, res) => {
 });
 
 // POST /api/admin/data-loader/:schema/reload — backward compat: both phases
-app.post('/api/admin/data-loader/:schema/reload', async (req, res) => {
+app.post('/api/admin/data-loader/:schema/reload', forwardToReloadWorker, async (req, res) => {
   try {
     const { schema } = req.params;
     const { triggeredBy = 'manual' } = req.body;
@@ -4481,7 +4482,7 @@ app.get('/api/admin/triggers/clock', async (req, res) => {
 // hits this. Reads every schema's schedule from schedule-config.service and
 // dispatches ensureLoaded/syncClient/ensureIndexed as needed. Replaces the
 // old one-Cloud-Scheduler-job-per-task-per-schema design.
-app.post('/api/admin/scheduler/tick', async (req, res) => {
+app.post('/api/admin/scheduler/tick', forwardToReloadWorker, async (req, res) => {
   try {
     const dataReloadService = req.app.get('dataReloadService');
     const driveToGcs = require('./services/drive-to-gcs.service');
