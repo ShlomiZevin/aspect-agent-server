@@ -411,8 +411,11 @@ Apply this to every relative expression — "recent", "last N weeks/months", "th
   _buildAntiPatternsSection(antiPatterns) {
     if (!antiPatterns || antiPatterns.length === 0) return '';
 
+    // A long run that finished is the long run working, not a problem query:
+    // listed here it made the model cut the user's period on its own
+    // (2026-12-28: "by hour, last 3 months" answered for 1 month).
     const examples = antiPatterns
-      .filter(q => q.sql && q.sql.trim().length > 10)
+      .filter(q => q.sql && q.sql.trim().length > 10 && q.query_type !== 'long')
       .slice(0, 8)
       .map(q => {
         const label = q.query_type === 'timeout'
@@ -430,7 +433,8 @@ Apply this to every relative expression — "recent", "last N weeks/months", "th
 
 ## AVOID — Known Problem Queries
 
-The following queries caused timeouts or errors in production. Study them and do NOT reproduce their patterns:
+The following queries caused timeouts or errors in production. Study them and do NOT reproduce their patterns.
+Avoid their SHAPE (wrong table, missing view, needless joins or columns) — never the user's request: keep exactly the period, stores and filters the question asks for, even when a listed query covered the same ones. A heavy query gets a longer time budget automatically.
 
 \`\`\`sql
 ${examples.join('\n\n')}
