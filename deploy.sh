@@ -172,6 +172,20 @@ gcloud run deploy $SERVICE_NAME \
   ${SERVICE_ACCOUNT:+--service-account=$SERVICE_ACCOUNT} \
   ${NO_TRAFFIC:+--no-traffic --tag=$TAG}
 
+# Aspect's nightly data loads run on their own service, aspect-reload-worker
+# (2026-12-28): one instance that autoscaling never removes. On aspect-server
+# the loads ran in the background of whichever of the 1-3 instances took the
+# scheduler tick, and Cloud Run shut the extra ones down mid-run — 53 failed
+# runs in 30 days. The worker runs the same image, so it moves with every deploy.
+# Cloud Scheduler's data-loader-tick calls it with an OIDC token; it is not public.
+if [ "$TARGET" = "aspect" ]; then
+  IMAGE=$(gcloud run services describe $SERVICE_NAME --region $REGION --format 'value(spec.template.spec.containers[0].image)')
+  gcloud run services update aspect-reload-worker \
+    --region $REGION \
+    --image "$IMAGE" \
+    --env-vars-file "$ENV_YAML_FILE"
+fi
+
 echo ""
 if [ -n "$NO_TRAFFIC" ]; then
   echo "Deployed WITHOUT traffic, under the tag '$TAG'. After checking it:"
