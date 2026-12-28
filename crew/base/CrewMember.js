@@ -33,6 +33,7 @@ const contextService = require('../../services/context.service');
 const thinkingAdvisor = require('../micro-agents/ThinkingAdvisorAgent');
 const conversationService = require('../../services/conversation.service');
 const kbResolver = require('../../services/kb.resolver');
+const requestContext = require('./request-context');
 
 /**
  * Returns true if a thinker (one-shot) error is worth retrying with a fallback model.
@@ -204,6 +205,18 @@ class CrewMember {
     this._conversationId = conversationId;
     this._externalConversationId = externalConversationId;
   }
+
+  // Identity of the turn being served. Inside a dispatcher turn these come from
+  // request-context (this instance is shared by all of the agent's
+  // conversations); the instance fields are only the fallback outside a turn.
+  get _userId() { const turn = requestContext.get(); return turn ? turn.userId : this._ownUserId; }
+  set _userId(value) { this._ownUserId = value; }
+  get _conversationId() { const turn = requestContext.get(); return turn ? turn.conversationId : this._ownConversationId; }
+  set _conversationId(value) { this._ownConversationId = value; }
+  get _externalConversationId() { const turn = requestContext.get(); return turn ? turn.externalConversationId : this._ownExternalConversationId; }
+  set _externalConversationId(value) { this._ownExternalConversationId = value; }
+  get _agentName() { const turn = requestContext.get(); return turn ? turn.agentName : this._ownAgentName; }
+  set _agentName(value) { this._ownAgentName = value; }
 
   /**
    * Get context data from the database by namespace.

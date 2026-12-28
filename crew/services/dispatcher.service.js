@@ -20,6 +20,7 @@ const llmService = require('../../services/llm');
 const fieldsExtractor = require('../micro-agents/FieldsExtractorAgent');
 const promptService = require('../../services/prompt.service');
 const CrewMember = require('../base/CrewMember');
+const requestContext = require('../base/request-context');
 const kbResolver = require('../../services/kb.resolver');
 
 class DispatcherService {
@@ -424,6 +425,15 @@ class DispatcherService {
       crew.setContextUser(null, conversation?.id ?? null, conversationId);
       crew._agentName = agentName;
     }
+    // The crew instance is shared by every conversation of this agent, so the
+    // fields set above can be overwritten by a concurrent turn. buildContext and
+    // the tool handlers run inside this turn's own request context instead.
+    const turn = {
+      userId: conversation?.userId ?? null,
+      conversationId: conversation?.id ?? null,
+      externalConversationId: conversationId,
+      agentName,
+    };
 
     // ========== LOAD DB PROMPT (needed for persona + prompt resolution) ==========
     // restrictedMode (outside-user chat) → published version; admin/debug → active version.
@@ -509,14 +519,14 @@ class DispatcherService {
     }
 
     // Build context from crew member
-    const context = await crew.buildContext({
+    const context = await requestContext.run(turn, () => crew.buildContext({
       conversation,
       user: {},
       collectedData,
       collectedFields,
       metadata: {},
       resolvedThinkerKB,
-    });
+    }));
 
     // Restore original persona, thinking prompt, and thinker flag
     crew.persona = originalPersona;
@@ -760,7 +770,8 @@ class DispatcherService {
     const toolHandlers = {};
     for (const tool of crew.tools) {
       if (tool.handler) {
-        toolHandlers[`call_${tool.name}`] = tool.handler;
+        const handler = tool.handler;
+        toolHandlers[`call_${tool.name}`] = (...args) => requestContext.run(turn, () => handler(...args));
       }
     }
 

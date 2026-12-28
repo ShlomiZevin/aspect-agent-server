@@ -287,9 +287,10 @@ class DataQueryService {
               longRun = true;
               timeout = LONG_QUERY_TIMEOUT_MS;
               console.log(`   [attempt ${attempt}] Estimated cost ${Math.round(cost)} >= ${HEAVY_QUERY_COST}, starting as a long run (${timeout}ms)`);
-              require('./thinking.service').addProcessingStep(
+              this._announceLongRun(
                 conversationId,
-                `Heavy question - this one takes longer than usual (up to ${Math.round(timeout / 1000)} seconds)`
+                `Heavy question - this one takes longer than usual (up to ${Math.round(timeout / 1000)} seconds)`,
+                timeout
               );
             }
           }
@@ -364,9 +365,10 @@ class DataQueryService {
               longRun = true;
               timeout = LONG_QUERY_TIMEOUT_MS;
               console.log(`   [attempt ${attempt}] SQL timeout, retrying as a long run (${timeout}ms)`);
-              require('./thinking.service').addProcessingStep(
+              this._announceLongRun(
                 conversationId,
-                `Heavy question - running it longer than usual (up to ${Math.round(timeout / 1000)} seconds)`
+                `Heavy question - running it longer than usual (up to ${Math.round(timeout / 1000)} seconds)`,
+                timeout
               );
               prevError = await this._timeoutHint(customerSchema, QUERY_TIMEOUT_MS, { keepPeriod: true });
               prevSql = sql;
@@ -568,6 +570,21 @@ class DataQueryService {
   /** @private */
   _longRunAvailable(conversationId) {
     return longRunsActive < LONG_RUN_MAX_ACTIVE && !this._longRunCoolingDown(conversationId);
+  }
+
+  /**
+   * @private — tells the chat a long run has started. The metadata is what the
+   * client's long-run notice reads (the description stays for the steps panel):
+   * the run's limit, and how long the turn had already taken, so the notice's
+   * clock counts from the question, not from the moment the notice appeared.
+   */
+  _announceLongRun(conversationId, description, limitMs) {
+    const thinkingService = require('./thinking.service');
+    thinkingService.addProcessingStep(conversationId, description, {
+      longRun: true,
+      limitSeconds: Math.round(limitMs / 1000),
+      elapsedMs: thinkingService.getElapsedMs(conversationId),
+    });
   }
 
   /**

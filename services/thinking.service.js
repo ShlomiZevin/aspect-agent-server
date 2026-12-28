@@ -70,6 +70,17 @@ class ThinkingService {
   }
 
   /**
+   * Milliseconds since the context started (the message was received), or null
+   * without an active context
+   * @param {string} conversationExternalId - External conversation ID
+   * @returns {number|null}
+   */
+  getElapsedMs(conversationExternalId) {
+    const context = this.activeContexts.get(conversationExternalId);
+    return context ? Date.now() - context.startTime : null;
+  }
+
+  /**
    * Add a thinking step to the current context
    * This sends the step to the client immediately and queues it for database save
    * @param {string} conversationExternalId - External conversation ID
