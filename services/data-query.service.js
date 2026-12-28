@@ -23,6 +23,23 @@ const LONG_RUN_COOLDOWN_MS = 5 * 60 * 1000;
 let longRunsActive = 0;
 const longRunFailedAt = new Map(); // conversationId -> ms of the last failed long run
 
+// The rows of recent long runs. The chat's full-table viewer and Excel
+// export re-run the answer's SQL (POST /api/data-query/rerun), and a query
+// that needed the long run timed out there at 15s: "HTTP 500" in the viewer
+// (2026-12-28). Opening the table right after the answer reads it from here;
+// a miss (an old conversation, another instance) re-runs under the long limit.
+const LONG_RUN_ROWS_TTL_MS = 30 * 60 * 1000;
+const LONG_RUN_ROWS_MAX_ENTRIES = 10;
+const LONG_RUN_ROWS_MAX_ROWS = 100000;
+const longRunRows = new Map(); // `${schema}\n${sql}` -> { columns, rows, at }
+
+function rememberLongRunRows(schema, sql, result) {
+  if (result.rows.length > LONG_RUN_ROWS_MAX_ROWS) return;
+  longRunRows.delete(`${schema}\n${sql}`);
+  longRunRows.set(`${schema}\n${sql}`, { columns: result.fields?.map(f => f.name) || [], rows: result.rows, at: Date.now() });
+  while (longRunRows.size > LONG_RUN_ROWS_MAX_ENTRIES) longRunRows.delete(longRunRows.keys().next().value);
+}
+
 // Pre-flight estimate (#134): the planner's total cost from a plain EXPLAIN
 // (no execution, ~0.1s). At or above this cost the query starts as a long run
 // right away instead of first burning 15s on a timeout. Calibrated 2026-12-25
@@ -308,6 +325,7 @@ class DataQueryService {
               durationMs: duration, rowsReturned: result.rows.length, queryType: longRun ? 'long' : 'slow',
             }).catch(() => {});
           }
+          if (longRun) rememberLongRunRows(customerSchema, sql, result);
 
           // Zero rows is ambiguous — a genuine "none" and an unsatisfiable
           // predicate look identical to the caller. Probe for the second case
@@ -570,6 +588,25 @@ class DataQueryService {
   /** @private */
   _longRunAvailable(conversationId) {
     return longRunsActive < LONG_RUN_MAX_ACTIVE && !this._longRunCoolingDown(conversationId);
+  }
+
+  /**
+   * Rows of a long run of exactly this SQL in the last 30 minutes, or null.
+   * @returns {{columns: string[], rows: Object[], rowCount: number}|null}
+   */
+  getRecentLongRunRows(schema, sql) {
+    const hit = longRunRows.get(`${schema}\n${sql}`);
+    if (!hit) return null;
+    if (Date.now() - hit.at > LONG_RUN_ROWS_TTL_MS) {
+      longRunRows.delete(`${schema}\n${sql}`);
+      return null;
+    }
+    return { columns: hit.columns, rows: hit.rows, rowCount: hit.rows.length };
+  }
+
+  /** The long-run time limit (ms) — the full-table re-run uses it too. */
+  get longQueryTimeoutMs() {
+    return LONG_QUERY_TIMEOUT_MS;
   }
 
   /**

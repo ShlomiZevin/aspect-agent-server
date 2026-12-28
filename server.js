@@ -3320,10 +3320,18 @@ async function runBiSql(schema, sql, sig) {
     if (new RegExp(`\\b${kw}\\b`).test(upperSql)) throw Object.assign(new Error('SQL contains forbidden keyword: ' + kw), { status: 400 });
   }
 
+  // A table that needed the chat's long run would time out here at 15s
+  // ("HTTP 500" in the viewer, 2026-12-28): its rows come from the run that
+  // just answered, and otherwise it gets the same long limit. Only signed SQL
+  // reaches this point, and a normal query still finishes in its usual time.
+  const dataQueryService = require('./services/data-query.service');
+  const recent = dataQueryService.getRecentLongRunRows(schema, sql);
+  if (recent) return recent;
+
   const pool = getPool();
   const client = await pool.connect();
   try {
-    await client.query('SET statement_timeout = ' + parseInt(process.env.QUERY_TIMEOUT_MS || '15000', 10));
+    await client.query('SET statement_timeout = ' + dataQueryService.longQueryTimeoutMs);
     const result = await client.query(sql);
     return { columns: result.fields.map(f => f.name), rows: result.rows, rowCount: result.rows.length };
   } finally {
