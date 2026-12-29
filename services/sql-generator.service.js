@@ -368,6 +368,16 @@ measure (discount, commission, invoice count) and a missing grain alike.`;
     const year = today.slice(0, 4);
     const y = new Date(`${today}T12:00:00Z`); y.setUTCDate(y.getUTCDate() - 1);
     const yesterday = y.toISOString().slice(0, 10);
+    // "Last month" is the calendar month before the data's last month ("today").
+    const thru = new Date(`${String(dataThroughDate).slice(0, 10)}T12:00:00Z`);
+    const prevMonthStart = new Date(Date.UTC(thru.getUTCFullYear(), thru.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    const prevMonthEnd = new Date(Date.UTC(thru.getUTCFullYear(), thru.getUTCMonth(), 0)).toISOString().slice(0, 10);
+    // Decided here, not by the model: on a day the export was late it still
+    // queried yesterday and returned nothing (2026-12-29).
+    const thruDay = String(dataThroughDate).slice(0, 10);
+    const yesterdayRule = yesterday > thruDay
+      ? `**"Yesterday" / "אתמול" (${yesterday}) and "today" / "היום" (${today}) are NOT in the data yet — it ends on ${thruDay}.** For "yesterday" or "today" query \`d = DATE '${thruDay}'\` (the latest day there is), never ${yesterday}, and start the explanation with "The data ends on ${thruDay} — showing that day."`
+      : `**"Yesterday" / "אתמול" and "today" / "היום" are calendar days, not offsets from the data's end: today is ${today}, yesterday is ${yesterday}.** A nightly export usually ends on yesterday, so "yesterday's sales" is \`d = DATE '${yesterday}'\` — never ${thruDay} minus one day.`;
     return `
 
 ## ⏱ DATA RECENCY — ANCHOR EVERY RELATIVE DATE TO THIS
@@ -382,9 +392,10 @@ This is a periodic export, not a live feed. \`CURRENT_DATE\` is NOT the end of t
 Apply this to every relative expression — "recent", "last N weeks/months", "this quarter", "year to date", "the trailing 12 months", and to both sides of any period-over-period comparison.
 
 **"The last N months / weeks / days" ("ב-N החודשים האחרונים", "past 3 months") is ALWAYS a rolling window ending on ${dataThroughDate}:** \`d >= DATE '${dataThroughDate}' - INTERVAL 'N months' AND d <= DATE '${dataThroughDate}'\` — never calendar months, never "complete months only", never starting on the 1st. The same words must give the same dates in every language. Name the exact first and last date in the explanation.
+**"Last month" / "previous month" / "בחודש שעבר" / "החודש הקודם" — with NO number — is the previous CALENDAR month, ${prevMonthStart} to ${prevMonthEnd}:** \`d >= DATE '${prevMonthStart}' AND d <= DATE '${prevMonthEnd}'\` (or that one month's row in a monthly view). It is NOT a rolling 1-month or 30-day window — only "the last 30 days" / "the past month" / "בחודש האחרון" / "ב-30 הימים האחרונים" is rolling.
 When the relation you query has one row per MONTH and no day column (a monthly summary view), "the last N months" is exactly the N months ending with the month of ${dataThroughDate}, that month being partial — N month rows, never N+1 (do not DATE_TRUNC the start back to the 1st of an extra month). "This quarter" means the quarter containing ${dataThroughDate}, not the quarter containing today's date.
 
-**"Yesterday" / "אתמול" and "today" / "היום" are calendar days, not offsets from the data's end: today is ${today}, yesterday is ${yesterday}.** A nightly export usually ends on yesterday, so "yesterday's sales" is \`d = DATE '${yesterday}'\` — never ${dataThroughDate} minus one day. If the day asked for is after ${dataThroughDate}, query ${dataThroughDate} (the latest day there is) and say in the explanation that the data ends on ${dataThroughDate}.
+${yesterdayRule}
 
 **A month or quarter named WITHOUT a year ("in November", "בנובמבר", "Q3") means that month or quarter of the current year, ${year} — never another year, even when the data also holds it.** If that period of ${year} has no data (it starts after ${dataThroughDate}), still query it for ${year} and say in the explanation: "There is no data for <month> ${year} — please name the year." Do not answer about an earlier year instead.`;
   }

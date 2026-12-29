@@ -133,6 +133,9 @@ const HE_COLUMN_MAP = {
   sale_year: 'שנה', sale_month: 'חודש', year_month: 'שנה-חודש',
   units_sold: 'יחידות שנמכרו', items_sold: 'פריטים שנמכרו', products_sold: 'מוצרים שנמכרו',
   prev_month_revenue: 'הכנסות חודש קודם', prev_revenue: 'הכנסות תקופה קודמת', revenue_change_pct: 'שינוי בהכנסות %',
+  // "gross_margin_pct" read "גולמי שולי רווח %", "store_group" "חנות קבוצה" (2026-12-29).
+  gross_margin: 'שולי רווח גולמי', gross_margin_pct: 'שולי רווח גולמי %', margin_percent: 'שולי רווח %',
+  store_group: 'קבוצת חנויות', branch_group: 'קבוצת סניפים',
 };
 
 // Words and headers that belong to ONE agent's domain live in that agent's own
