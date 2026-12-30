@@ -122,6 +122,9 @@ const fakeDb = {
     const testMark = a => (/for_tests/.test(sql) ? { ...a, for_tests: a.slug === 'other' } : a);
     if (/a\.id = ANY/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || params[0].includes(a.id)).map(testMark) };
     if (/FROM builder_agents a/.test(sql)) return { rows: AGENTS.filter(a => !params[0] || a.slug === params[0]).map(testMark) };
+    // Our team's identities (#1118; the real SQL: test-team-identities.js).
+    if (/FROM builder_people ORDER BY email/.test(sql)) return { rows: [{ email: 'noa@lybi.ai', name: 'Noa', roster_name: null }] };
+    if (/WITH team_conv AS/.test(sql)) return { rows: [{ id: 70, surface: 'live', sim_by: null, at: T0, team_email: 'noa@lybi.ai', email: null, phone: '' }] };
     // The Users page (#999): builder/services/manageUsers.js
     if (/WITH conv AS/.test(sql)) {
       const [slugs, one, id] = params;
@@ -295,8 +298,15 @@ function check(name, cond, extra = '') {
     // Our team's phones (the WhatsApp page's list) reach the query normalized (#1067).
     config.set('whatsapp', JSON.stringify({ teamPhones: ['050-1234567', '+972 52 111 1111'] }));
     const ul = await call('GET', '/api/manage/agents/acme/users', { token: acmeT });
-    check('users: the agent\'s people, each of one kind, with each kind\'s count (#1067)', ul.status === 200 && ul.json.users.length === 3
-      && ul.json.counts.real === 1 && ul.json.counts.demo === 1 && ul.json.counts.internal === 1 && ul.json.truncated === false, ul.text.slice(0, 200));
+    check('users: the agent\'s people, each of one kind, with each kind\'s count (#1067)', ul.status === 200 && ul.json.users.length === 2
+      && ul.json.counts.real === 1 && ul.json.counts.demo === 1 && ul.json.truncated === false, ul.text.slice(0, 200));
+    check('one agent\'s manager gets nothing of our team: no identities, count 0, no name or email (#1118)',
+      ul.json.identities.length === 0 && ul.json.counts.internal === 0 && !/lybi\.ai|Shared Sam/.test(ul.text));
+    const mineId = await call('GET', '/api/manage/agents/acme/team-identity?side=agent&email=noa@lybi.ai', { token: acmeT });
+    check('…the team identity refuses them (403 not_all), and one of us by id is no user of theirs', mineId.status === 403 && mineId.json?.code === 'not_all'
+      && (await call('GET', '/api/manage/agents/acme/users/3', { token: acmeT })).json?.code === 'no_user');
+    const ulAll = await call('GET', '/api/manage/agents/acme/users', { token: noaT });
+    check('…an every-agent manager gets them on the same agent', ulAll.json.identities.length === 1 && ulAll.json.identities[0].email === 'noa@lybi.ai' && ulAll.json.counts.internal === 1);
     const ronit = ul.json && ul.json.users.find(x => x.id === 1);
     check('…each with name / phone / conversations / created / last active / agent name',
       !!ronit && ronit.name === 'Ronit' && ronit.phone === '0501234567' && ronit.conversations === 2 && ronit.kind === 'demo' && ronit.signsInAtGo === true
@@ -306,10 +316,10 @@ function check(name, cond, extra = '') {
     check('…customer chat + simulations, synthetic left out',
       !!usersSql && /c\.kind = 'user'/.test(usersSql.sql) && /metadata->>'kind' IN \('live', 'simulation'\)/.test(usersSql.sql)
       && /'synthetic'/.test(usersSql.sql) && usersSql.params[1] === 'acme');
-    check('…the kind from what is known, never the "Real customer" tick: simulations / Builder test chats / opened by the team / team phones and emails → us; createdManually → demo; a visitor, WhatsApp, voice → real',
+    check('…the kind from what is known, never the "Real customer" tick: simulations / Builder test chats / opened by the team / team phones and emails → us; createdManually, a visitor, WhatsApp, voice → demo; real is nobody yet (#1118)',
       !!usersSql && /LIKE 'sim-%'/.test(usersSql.sql) && /'builder-preview', 'simulation'/.test(usersSql.sql)
       && /'openedBy' = 'team'/.test(usersSql.sql) && /= ANY\(\$4::text\[\]\)/.test(usersSql.sql) && /FROM builder_people/.test(usersSql.sql)
-      && /'createdManually' = 'true' THEN 'demo'/.test(usersSql.sql) && /'openedBy' = 'visitor' OR u\.external_id ~\* '\^\(wa\|voice\)_' THEN 'real'/.test(usersSql.sql)
+      && /'createdManually' = 'true' OR .*'openedBy' = 'visitor'\s+OR u\.external_id ~\* '\^\(wa\|voice\)_' THEN 'demo'/.test(usersSql.sql) && !/THEN 'real'/.test(usersSql.sql)
       && /ELSE 'internal'/.test(usersSql.sql) && !/realCustomer/.test(usersSql.sql));
     check('…the team phones as the WhatsApp page keeps them (digits, 972)', !!usersSql && JSON.stringify(usersSql.params[3]) === '["972501234567","972521111111"]', JSON.stringify(usersSql && usersSql.params[3]));
     check('…each kind lists its own newest (a load test never pushes real people out)', !!usersSql && /PARTITION BY k\.kind/.test(usersSql.sql) && /kind_rank <= 1000/.test(usersSql.sql));
@@ -317,7 +327,7 @@ function check(name, cond, extra = '') {
     check('users: no token → 401', (await call('GET', '/api/manage/agents/acme/users')).status === 401);
     check('every agent\'s users: two-agent grant → 403 not_all', (await call('GET', '/api/manage/users', { token: twoT })).json?.code === 'not_all');
     const ua = await call('GET', '/api/manage/users', { token: noaT });
-    check('every agent\'s users for the team', ua.status === 200 && ua.json.scope === 'all' && ua.json.users.length === 4 && ua.json.users.some(x => x.agentName === 'Other'));
+    check('every agent\'s users for the team', ua.status === 200 && ua.json.scope === 'all' && ua.json.users.length === 3 && ua.json.users.some(x => x.agentName === 'Other'));
 
     const ud = await call('GET', '/api/manage/agents/acme/users/1', { token: acmeT });
     check('user window: the user + their customer conversations, newest first',
@@ -347,11 +357,11 @@ function check(name, cond, extra = '') {
     // The MCP — read only
     const entry = await call('GET', '/builder/mcp');
     check('MCP entry page teaches the users pages and the three kinds', entry.text.includes('/agents/<slug>/users`') && entry.text.includes('/agents/<slug>/users/<user id>')
-      && entry.text.includes('REAL users (came to the agent by themselves), DEMO users') && entry.text.includes('<site>/<slug>/go'));
+      && entry.text.includes('REAL users (came to the agent by themselves; nobody yet), DEMO users') && entry.text.includes('/agents/<slug>/team-identity?') && entry.text.includes('<site>/<slug>/go'));
     const mu = await call('GET', '/builder/mcp/agents/acme/users');
     check('MCP users: three lists — real, demo, us and simulations — and the personal link', mu.status === 200 && /Real users \(0\):/.test(mu.text) && /Demo users \(1\):/.test(mu.text)
       && /Us and simulations \(1\):/.test(mu.text) && mu.text.includes('/acme/go') && mu.text.includes('signs in with name + phone at the personal link')
-      && mu.text.includes('Ronit') && mu.text.includes('Shared Sam') && mu.text.includes('also on other agents') && !mu.text.includes('Olga'), mu.text.slice(0, 400));
+      && mu.text.includes('Ronit') && /Noa \(noa@lybi\.ai\) · agent identity · 1 conversation/.test(mu.text) && !mu.text.includes('Olga'), mu.text.slice(0, 400));
     const mone = await call('GET', '/builder/mcp/agents/acme/users/1');
     check('MCP one user: their conversations with links', mone.status === 200 && mone.text.includes('a DEMO user') && /Personal link: [^\n]*\/acme\/go/.test(mone.text) && /conversation 10 .*\/conversations\/10/.test(mone.text), mone.text.slice(0, 300));
     check('MCP users: unknown agent / user → 404', (await call('GET', '/builder/mcp/agents/nope/users')).status === 404 && (await call('GET', '/builder/mcp/agents/acme/users/4')).status === 404);

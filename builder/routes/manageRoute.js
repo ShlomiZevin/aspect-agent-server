@@ -347,17 +347,29 @@ router.post('/agents/:slug/field-setup', requireAgentAccess, async (req, res) =>
 router.get('/agents/:slug/users', requireAgentAccess, async (req, res) => {
   try {
     const slug = String(req.params.slug);
-    const data = await manageUsers.listUsers({ slug });
+    const data = await manageUsers.listUsers({ slug, team: !!req.manageUser.all });
     res.json({ scope: 'agent', agentSlug: slug, ...data });
   } catch (err) {
     fail(res, err, 'users');
   }
 });
 
+// One team identity ("אנחנו וסימולציות", #1118) and all its conversations: ?side=builder|agent&email=&page= (no email = not attributed).
+// Every-agent managers only: a manager of one agent may be a customer, and never gets our team's names, emails or chats as a list.
+router.get('/agents/:slug/team-identity', requireAgentAccess, requireAll, async (req, res) => {
+  try {
+    const data = await manageUsers.identityPage({ slug: req.params.slug, side: String(req.query.side || ''), email: req.query.email ? String(req.query.email) : null, page: req.query.page });
+    if (!data) return res.status(404).json({ error: 'No such team identity', code: 'no_identity' });
+    res.json({ scope: 'agent', agentSlug: String(req.params.slug), ...data });
+  } catch (err) {
+    fail(res, err, 'team identity');
+  }
+});
+
 router.get('/agents/:slug/users/:userId', requireAgentAccess, async (req, res) => {
   try {
     const user = await manageUsers.getUser({ slug: req.params.slug, userId: req.params.userId });
-    if (!user) return res.status(404).json({ error: 'No such user on this agent', code: 'no_user' });
+    if (!user || (user.kind === 'internal' && !req.manageUser.all)) return res.status(404).json({ error: 'No such user on this agent', code: 'no_user' });
     const conversations = await manageUsers.listConversations({ slug: req.params.slug, userId: user.id });
     res.json({ user, conversations, shownConversations: manageUsers.MAX_CONVERSATIONS });
   } catch (err) {
@@ -410,6 +422,16 @@ router.get('/users', requireAll, async (req, res) => {
     res.json({ scope: 'all', agentSlug: null, filter: agent, ...data });
   } catch (err) {
     fail(res, err, 'all users');
+  }
+});
+
+router.get('/team-identity', requireAll, async (req, res) => {
+  try {
+    const data = await manageUsers.identityPage({ slug: null, side: String(req.query.side || ''), email: req.query.email ? String(req.query.email) : null, page: req.query.page });
+    if (!data) return res.status(404).json({ error: 'No such team identity', code: 'no_identity' });
+    res.json({ scope: 'all', agentSlug: null, ...data });
+  } catch (err) {
+    fail(res, err, 'team identity');
   }
 });
 
@@ -641,6 +663,7 @@ router.get('/live-data', requireAll, async (req, res) => {
 
 const waNumbers = require('../../whatsappWebhook/numbers');
 const waTeam = require('../../whatsappWebhook/team');
+const teamIdentities = require('../services/teamIdentities');
 const waTemplates = require('../../whatsappWebhook/templates');
 const waPhones = require('../../whatsappWebhook/phones');
 const waSend = require('../../whatsappWebhook/sendTemplate');
@@ -657,11 +680,12 @@ function waFail(res, err, what) {
 
 router.get('/whatsapp', requireAll, async (req, res) => {
   try {
-    const [view, agents, team, templates, phones] = await Promise.all([
+    const [view, agents, team, templates, phones, people] = await Promise.all([
       waNumbers.listNumbers(), manageAccess.agentsFor(req.manageUser), waTeam.getTeam({ fresh: true }).catch(() => null),
       waTemplates.view().catch(() => null), waPhones.list(),
+      teamIdentities.people().catch(() => []),
     ]);
-    res.json({ ...view, team, templates, phones, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
+    res.json({ ...view, team, people: people.map(({ email, name }) => ({ email, name })), templates, phones, agents: agents.filter(a => !a.archived).map(a => ({ id: a.id, slug: a.slug, name: a.name })) });
   } catch (err) {
     waFail(res, err, 'WhatsApp numbers');
   }
@@ -670,7 +694,7 @@ router.get('/whatsapp', requireAll, async (req, res) => {
 // Our team's phones — the only ones whose "#reset" starts a fresh conversation (#1077).
 router.put('/whatsapp/team', requireAll, async (req, res) => {
   try {
-    res.json(await waTeam.setTeam((req.body || {}).phones, { actor: req.manageUser.email }));
+    res.json(await waTeam.setTeam((req.body || {}).phones, { owners: (req.body || {}).owners || null, actor: req.manageUser.email }));
   } catch (err) {
     if (err instanceof waTeam.TeamError) return res.status(err.status).json({ error: err.message, code: err.code });
     fail(res, err, 'saving the team phones');

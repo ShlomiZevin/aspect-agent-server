@@ -18,7 +18,7 @@ The Lybi agent is the brain: memory, Cortex and history stay in Lybi. ElevenLabs
 |---|---|
 | `route.js` | `/api/voice`: the Custom LLM (OpenAI-compatible SSE), `/pages/:page`, `/session`, `/session/stop` |
 | `turn.js` | one spoken turn through the runtime; talker tokens only; an interruption stops the turn |
-| `conversation.js` | one user per page visitor (`voice_<page>_<visitorId>`), one ongoing conversation per visitor and agent (channel `voice`) |
+| `conversation.js` | one user per page visitor (`voice_<page>_<visitorId>`; a page makes the id as `v` + 24 hex digits — any other shape counts as our own check on the Users page, manageUsers.js), one ongoing conversation per visitor and agent (channel `voice`) |
 | `sessionToken.js` | the signed voice session: which agent and which conversation a call belongs to |
 | `providers.js` | ElevenLabs alone (WebRTC token) or HeyGen LiveAvatar LITE + its ElevenLabs connector (LiveKit room). Swapped in config |
 | `config.js` | everything from env (below) |

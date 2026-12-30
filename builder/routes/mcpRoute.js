@@ -1096,23 +1096,26 @@ page shows the person (\`/lybi/manage/<slug>\` on the Lybi site) — quote them
 as they are; don't translate them into codes. For the technical side of
 one line, the error list above. Read only.
 
-**Who the agent's users are — real, demo, and us (with simulations)**
+**Who the agent's users are — real, demo, and our team (with simulations)**
 
 | To see | Fetch |
 |---|---|
-| The agent's people in three lists: REAL users (came to the agent by themselves), DEMO users (we opened them, e.g. for a bank trying the agent) and US AND SIMULATIONS — name, phone, conversations, created, last active, suspended, auto-suspend time | \`${base}/agents/<slug>/users\` |
+| The agent's people in three lists: REAL users (came to the agent by themselves; nobody yet), DEMO users (anyone we sent a link to) — name, phone, conversations, created, last active, suspended, auto-suspend time — and US AND SIMULATIONS: up to two fixed identities per team member | \`${base}/agents/<slug>/users\` |
+| All the conversations of one team identity (50 a page): \`side=builder\` = their Builder test chats and the simulations they ran, \`side=agent\` = their chats as a customer; no \`email\` = the ones not attributed to anybody | \`${base}/agents/<slug>/team-identity?side=builder&email=<address>&page=1\` |
 | One user and their conversations (each with a link to read it) | \`${base}/agents/<slug>/users/<user id>\` |
 
-A user = anyone who talked to the agent in the customer chat, a simulated
-person of its simulations, or someone added for it (Admin → Users, or the
-management center's Add user). Builder test-chat owners and synthetic
-personas are not listed. Nobody marks the kind; it is read from what is
-known: US AND SIMULATIONS = simulated people, a browser that also has
-Builder test chats, an account the customer chat opened for a request of
-ours (a Builder session, our server), our team's phones (the WhatsApp page's
-team list) and Builder sign-in emails; DEMO = added through Admin / the
-management center; REAL = a visitor of the public chat, WhatsApp, a voice
-page. A browser id from before 25.12.2026 counts as us. (The "Real customer"
+Nobody marks the kind; it is read from what is known. DEMO = anyone we sent
+a link to: added through Admin / the management center, a visitor of the
+public chat, a WhatsApp phone that is not ours, a visitor of a voice page.
+REAL = came by themselves: empty, because today nobody reaches an agent
+without a link from us. US AND SIMULATIONS = a browser signed in to the
+Builder or with Builder test chats, our team's phones, Builder sign-in
+emails, simulations, checks of a voice page, a browser id from before
+25.12.2026. A single chat or simulation is never a user there: each team
+member has at most two identities, Builder and agent (one across every
+agent). A simulation belongs to who ran it (its \`by\` name); a chat to the
+address its browser signed in to the Builder with, or to whom the team phone
+belongs. What can't be matched is listed as "not attributed". (The "Real customer"
 tick in Admin → Users is a separate switch: it decides which new
 conversations triggers may reach.) A demo user signs in at
 \`<site>/<slug>/go\` with the name and phone they were added with — their
@@ -1208,7 +1211,7 @@ the number's link, a match is not in the agent body and is never copied.
 | Disconnect it (back to the default reply) | \`POST ${base}/whatsapp/<phoneNumberId>/disconnect { "confirm"? }\` |
 | Match a customer's phone to an agent on a number (or move it to another agent) | \`POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "+972 50-123-4567", "agent": "<slug>" }\` |
 | Remove a phone's match (back to the number's own agent) | \`POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "+972 50-123-4567", "agent": null }\` |
-| Set our team's phones (the whole list) | \`POST ${base}/whatsapp/team { "phones": ["+972 50-123-4567", ...] }\` |
+| Set our team's phones (the whole list), and whose each one is (optional; a Builder sign-in address, null = nobody) | \`POST ${base}/whatsapp/team { "phones": ["+972 50-123-4567", ...], "owners": { "+972 50-123-4567": "<address>" } }\` |
 | Pick the templates a number sends when the customer hasn't written for over a day (the whole list; \`[]\` = none) | \`POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>" or { "name", "language" }, ...] }\` |
 
 A WhatsApp conversation starts as a REAL customer's (so the agent's
@@ -1862,7 +1865,7 @@ function waText(base, view, team = null, templates = null, phones = null) {
   }
   lines.push('', '## Our team\'s phones', '');
   if (team) {
-    lines.push(team.phones.length ? team.phones.map(p => `- +${p}`).join('\n') : 'None yet.');
+    lines.push(team.phones.length ? team.phones.map(p => `- +${p}${team.owners[p] ? ` · ${team.owners[p]}` : ''}`).join('\n') : 'None yet.');
     lines.push('', `From these phones only, "${team.command}" starts a fresh conversation with the number's agent (the agent never sees it).`);
     if (team.updatedAt) lines.push(`Last changed ${team.updatedAt} by ${team.updatedBy || '—'}.`);
   } else lines.push('Could not be read just now.');
@@ -1886,7 +1889,7 @@ function waText(base, view, team = null, templates = null, phones = null) {
       }
     }
   }
-  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {} · Match a phone: POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "<phone>", "agent": "<slug>" or null } · Team phones: POST ${base}/whatsapp/team { "phones": [...] } · Templates: POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`);
+  lines.push('', `Connect: POST ${base}/whatsapp/<phoneNumberId>/connect { "agent": "<slug>" } · Disconnect: POST ${base}/whatsapp/<phoneNumberId>/disconnect {} · Match a phone: POST ${base}/whatsapp/<phoneNumberId>/phones { "phone": "<phone>", "agent": "<slug>" or null } · Team phones: POST ${base}/whatsapp/team { "phones": [...], "owners": { "<phone>": "<address>" } } · Templates: POST ${base}/whatsapp/<phoneNumberId>/templates { "templates": ["<name>", ...] }`);
   return lines.join('\n');
 }
 
@@ -1916,8 +1919,8 @@ router.get('/whatsapp', async (req, res) => {
 
 router.post('/whatsapp/team', async (req, res) => {
   try {
-    const team = await waTeam.setTeam((req.body || {}).phones, { actor: liveActor(req) });
-    sendText(res, `Done: our team's phones are now ${team.phones.length ? team.phones.map(p => `+${p}`).join(', ') : 'none'}. From these only, "${team.command}" starts a fresh conversation.`);
+    const team = await waTeam.setTeam((req.body || {}).phones, { owners: (req.body || {}).owners || null, actor: liveActor(req) });
+    sendText(res, `Done: our team's phones are now ${team.phones.length ? team.phones.map(p => `+${p}${team.owners[p] ? ` (${team.owners[p]})` : ''}`).join(', ') : 'none'}. From these only, "${team.command}" starts a fresh conversation.`);
   } catch (err) {
     if (err instanceof waTeam.TeamError) return res.status(err.status).type('text/plain').send(`Not saved — ${err.message}`);
     liveFail(res, err, 'save the team phones');
@@ -4083,6 +4086,30 @@ router.get('/agents/:slug/customer-conversations', async (req, res) => {
 // Changing a user (add, suspend, delete) is done by a person on that page or
 // in Admin → Users, not here.
 
+const SIDE = { builder: 'Builder identity', agent: 'agent identity' };
+const identityUrl = (req, slug, i, page) => `${urls(req).base}/agents/${encodeURIComponent(slug)}/team-identity?side=${i.side}${i.email ? `&email=${encodeURIComponent(i.email)}` : ''}${page ? `&page=${page}` : ''}`;
+
+// One team identity and all its conversations (#1118).
+router.get('/agents/:slug/team-identity', async (req, res) => {
+  try {
+    const slug = req.params.slug;
+    const data = await manageUsers.identityPage({ slug, side: String(req.query.side || ''), email: req.query.email ? String(req.query.email) : null, page: req.query.page });
+    if (!data) return res.status(404).type('text/plain').send(`No such team identity on "${slug}". side is builder or agent; fetch ${urls(req).base}/agents/${encodeURIComponent(slug)}/users for the list.`);
+    const { identity: i } = data;
+    sendText(res, [
+      `${i.email ? `${i.name} (${i.email})` : 'Our conversations not attributed to anybody'} — ${SIDE[i.side]} on "${slug}": ${data.total} conversation(s), newest first, page ${data.page}.`,
+      '',
+      ...(data.conversations.length
+        ? data.conversations.map(c => `- conversation ${c.id} · ${c.channel || '—'}${c.simulatedBy ? ` run by ${c.simulatedBy}` : ''} · started ${c.createdAt || '—'} · last ${c.lastActivityAt || '—'} · ${c.messageCount} message(s) · read it: ${urls(req).base}/conversations/${c.id}`)
+        : ['- none']),
+      ...(data.page * data.pageSize < data.total ? ['', `Next page: ${identityUrl(req, slug, i, data.page + 1)}`] : []),
+      '', 'Read only.',
+    ].join('\n'));
+  } catch (err) {
+    simFail(res, err, 'read the team identity');
+  }
+});
+
 router.get('/agents/:slug/users', async (req, res) => {
   try {
     const slug = req.params.slug;
@@ -4106,14 +4133,15 @@ router.get('/agents/:slug/users', async (req, res) => {
       ...(of(kind).length ? of(kind).map(line) : ['- none']),
     ];
     sendText(res, [
-      `Users of "${slug}" — anyone who talked to it in the customer chat, its simulated people, and people added for it. Checked ${data.checkedAt}.`,
-      'Three kinds, read from what is known (nobody marks them): REAL = came to the agent by themselves (a visitor of the public chat, WhatsApp, a voice page) · DEMO = we added them (Admin → Users or the management center), e.g. for a bank trying the agent · US AND SIMULATIONS = simulated people, our own browsers (they also have Builder test chats, or the chat opened them for a request of ours), our team\'s phones and emails, and browser ids from before 25.12.2026.',
+      `Users of "${slug}" — anyone who talked to it, people added for it, and our own team. Checked ${data.checkedAt}.`,
+      'Three kinds, read from what is known (nobody marks them): REAL = came to the agent by themselves; nobody yet, because today everyone gets a link from us · DEMO = anyone we sent a link to: added by us, a visitor of the public chat, a WhatsApp phone that is not ours, a visitor of a voice page · US AND SIMULATIONS = our team, up to two identities per person: Builder (test chats + simulations they ran) and agent (their chats as a customer).',
       `The personal link of a user who signs in with name + phone: ${goLink} (they type the name and phone they were added with).`,
-      'Builder test-chat owners and synthetic personas are not listed. The "Real customer" tick of Admin → Users is a separate switch (which new conversations triggers may reach) and is not shown here.',
+      'Synthetic personas are not listed. The "Real customer" tick of Admin → Users is a separate switch (which new conversations triggers may reach) and is not shown here.',
       `The same lists as the management center's Users page (${page}), where a person adds, suspends or deletes a user. Read only here.`,
       ...list('Real users', 'real'),
       ...list('Demo users', 'demo'),
-      ...list('Us and simulations', 'internal'),
+      '', `Us and simulations (${data.counts.internal}):`,
+      ...(data.identities.length ? data.identities.map(i => `- ${i.email ? `${i.name} (${i.email})` : 'NOT ATTRIBUTED to anybody'} · ${SIDE[i.side]} · ${i.conversations} conversation(s) · last active ${i.lastActiveAt || '—'} · all of them: ${identityUrl(req, slug, i)}`) : ['- none']),
       '',
       `One user and their conversations: ${urls(req).base}/agents/${encodeURIComponent(slug)}/users/<user id>.`,
     ].join('\n'));

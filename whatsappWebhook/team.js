@@ -2,7 +2,10 @@
  * Our team's WhatsApp phones (#1077) — the people who may send the hidden
  * reset command. One row in provider_config, key 'whatsapp':
  *
- *   { teamPhones: ['972501234567', …], updatedBy, updatedAt }
+ *   { teamPhones: ['972501234567', …], teamPhoneOwners: { '972501234567': 'x@lybi.ai' }, updatedBy, updatedAt }
+ *
+ * teamPhoneOwners (#1118): whose phone it is, a Builder sign-in address —
+ * optional, read by the Users page (builder/services/teamIdentities.js).
  *
  * Set from the management center's WhatsApp page and the Builder MCP; read
  * by the replier. Phones are stored as digits with the country code (what
@@ -51,23 +54,42 @@ async function read() {
 async function getTeam({ fresh = false } = {}) {
   if (fresh || !cache.value || Date.now() - cache.at > CACHE_MS) {
     const v = await read();
+    const phones = Array.isArray(v.teamPhones) ? v.teamPhones.map(normalizePhone).filter(Boolean) : [];
+    const kept = v.teamPhoneOwners && typeof v.teamPhoneOwners === 'object' ? v.teamPhoneOwners : {};
     cache = {
       at: Date.now(),
-      value: { phones: Array.isArray(v.teamPhones) ? v.teamPhones.map(normalizePhone).filter(Boolean) : [], updatedBy: v.updatedBy || null, updatedAt: v.updatedAt || null },
+      value: { phones, owners: Object.fromEntries(phones.filter(p => kept[p]).map(p => [p, kept[p]])), updatedBy: v.updatedBy || null, updatedAt: v.updatedAt || null },
     };
   }
   return { ...cache.value, command: RESET_COMMAND };
 }
 
-/** Replace the list. Each entry is normalized; one that can't be a phone is refused (nothing saved). */
-async function setTeam(phones, { actor = null } = {}) {
+/** The addresses that never signed in to the Builder. */
+async function notOnTheTeam(emails) {
+  const { rows } = await db.query('SELECT email FROM builder_people WHERE email = ANY($1::text[])', [emails]);
+  const known = new Set(rows.map(r => r.email));
+  return [...new Set(emails)].filter(e => !known.has(e));
+}
+
+/**
+ * Replace the list. Each entry is normalized; one that can't be a phone is refused (nothing saved).
+ * `owners` { phone: address | null } changes whose the named phones are; the others stay as they are.
+ */
+async function setTeam(phones, { owners = null, actor = null } = {}) {
   if (!Array.isArray(phones)) throw new TeamError('phones must be a list of phone numbers.', 400, 'phones_required');
   if (phones.length > MAX_PHONES) throw new TeamError(`At most ${MAX_PHONES} phones.`, 400, 'too_many');
   const bad = phones.filter(p => !normalizePhone(p));
   if (bad.length) throw new TeamError(`Not a phone number: ${bad.map(String).join(', ')}`, 400, 'bad_phone');
   const list = [...new Set(phones.map(normalizePhone))];
   const current = await read();
-  const value = { ...current, teamPhones: list, updatedBy: actor, updatedAt: new Date().toISOString() };
+  const whose = { ...(current.teamPhoneOwners || {}) };
+  if (owners && typeof owners === 'object' && !Array.isArray(owners)) {
+    for (const [p, email] of Object.entries(owners)) whose[normalizePhone(p) || p] = String(email || '').trim().toLowerCase() || null;
+  }
+  const teamPhoneOwners = Object.fromEntries(list.filter(p => whose[p]).map(p => [p, whose[p]]));
+  const strangers = Object.values(owners || {}).length ? await notOnTheTeam(Object.values(teamPhoneOwners)) : [];
+  if (strangers.length) throw new TeamError(`Nobody signs in to the Builder as ${strangers.join(', ')}.`, 400, 'bad_owner');
+  const value = { ...current, teamPhones: list, teamPhoneOwners, updatedBy: actor, updatedAt: new Date().toISOString() };
   await db.query(
     `INSERT INTO provider_config (key, value) VALUES ($1, $2)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,

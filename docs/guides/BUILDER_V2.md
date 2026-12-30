@@ -3917,3 +3917,27 @@ with no Lybi server in between, and read what they spent.
   a chat address); voice = a voice page of this environment speaks with it.
 - **API:** `GET /api/manage/agents-overview`. **MCP:** `GET /builder/mcp/agents-overview`.
   **Test:** `node scripts/test-agents-overview.js` (offline, PGlite).
+
+### 92. The management center after Noa's review, step 3 — end users (board #1118)
+
+- **Who is real.** The rule is one piece of SQL, `KIND_SQL` in `builder/services/manageUsers.js`, decided when read;
+  nothing is marked or deleted. Today nobody reaches an agent without a link from us, so "משתמשים אמיתיים" is empty and
+  a visitor of the public chat, a WhatsApp phone that is not ours and a visitor of a voice page are demo users. The day
+  customers arrive by themselves, the rule changes there. A voice id the page itself never makes
+  (`voice_<page>_v` + 24 hex digits is the page's) is a check of ours.
+- **"אנחנו וסימולציות" lists people, not accounts** (`builder/services/teamIdentities.js`): per person who has signed in to the
+  Builder, a Builder identity (test chats + simulations they ran) and an agent identity (their chats as a customer, one
+  across every agent). What can't be matched is one "לא משויך" line per side.
+- **Every-agent managers only.** A manager of one agent may be a customer: they get no identities (count 0), the
+  identity page refuses them (403 `not_all`), one of us by user id is `no_user`, and their screen has no such tile.
+- **Whose conversation it is.** A simulation: `metadata.simulation.by` matched to the person's roster name, name or address.
+  Anything else: `users.metadata.teamEmail`, else the account's email, else the team phone's owner. `teamEmail` is written once, when
+  a browser signed in to the Builder starts a conversation (`access/runtimeGuard.js` → `conversationOwner.markTeamBrowser`), only on a
+  browser's own id. A browser shared by two people keeps the first.
+- **Whose phone it is:** `provider_config` "whatsapp" → `teamPhoneOwners`, set where the team phones are (the WhatsApp page, or
+  the MCP's `POST /whatsapp/team` with `owners`).
+- **Screen:** an identity opens a full page with all its conversations (`?side=&who=`), a conversation opens the full-page reader
+  (`&c=`). Everything is in the address, so "back" works.
+- **API:** `identities` in `GET /api/manage/users` and `…/agents/:slug/users`; `GET /api/manage/team-identity` and
+  `…/agents/:slug/team-identity` with `?side=&email=&page=`. **MCP:** `/agents/<slug>/users`, `/agents/<slug>/team-identity`.
+  **Test:** `node scripts/test-team-identities.js` (offline, PGlite).

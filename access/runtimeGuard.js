@@ -89,8 +89,11 @@ async function guard(req, res, next) {
     }
 
     if (claimed) {
-      if (claimedUser) req.ownerRowId = claimedUser.id;
-      else if (starting) {
+      const staffEmail = starting && req.access && req.access.principal && req.access.principal.kind === 'builder' ? req.access.principal.email : null;
+      if (claimedUser) {
+        req.ownerRowId = claimedUser.id;
+        owner.markTeamBrowser(claimedUser, staffEmail);
+      } else if (starting) {
         let slug = m[1];
         try { slug = decodeURIComponent(slug); } catch { /* as it is */ }
         // The outside world cannot make users (and agent rows) for a name nobody built.
@@ -98,7 +101,9 @@ async function guard(req, res, next) {
         // Who opened it (#1067): anyone the gate knows (a Builder session, a
         // service key, our own server) is the team; nobody is a visitor.
         const openedBy = req.access && req.access.principal && req.access.principal.kind !== 'none' ? 'team' : 'visitor';
-        req.ownerRowId = (await owner.createAnonymousOwner(claimed, { openedBy })).id;
+        const made = await owner.createAnonymousOwner(claimed, { openedBy });
+        req.ownerRowId = made.id;
+        owner.markTeamBrowser(made, staffEmail);
       } else if (convId) {
         // Nobody by that id, on a conversation that exists: a person of ours
         // acts as its owner; anyone else reads what a new visitor would read

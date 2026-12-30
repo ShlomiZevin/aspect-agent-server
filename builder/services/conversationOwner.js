@@ -59,10 +59,25 @@ async function createAnonymousOwner(externalId, { openedBy = null } = {}) {
   return made || findOwner(externalId);
 }
 
+/**
+ * This browser is a team member's (#1118): it is signed in to the Builder and
+ * starts a conversation. Kept once in `metadata.teamEmail`, only on a browser's
+ * own id — never on an account (someone of ours may open a customer's).
+ * Never throws and nobody waits for it.
+ */
+function markTeamBrowser(user, email) {
+  if (!user || !email || !/^builder-owner-/.test(String(user.externalId || '')) || (user.metadata && user.metadata.teamEmail)) return;
+  db.query(
+    `UPDATE users SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('teamEmail', $2::text)
+      WHERE id = $1 AND metadata->>'teamEmail' IS NULL`,
+    [user.id, String(email).trim().toLowerCase()],
+  ).catch(err => console.warn('[access] team browser not saved:', err.message));
+}
+
 /** Does this Builder agent exist? */
 async function agentExists(slug) {
   const { rows } = await db.query('SELECT 1 FROM builder_agents WHERE slug = $1 LIMIT 1', [String(slug)]);
   return rows.length > 0;
 }
 
-module.exports = { isAccountId, findConversation, findOwner, createAnonymousOwner, agentExists };
+module.exports = { isAccountId, findConversation, findOwner, createAnonymousOwner, markTeamBrowser, agentExists };

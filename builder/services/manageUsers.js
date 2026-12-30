@@ -18,10 +18,15 @@
  *
  * ── Three kinds (#1067, Noa's #1055) — decided when read, never marked ──
  *
+ *  The rule is KIND_SQL below, the ONE place it lives.
+ *
  *  internal  us and simulations — first match wins:
+ *              · a check of a voice page: an id the page itself never makes
+ *                (it makes `v` + 24 hex digits);
  *              · a simulated person (`sim-…` id, or any simulation);
  *              · a Builder identity: the same browser id has Builder test
  *                chats (the Builder needs a team sign-in);
+ *              · a browser that signed in to the Builder (`metadata.teamEmail`);
  *              · opened by the team (`metadata.openedBy = 'team'`, stamped
  *                when the customer chat made the account for a request that
  *                carried a Builder session or our own server's key —
@@ -29,12 +34,16 @@
  *              · one of our team's phones (the WhatsApp page's team list,
  *                whatsappWebhook/team.js) or emails (anyone who signs in to
  *                the Builder, builder_people).
- *  demo      opened by us for someone else — created through Admin → Users
- *            or the management center (`metadata.createdManually`, written
- *            by admin.service createUser), e.g. a bank trying the agent.
- *  real      came to the agent by themselves: a visitor of the public chat
- *            (`metadata.openedBy = 'visitor'`), WhatsApp (`wa_…`) or a
- *            voice page (`voice_…`).
+ *            They are listed as people, not accounts: up to two fixed
+ *            identities per team member (#1118, teamIdentities.js).
+ *  demo      anyone we sent a link to (#1118): opened through Admin → Users
+ *            or the management center (`metadata.createdManually`), a visitor
+ *            of the public chat (`metadata.openedBy = 'visitor'`), a WhatsApp
+ *            phone that is not ours (`wa_…`), a visitor of a voice page.
+ *  real      came to the agent by themselves. Nobody yet: today nobody
+ *            reaches an agent without a link from us (Shlomi, 2026-12-30), so
+ *            the rule never answers it. The day customers start arriving by
+ *            themselves, it changes in KIND_SQL.
  *  Anything else — a browser id from before the stamp existed (2026-12-25),
  *  or made with the access lock off — has no sign of a visitor: internal.
  *
@@ -57,10 +66,12 @@ const manageAccess = require('./manageAccess');
 const access = require('../../access');
 const whatsappTeam = require('../../whatsappWebhook/team');
 const { suspensionOf, AUTO_SUSPEND_HOURS } = require('../runtime/userSuspension');
+const teamIdentities = require('./teamIdentities');
 
 /** Per kind: each kind lists up to this many (a load test's simulated people never push real ones out). */
 const MAX_USERS = 1000;
 const MAX_CONVERSATIONS = 50;
+const IDENTITY_PAGE = 50;
 const KINDS = ['real', 'demo', 'internal'];
 const iso = v => (v ? new Date(v).toISOString() : null);
 
@@ -68,6 +79,27 @@ const iso = v => (v ? new Date(v).toISOString() : null);
 // Israeli 0… becomes 972…, a leading 00 goes. `ph.d` = the digits.
 const PHONE_SQL = `CASE WHEN ph.d ~ '^0[0-9]{8,9}$' THEN '972' || substr(ph.d, 2)
                         WHEN ph.d LIKE '00%' THEN substr(ph.d, 3) ELSE ph.d END`;
+
+const PHONE_DIGITS = `SELECT regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g') AS d`;
+
+/**
+ * A person's kind. Over `users u`, `builder_trace bt` (who has Builder
+ * chats or simulations) and `ph` (PHONE_DIGITS); `teamPhones` = the
+ * placeholder of our team's phones.
+ */
+const KIND_SQL = teamPhones => `CASE
+             WHEN u.external_id LIKE 'sim-%'
+               OR bt.user_id IS NOT NULL
+               OR u.metadata->>'teamEmail' IS NOT NULL
+               OR u.metadata->>'openedBy' = 'team'
+               OR (ph.d <> '' AND ${PHONE_SQL} = ANY(${teamPhones}::text[]))
+               OR EXISTS (SELECT 1 FROM builder_people bp WHERE bp.email = lower(btrim(u.email)))
+               OR (u.external_id ~* '^voice_' AND u.external_id !~ '^voice_[a-z0-9-]+_v[0-9a-f]{24}$')
+               THEN 'internal'
+             WHEN u.metadata->>'createdManually' = 'true' OR u.metadata->>'openedBy' = 'visitor'
+               OR u.external_id ~* '^(wa|voice)_' THEN 'demo'
+             ELSE 'internal'
+           END`;
 
 // One row per (user, agent): a person on two agents is two rows in "all".
 // $1 = builder agent slugs (lowercased), $2 = one slug or NULL, $3 = one user id or NULL,
@@ -105,22 +137,12 @@ const MEMBERS = `
            (EXISTS (SELECT 1 FROM conversations c2 LEFT JOIN agents a2 ON a2.id = c2.agent_id
                      WHERE c2.user_id = u.id AND lower(COALESCE(a2.url_slug, '')) <> m.slug)
              OR (COALESCE(u.tenant, '') <> '' AND lower(u.tenant) <> m.slug)) AS shared,
-           CASE
-             WHEN u.external_id LIKE 'sim-%'
-               OR bt.user_id IS NOT NULL
-               OR u.metadata->>'openedBy' = 'team'
-               OR (ph.d <> '' AND ${PHONE_SQL} = ANY($4::text[]))
-               OR EXISTS (SELECT 1 FROM builder_people bp WHERE bp.email = lower(btrim(u.email)))
-               THEN 'internal'
-             WHEN u.metadata->>'createdManually' = 'true' THEN 'demo'
-             WHEN u.metadata->>'openedBy' = 'visitor' OR u.external_id ~* '^(wa|voice)_' THEN 'real'
-             ELSE 'internal'
-           END AS kind
+           ${KIND_SQL('$4')} AS kind
       FROM member m
       JOIN users u ON u.id = m.user_id
       LEFT JOIN conv l ON l.user_id = m.user_id AND l.slug = m.slug
       LEFT JOIN builder_trace bt ON bt.user_id = u.id
-     CROSS JOIN LATERAL (SELECT regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g') AS d) ph
+     CROSS JOIN LATERAL (${PHONE_DIGITS}) ph
      WHERE (u.metadata->>'synthetic' IS NULL OR u.metadata->>'synthetic' = 'false')
   )
   SELECT * FROM (
@@ -181,28 +203,56 @@ const noCounts = () => ({ real: 0, demo: 0, internal: 0 });
 
 /**
  * The users of one agent (slug) or of every Builder agent (slug = null).
- * `counts` are each kind's full number; each kind lists its `limit` most
- * recently active (`truncated` = some kind has more).
- * @returns {Promise<{ users: object[], counts: { real: number, demo: number, internal: number }, truncated: boolean, limit: number, checkedAt: string }>}
+ * `users` = the real and demo ones, each kind its `limit` most recently
+ * active (`truncated` = a kind has more); our team is in `identities`
+ * (teamIdentities.js). `counts` are each kind's full number.
+ * `team: false` = without our team at all (no identities, count 0): what a
+ * manager of one agent gets, who may be a customer (#1118).
+ * @returns {Promise<{ users: object[], identities: object[], counts: { real: number, demo: number, internal: number }, truncated: boolean, limit: number, checkedAt: string }>}
  */
-async function listUsers({ slug = null } = {}) {
+async function listUsers({ slug = null, team = true } = {}) {
   const names = await agentNames();
   const one = slug ? String(slug).toLowerCase() : null;
-  const empty = { users: [], counts: noCounts(), truncated: false, limit: MAX_USERS, checkedAt: new Date().toISOString() };
+  const empty = { users: [], identities: [], counts: noCounts(), truncated: false, limit: MAX_USERS, checkedAt: new Date().toISOString() };
   if (one && !names.has(one)) return empty;
-  const { rows } = await db.query(MEMBERS, [[...names.keys()], one, null, await teamPhones()]);
-  const users = rows.map(r => shape(r, names));
+  const [{ rows }, identities] = await Promise.all([
+    teamPhones().then(phones => db.query(MEMBERS, [[...names.keys()], one, null, phones])),
+    team ? teamIdentities.list({ slugs: [...names.keys()], slug: one }) : [],
+  ]);
+  const users = rows.map(r => shape(r, names)).filter(u => u.kind !== 'internal');
   const counts = noCounts();
   for (const r of rows) {
     const k = KINDS.includes(r.kind) ? r.kind : 'internal';
-    counts[k] = Math.max(counts[k], Number(r.kind_total) || 0);
+    if (k !== 'internal') counts[k] = Math.max(counts[k], Number(r.kind_total) || 0);
   }
+  counts.internal = identities.length;
   return {
     users,
+    identities,
     counts,
     truncated: KINDS.some(k => counts[k] > MAX_USERS),
     limit: MAX_USERS,
     checkedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * One team identity with a page of ALL its conversations (every Builder agent,
+ * or one), newest first — the rows of the conversations page. null = no such identity.
+ * @param {{ slug?: string|null, side: string, email?: string|null, page?: number }} a
+ */
+async function identityPage({ slug = null, side, email = null, page = 1 }) {
+  const names = await agentNames();
+  const one = slug ? String(slug).toLowerCase() : null;
+  if (one && !names.has(one)) return null;
+  const who = await teamIdentities.one({ slugs: [...names.keys()], slug: one, side, email });
+  if (!who) return null;
+  const { ids, ...identity } = who;
+  const n = Math.max(Number(page) || 1, 1);
+  const list = await require('./conversationReader').listPage({ ids, builderOnly: true, limit: IDENTITY_PAGE, offset: (n - 1) * IDENTITY_PAGE });
+  return {
+    identity, total: list.total, page: n, pageSize: IDENTITY_PAGE, checkedAt: new Date().toISOString(),
+    conversations: list.conversations.map(c => ({ ...c, status: null, problemIds: [] })),
   };
 }
 
@@ -320,6 +370,8 @@ async function deleteUser({ slug, userId, actor }) {
 }
 
 module.exports = {
-  listUsers, getUser, listConversations, setSuspended, deleteUser, createUser, clearAutoSuspend,
+  listUsers, identityPage, getUser, listConversations, setSuspended, deleteUser, createUser, clearAutoSuspend,
   UserActionError, MAX_USERS, MAX_CONVERSATIONS, KINDS,
+  // The rule in SQL, for teamIdentities.js (which this file loads: read when used).
+  _sql: { KIND_SQL, PHONE_SQL, PHONE_DIGITS },
 };
