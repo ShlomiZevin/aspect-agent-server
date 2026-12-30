@@ -162,7 +162,6 @@ async function issue(email, name) {
   const job = (async () => {
     const { adminKey, modelKey } = await serverKeys();
     const project = await findProject(adminKey, modelKey);
-    const before = await theirKeys(who, adminKey, project);
     const account = await call('POST', saBase(project), adminKey, { name: stored });
     const key = account?.api_key?.value;
     if (!key) throw new PersonalKeyError(502, 'OpenAI made the project key\'s account but sent no key back.');
@@ -176,6 +175,14 @@ async function issue(email, name) {
       if (admin?.id) await call('DELETE', `${ADMIN_BASE}/${encodeURIComponent(admin.id)}`, adminKey).catch(() => {});
       throw err;
     }
+    // Listed only now, after the new pair exists: OpenAI's lists lag behind a
+    // key made moments ago, so listing later catches more of the old ones.
+    // The new pair itself is left out by id.
+    const listed = await theirKeys(who, adminKey, project);
+    const before = {
+      accounts: listed.accounts.filter(s => s.id !== account.id),
+      admins: listed.admins.filter(k => k.id !== admin.id),
+    };
     const { revoked, notRevoked } = await revoke(before, adminKey, project);
     return { key, adminKey: admin.value, name: stored, project, revoked, notRevoked };
   })();
