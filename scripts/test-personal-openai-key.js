@@ -5,23 +5,25 @@
  *
  *   node scripts/test-personal-openai-key.js           offline: no .env, no database, a fake OpenAI
  *   node scripts/test-personal-openai-key.js --live    + once against the REAL OpenAI with the keys of
- *                                                      .env.production.staging: make both keys, call
- *                                                      /v1/models with the project key and the costs
- *                                                      report with the admin key, issue again (the first
- *                                                      ones stop), revoke. Every key it made is revoked
+ *                                                      .env.production.staging: make a project key, call
+ *                                                      /v1/models with it and the costs report with the
+ *                                                      admin key handed back (the server's own), check no
+ *                                                      admin key was made, issue again (the first project
+ *                                                      key stops), revoke. Every key it made is revoked
  *                                                      in `finally`. No key is ever printed.
  *
  * The door is mounted alone; the database is a stand-in that knows only
  * `manage_access` (who is on the Lybi team) and an empty provider_config.
  *
  *   A. who gets keys: no personal link / not the Lybi team → 403, OpenAI never called; no name → 400
- *   B. the Lybi team: a project key (service account in the project of this
- *      environment's own key) + an admin key, both "<name> [personal <email>]";
- *      once, no-store; never logged
- *   C. again: the new keys are made FIRST, then the old ones revoked; other
- *      people's keys and the server's own Admin key untouched
- *   D. failures: admin key refused (the new project key is undone, the old
- *      keys stay), no Admin key on the server
+ *   B. the Lybi team: their own project key (service account in the project of
+ *      this environment's own key, "<name> [personal <email>]") + Lybi's one
+ *      admin key — the server's own, no admin key made; once, no-store; never logged
+ *   C. again: the new project key is made FIRST, then only the old project key
+ *      revoked; no admin key made or revoked; other people's keys untouched
+ *   D. failures: project key refused / sent back without a value (nothing left
+ *      behind, the old key stays), no Admin key on the server; revokeAll cleans
+ *      an old personal admin key from before 2026-12-30, never the server's own
  */
 
 process.env.TZ = 'UTC';
@@ -71,7 +73,8 @@ const MODEL_KEY = 'sk-proj-THISENVIRONMENTSKEY0123456789abcdWXYZ';
 const SERVER_ADMIN = 'sk-admin-fakeSERVERadminKEY99';
 const fake = {
   on: true,
-  refuseAdmin: false,
+  refuseSa: false,   // OpenAI refuses to make the service account
+  noKeyBack: false,  // OpenAI makes it but sends no key value
   calls: [],
   projects: [{ id: 'proj_other', name: 'Other', status: 'active' }, { id: 'proj_lybi', name: 'Lybi', status: 'active' }, { id: 'proj_old', name: 'Old', status: 'archived' }],
   apiKeys: { proj_other: [{ redacted_value: 'sk-proj-****zzzz' }], proj_lybi: [{ redacted_value: 'sk-proj-*****WXYZ' }], proj_old: [] },
@@ -83,7 +86,11 @@ const fake = {
   // The server's own admin key carries the person's mark on purpose: it must still never go.
   admins: [{ id: 'ak_server', name: 'server [personal boss@lybi.ai]', redacted_value: 'sk-admin-fak...Y99' }, { id: 'ak_hila', name: 'Hila [personal hila@lybi.ai]', redacted_value: 'sk-admin-hhh...hhh' },
     // The real list also holds the organization's PROJECT keys (sk-proj-…): never deleted through it.
-    { id: 'key_projlike', name: 'Boss [personal boss@lybi.ai]', redacted_value: 'sk-proj-****pppp' }],
+    { id: 'key_projlike', name: 'Boss [personal boss@lybi.ai]', redacted_value: 'sk-proj-****pppp' },
+    // …and the service accounts' keys (sk-svcacct…, with the person's mark): never deleted through it either.
+    { id: 'key_svcacctlike', name: 'Boss [personal boss@lybi.ai]', redacted_value: 'sk-svcacct-****ssss' },
+    // A personal admin key from before 2026-12-30: only revokeAll cleans it up.
+    { id: 'ak_old_boss', name: 'Boss old [personal boss@lybi.ai]', redacted_value: 'sk-admin-old...old' }],
   stale: [], // ids still listed after their delete (the real API does that for a while) — DELETE answers 404
   n: 0,
 };
@@ -101,8 +108,10 @@ globalThis.fetch = async (url, opts = {}) => {
   if ((m = p.match(/^\/v1\/organization\/projects\/([^/]+)\/service_accounts$/))) {
     if (method === 'GET') return json(200, { data: [...(fake.sa[m[1]] || []), ...fake.stale.filter(id => m[1] === 'proj_lybi').map(id => ({ id, name: 'Boss [personal boss@lybi.ai]' }))], has_more: false });
     if (method === 'POST') {
+      if (fake.refuseSa) return json(400, { error: { message: 'service accounts are off for this project' } });
       const id = `sa_new_${++fake.n}`;
       fake.sa[m[1]].push({ id, name: JSON.parse(opts.body).name });
+      if (fake.noKeyBack) return json(200, { id, name: JSON.parse(opts.body).name, role: 'member' });
       return json(200, { id, name: JSON.parse(opts.body).name, role: 'member', api_key: { value: `sk-svcacct-FAKEKEY${fake.n}xxxxxxxxxxxxxxxx`, id: `key_${fake.n}` } });
     }
   }
@@ -114,7 +123,6 @@ globalThis.fetch = async (url, opts = {}) => {
   if (p === '/v1/organization/admin_api_keys') {
     if (method === 'GET') return json(200, { data: fake.admins, has_more: false });
     if (method === 'POST') {
-      if (fake.refuseAdmin) return json(400, { error: { message: 'admin keys are off for this organization' } });
       const id = `ak_new_${++fake.n}`;
       fake.admins.push({ id, name: JSON.parse(opts.body).name, redacted_value: 'sk-admin-new...new' });
       return json(200, { id, name: JSON.parse(opts.body).name, value: `sk-admin-FAKEADMIN${fake.n}yyyyyyyyyyyyyy` });
@@ -154,14 +162,16 @@ async function main() {
     process.env.OPENAI_ADMIN_API_KEY = admin; process.env.OPENAI_API_KEY = model;
     providerConfig.invalidateCache();
   };
-  const seen = [];
+  const seen = [SERVER_ADMIN];
+  const adminCalls = () => fake.calls.filter(c => c.includes('/admin_api_keys'));
 
   try {
     section('the entry page');
     const doc = await (await realFetch(`${base}`)).text();
-    check('teaches the call with a name, asking for it, both keys, read-only use, costs and limits',
+    check('teaches the call with a name, asking for it, both keys, the shared read-only admin key, costs and limits',
       doc.includes(`POST ${base}/openai-key { "name": "<what to call the key>" }`) && /ask the person first/.test(doc)
       && /OPENAI_API_KEY/.test(doc) && /OPENAI_ADMIN_KEY/.test(doc) && /use it only to\s+read/.test(doc)
+      && /Lybi's shared admin key/.test(doc) && /same for everyone and is not revoked/.test(doc)
       && /never print them again/.test(doc) && /organization\/costs/.test(doc) && /keep to it/.test(doc));
 
     setKeys(SERVER_ADMIN, MODEL_KEY);
@@ -189,13 +199,16 @@ async function main() {
     const k1 = keysOf(r.text);
     seen.push(k1.key, k1.admin);
     check('200, text/plain, Cache-Control: no-store', r.status === 200 && /text\/plain/.test(r.type) && /no-store/.test(r.cache), `${r.status} ${r.cache} ${r.text.slice(0, 200)}`);
-    check('both keys in the answer, each once', !!k1.key && !!k1.admin && /^sk-svcacct/.test(k1.key) && /^sk-admin/.test(k1.admin) && r.text.split(k1.key).length === 2 && r.text.split(k1.admin).length === 2);
+    check('both keys in the answer, each once', !!k1.key && !!k1.admin && /^sk-svcacct/.test(k1.key) && r.text.split(k1.key).length === 2 && r.text.split(k1.admin).length === 2);
+    check('the admin key is the server\'s own (Lybi\'s one admin key)', k1.admin === SERVER_ADMIN);
     check('the project key: a service account "Boss laptop [personal boss@lybi.ai]" in the project of THIS environment\'s key',
       fake.sa.proj_lybi.some(s => s.name === 'Boss laptop [personal boss@lybi.ai]') && fake.sa.proj_other.length === 1 && !fake.calls.some(c => c.includes('proj_old')));
-    check('the admin key: an organization admin key with the same name', fake.admins.some(k => k.name === 'Boss laptop [personal boss@lybi.ai]'));
+    check('no admin key is made — the admin-key API is never called', !adminCalls().length && !fake.admins.some(k => k.name === 'Boss laptop [personal boss@lybi.ai]'), adminCalls().join(', '));
     check('the answer says what to do: env variables, never git, never print, read-only admin use, costs and limits',
       /OPENAI_API_KEY and OPENAI_ADMIN_KEY/.test(r.text) && /never print them again/.test(r.text) && /ONLY to read/.test(r.text) && /v1\/models/.test(r.text) && /stop and ask before going over/.test(r.text) && /project "Lybi"/.test(r.text));
-    check('first keys: no "previous keys" line', !/previous keys/.test(r.text));
+    check('the answer says the admin key is Lybi\'s shared one: the same for everyone, not revoked on asking again',
+      /Lybi's shared admin key/.test(r.text) && /same for everyone/.test(r.text) && /not revoked when they ask again/.test(r.text));
+    check('first keys: no "previous project key" line', !/previous project key/.test(r.text));
 
     section('C. again');
     fake.calls = [];
@@ -203,31 +216,39 @@ async function main() {
     const k2 = keysOf(r.text);
     seen.push(k2.key, k2.admin);
     const writes = fake.calls.filter(c => !c.startsWith('GET'));
-    check('new keys, different from the first', r.status === 200 && !!k2.key && k2.key !== k1.key && k2.admin !== k1.admin);
-    check('made FIRST, then the old ones revoked', writes.length === 4 && writes[0].startsWith('POST') && writes[1].startsWith('POST')
-      && writes.slice(2).join() === 'DELETE /v1/organization/projects/proj_lybi/service_accounts/sa_new_1,DELETE /v1/organization/admin_api_keys/ak_new_2', writes.join(', '));
-    check('only the new ones of theirs are left', JSON.stringify(theirs(fake.sa.proj_lybi, 'boss@lybi.ai')) === '["sa_new_3"]'
-      && JSON.stringify(theirs(fake.admins, 'boss@lybi.ai')) === '["ak_server","key_projlike","ak_new_4"]');
-    check('says the previous keys are revoked', /previous keys are revoked/.test(r.text));
+    check('a new project key, different from the first; the same admin key (the server\'s)', r.status === 200 && !!k2.key && k2.key !== k1.key && k2.admin === SERVER_ADMIN);
+    check('made FIRST, then only the old project key revoked', writes.join() === 'POST /v1/organization/projects/proj_lybi/service_accounts,DELETE /v1/organization/projects/proj_lybi/service_accounts/sa_new_1', writes.join(', '));
+    check('no admin key made, listed or revoked on re-issue', !adminCalls().length, adminCalls().join(', '));
+    check('only the new project key of theirs is left; every admin key stays', JSON.stringify(theirs(fake.sa.proj_lybi, 'boss@lybi.ai')) === '["sa_new_2"]'
+      && JSON.stringify(theirs(fake.admins, 'boss@lybi.ai')) === '["ak_server","key_projlike","key_svcacctlike","ak_old_boss"]');
+    check('says the previous project key is revoked', /previous project key is revoked/.test(r.text));
     check('untouched: Hila\'s keys, a look-alike name, the same person in another project, the server\'s own Admin key',
       fake.sa.proj_lybi.some(s => s.id === 'sa_hila') && fake.sa.proj_lybi.some(s => s.id === 'sa_lookalike') && fake.sa.proj_other.some(s => s.id === 'sa_other_boss')
       && fake.admins.some(k => k.id === 'ak_hila') && fake.admins.some(k => k.id === 'ak_server') && fake.admins.some(k => k.id === 'key_projlike'));
     check('the project is looked up once per process', !fake.calls.includes('GET /v1/organization/projects'));
 
     section('D. failures');
-    fake.refuseAdmin = true;
+    fake.refuseSa = true;
     const saBefore = fake.sa.proj_lybi.length;
     r = await post({ name: 'Boss' });
-    check('OpenAI refuses the admin key → 502 with its reason, no key in the answer', r.status === 502 && /admin keys are off/.test(r.text) && !/sk-/.test(r.text), r.text);
-    check('…the new project key is undone and the current keys stay', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === 'sa_new_3') && fake.admins.some(k => k.id === 'ak_new_4'));
-    fake.refuseAdmin = false;
+    check('OpenAI refuses the project key → 502 with its reason, no key in the answer (not even the admin key)', r.status === 502 && /service accounts are off/.test(r.text) && !/sk-/.test(r.text), r.text);
+    check('…the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === 'sa_new_2'));
+    fake.refuseSa = false;
+    fake.noKeyBack = true;
+    r = await post({ name: 'Boss' });
+    check('OpenAI makes the account but sends no key → 502, no key in the answer', r.status === 502 && /sent no key back/.test(r.text) && !/sk-/.test(r.text), r.text);
+    check('…that empty account is deleted again, the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === 'sa_new_2'));
+    fake.noKeyBack = false;
     setKeys('', MODEL_KEY);
     r = await post({ name: 'Boss' });
     check('no Admin key on the server → 503 naming OPENAI_ADMIN_API_KEY', r.status === 503 && /OPENAI_ADMIN_API_KEY/.test(r.text), r.text);
     setKeys(SERVER_ADMIN, MODEL_KEY);
     fake.stale.push('sa_deleted_moments_ago');
     const gone = await svc.revokeAll('boss@lybi.ai');
-    check('revokeAll: both of theirs go, never the server\'s own; a key still listed after its delete (404) is neither revoked nor a failure', gone.revoked === 2 && gone.notRevoked === 0 && fake.admins.some(k => k.id === 'ak_server') && !theirs(fake.sa.proj_lybi, 'boss@lybi.ai').length, JSON.stringify(gone));
+    check('revokeAll: their project key + their old personal admin key (before 2026-12-30) go; never the server\'s own, never a project or service-account key in the admin-key list; a key still listed after its delete (404) is neither revoked nor a failure',
+      gone.revoked === 2 && gone.notRevoked === 0 && !theirs(fake.sa.proj_lybi, 'boss@lybi.ai').length
+      && !fake.admins.some(k => k.id === 'ak_old_boss') && fake.admins.some(k => k.id === 'ak_server') && fake.admins.some(k => k.id === 'key_projlike') && fake.admins.some(k => k.id === 'key_svcacctlike') && fake.admins.some(k => k.id === 'ak_hila'), JSON.stringify(gone));
+    check('the admin-key API was never asked to make a key', !fake.calls.includes('POST /v1/organization/admin_api_keys'));
 
     check('no key was ever printed', !seen.some(k => printed.some(l => l.includes(k))) && !printed.some(l => /sk-svcacct|sk-admin-/.test(l)));
 
@@ -253,28 +274,52 @@ async function live() {
   const costs = key => status(`https://api.openai.com/v1/organization/costs?start_time=${Math.floor(Date.now() / 1000) - 86400}&limit=1`, key);
   const stops = async (fn, key) => { for (let i = 0; i < 10; i++) { if ((await fn(key)) === 401) return true; await new Promise(r => setTimeout(r, 3000)); } return false; };
   const who = 'zz-battery@lybi.ai';
-  const secret = [];
+  const serverAdmin = env.OPENAI_ADMIN_API_KEY;
+  const secret = [serverAdmin, env.OPENAI_API_KEY];
+  // Admin keys (sk-admin…) with this battery's mark made since it started —
+  // none may be. OpenAI's admin-key list also returns the service-account keys
+  // (sk-svcacct…, with the person's mark), so those are left out; created_at,
+  // because the list keeps showing a key deleted moments ago.
+  const startedAt = Math.floor(Date.now() / 1000) - 60;
+  const markedAdminKeys = async () => {
+    const out = []; let after = null;
+    for (let i = 0; i < 30; i++) {
+      const r = await realFetch(`https://api.openai.com/v1/organization/admin_api_keys?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`, { headers: { Authorization: `Bearer ${serverAdmin}` } });
+      const b = await r.json();
+      out.push(...(b.data || []).filter(k => String(k.name || '').endsWith(`[personal ${who}]`)
+        && String(k.redacted_value || '').startsWith('sk-admin') && k.created_at >= startedAt));
+      if (!b.has_more || !b.last_id) break;
+      after = b.last_id;
+    }
+    return out.length;
+  };
   try {
     const a = await svc.issue(who, 'Lybi battery');
-    secret.push(a.key, a.adminKey);
+    secret.push(a.key);
     console.log(`(project: "${a.project.name}")`);
-    check('real keys are made', /^sk-/.test(a.key) && /^sk-admin-/.test(a.adminKey) && a.name === `Lybi battery [personal ${who}]`);
+    check('a real project key is made, named for the person', /^sk-/.test(a.key) && !/^sk-admin/.test(a.key) && a.name === `Lybi battery [personal ${who}]`);
+    check('…the admin key handed back is the server\'s own (Lybi\'s one admin key)', a.adminKey === serverAdmin);
+    check('…no admin key was made', (await markedAdminKeys()) === 0);
     check('…the project key works: GET /v1/models = 200', (await models(a.key)) === 200);
     check('…the admin key reads the costs report: 200', (await costs(a.adminKey)) === 200);
     const b = await svc.issue(who, 'Lybi battery');
-    secret.push(b.key, b.adminKey);
-    check('issued again: new keys that work, the two old ones revoked', b.key !== a.key && (await models(b.key)) === 200 && (await costs(b.adminKey)) === 200 && b.revoked === 2 && b.notRevoked === 0, `revoked ${b.revoked}, not ${b.notRevoked}`);
+    secret.push(b.key);
+    check('issued again: a new project key that works, the same admin key, only the old project key revoked', b.key !== a.key && b.adminKey === serverAdmin && (await models(b.key)) === 200 && b.revoked === 1 && b.notRevoked === 0, `revoked ${b.revoked}, not ${b.notRevoked}`);
     check('…the first project key stopped (401)', await stops(models, a.key));
-    check('…the first admin key stopped (401)', await stops(costs, a.adminKey));
+    check('…still no admin key made', (await markedAdminKeys()) === 0);
+    // OpenAI's lists lag: a key deleted moments ago can still be listed and
+    // deleted "again", so the count may be over 1 — the 401 is the proof.
     const n = await svc.revokeAll(who);
-    check('revoked: the two that were left', n.revoked === 2 && n.notRevoked === 0, JSON.stringify(n));
+    check('revokeAll: the project key that was left is revoked, nothing failed', n.revoked >= 1 && n.notRevoked === 0, JSON.stringify(n));
     check('…the second project key stopped (401)', await stops(models, b.key));
-    check('…the second admin key stopped (401)', await stops(costs, b.adminKey));
-    check('the server\'s own Admin key still works', (await costs(env.OPENAI_ADMIN_API_KEY)) === 200);
+    check('the server\'s own Admin key still works', (await costs(serverAdmin)) === 200);
     check('no real key was printed', !secret.some(k => printed.some(l => l.includes(k))));
   } finally {
-    const left = await svc.revokeAll(who).catch(e => { console.log(`cleanup failed: ${e.message}`); return { revoked: -1 }; });
-    check('cleanup: no test key left', left.revoked === 0 && !left.notRevoked, JSON.stringify(left));
+    const left = await svc.revokeAll(who).catch(e => { console.log(`cleanup failed: ${e.message}`); return { notRevoked: -1 }; });
+    const made = secret.slice(2);
+    let dead = !left.notRevoked;
+    for (const k of made) dead = dead && await stops(models, k);
+    check('cleanup: every project key this run made answers 401, and no admin key was made', made.length > 0 && dead && (await markedAdminKeys()) === 0, JSON.stringify(left));
   }
 }
 

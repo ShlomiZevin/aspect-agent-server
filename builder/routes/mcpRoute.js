@@ -1422,21 +1422,23 @@ ask, or when they want you to work with OpenAI and have no key yet.
 
 | To | Call |
 |---|---|
-| Get their keys (asking again revokes their previous ones and gives new ones) | \`POST ${base}/openai-key { "name": "<what to call the key>" }\` |
+| Get their keys (asking again revokes their previous project key and gives a new one) | \`POST ${base}/openai-key { "name": "<what to call the key>" }\` |
 
-\`name\` is what the keys are called in OpenAI (e.g. their name). If you
-do not know what to call it, ask the person first. Each person has keys
-of their own: their usage shows under that name and theirs can be revoked
-alone. It needs their own personal Lybi link, and they must be on the
-Lybi team (an every-agent manager of the management center); anyone else
-gets a refusal.
+\`name\` is what their project key is called in OpenAI (e.g. their name).
+If you do not know what to call it, ask the person first. Each person has
+a project key of their own: their usage shows under that name and theirs
+can be revoked alone. It needs their own personal Lybi link, and they
+must be on the Lybi team (an every-agent manager of the management
+center); anyone else gets a refusal.
 
-The answer holds two keys, ONCE — Lybi does not keep them: the project
-key (\`OPENAI_API_KEY\`, for the models) and an admin key
-(\`OPENAI_ADMIN_KEY\`, for the usage and costs reports — use it only to
-read). Save both at once on their computer as user environment
+The answer holds two keys, ONCE: their own project key
+(\`OPENAI_API_KEY\`, for the models) and Lybi's shared admin key
+(\`OPENAI_ADMIN_KEY\`, for the usage and costs reports only — use it only to
+read). The admin key is the same for everyone and is not revoked when they
+ask again. Save both at once on their computer as user environment
 variables, never in a file that goes to git, an agent, a task or a
-message, and never print them again. Lost or leaked: ask again.
+message, and never print them again. Project key lost or leaked: ask
+again.
 
 **Costs.** You can tell what each single action cost: the \`usage\` in
 every OpenAI response × the model's price, and the real dollars per day
@@ -4476,9 +4478,10 @@ router.post('/error-center/kinds/:kind', async (req, res) => {
 });
 
 // ─── Personal OpenAI keys for the Lybi team ───────────────────────
-// builder/services/personalOpenAIKey.js — a project key (a service account in
-// Lybi's OpenAI project) and an organization admin key (usage and costs), both
-// named by the person and marked with their address. The same "Lybi team" as
+// builder/services/personalOpenAIKey.js — the person's own project key (a
+// service account in Lybi's OpenAI project, named by them and marked with
+// their address) and Lybi's one shared admin key (usage and costs) — no admin
+// key is made per person. The same "Lybi team" as
 // data retention and the error center: the owner of this personal link is an
 // every-agent manager. The keys are in this one answer only: never stored,
 // never logged.
@@ -4498,28 +4501,28 @@ router.post('/openai-key', async (req, res) => {
     sendText(res, [
       `# Personal OpenAI keys — ${owner.email}`,
       '',
-      'Shown this once; Lybi does not keep them.',
+      'Shown this once.',
       '',
-      'OPENAI_API_KEY (the project key — for calling the models):',
+      'OPENAI_API_KEY (their own project key — for calling the models):',
       out.key,
       '',
-      'OPENAI_ADMIN_KEY (the admin key — for reading usage and costs):',
+      'OPENAI_ADMIN_KEY (Lybi\'s shared admin key — for reading usage and costs only):',
       out.adminKey,
       '',
-      `Both are named "${out.name}" in Lybi's OpenAI organization (the project key is in the project "${out.project.name}"), so this person's usage shows under that name. Use them straight against https://api.openai.com; no Lybi server is in between.`,
-      out.revoked ? 'Their previous keys are revoked now: anything that used them needs these.' : null,
-      out.notRevoked ? `${out.notRevoked} older key(s) of theirs could not be revoked yet — ask again later to finish.` : null,
+      `The project key is named "${out.name}" in Lybi's OpenAI organization, in the project "${out.project.name}", so this person's usage shows under that name. The admin key is Lybi's one admin key: the same for everyone on the team, and it is not revoked when they ask again. Use them straight against https://api.openai.com; no Lybi server is in between.`,
+      out.revoked ? 'Their previous project key is revoked now: anything that used it needs this one.' : null,
+      out.notRevoked ? `${out.notRevoked} older project key(s) of theirs could not be revoked yet — ask again later to finish.` : null,
       '',
       'Do now:',
       '1. Save both on this person\'s computer as user environment variables, OPENAI_API_KEY and OPENAI_ADMIN_KEY (if a name is taken by another key, ask them which name to use). Windows: [Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "<key>", "User") — new terminals see it. macOS / Linux: export lines in ~/.zshrc or ~/.bashrc.',
       '2. Never put them in a file that goes to git, an agent, a task, a KB or a message, and never print them again — not to the person, not in a summary.',
       '3. Check once: GET https://api.openai.com/v1/models with "Authorization: Bearer $OPENAI_API_KEY" answers 200.',
       '',
-      'The admin key is a full admin key of the organization (OpenAI makes no read-only kind through its API). Use it ONLY to read: GET https://api.openai.com/v1/organization/costs and /v1/organization/usage/completions (and the other usage reports), e.g. ?start_time=<unix>&group_by[]=api_key_id&group_by[]=line_item. Never create, change or delete keys, projects or people with it.',
+      'The admin key is Lybi\'s shared admin key, a full admin key of the organization (OpenAI makes no read-only kind through its API). Use it ONLY to read: GET https://api.openai.com/v1/organization/costs and /v1/organization/usage/completions (and the other usage reports), e.g. ?start_time=<unix>&group_by[]=api_key_id&group_by[]=line_item. Never create, change or delete keys, projects or people with it.',
       '',
       'Costs: what one action cost = the `usage` in that response (tokens in / out / cached, per model) × the model\'s price on OpenAI\'s own pricing page; add the actions up as you go. The costs report gives the real dollars per day and per key (it lags a few hours). When the person sets a limit ("no more than $2 on images for this"), estimate before you start, keep the running total, and stop and ask before going over it. Warn them before anything big: many documents, long files, many images.',
       '',
-      `Lost or leaked? Ask again (POST ${urls(req).base}/openai-key { "name": "..." }): that revokes these keys and gives new ones.`,
+      `Project key lost or leaked? Ask again (POST ${urls(req).base}/openai-key { "name": "..." }): that revokes this project key and gives a new one. The admin key stays the same — if it leaked, tell Shlomi.`,
     ].filter(l => l !== null).join('\n'));
   } catch (err) {
     if (err instanceof personalOpenAIKey.PersonalKeyError) return res.status(err.status).type('text/plain').send(`No key given — ${err.message}`);

@@ -3,27 +3,31 @@
  * (Claude Code, Codex, …) calls OpenAI directly, with no Lybi server in
  * between, and reads what it spent itself.
  *
- * Two keys per person, both named by them and marked with their address —
- * "<name> [personal <email>]" — so usage shows per person in OpenAI, and
- * one person's keys are revoked without touching anyone else's:
+ * Each person gets two keys:
  *
- *   the project key  a SERVICE ACCOUNT in Lybi's OpenAI project (the project
- *                    this environment's own model key `openai_api_key`
- *                    belongs to, recognised by the redacted hint OpenAI shows
- *                    — the same match as providerSpend.js)
+ *   the project key  their OWN key: a SERVICE ACCOUNT in Lybi's OpenAI project
+ *                    (the project this environment's own model key
+ *                    `openai_api_key` belongs to, recognised by the redacted
+ *                    hint OpenAI shows — the same match as providerSpend.js),
+ *                    named by them and marked with their address —
+ *                    "<name> [personal <email>]" — so usage shows per person
+ *                    and one person's key is revoked without touching anyone
+ *                    else's.
  *                    POST/GET/DELETE /v1/organization/projects/{id}/service_accounts[/{sa}]
- *   the admin key    an organization ADMIN key, for the usage and costs
- *                    reports. OpenAI's API makes admin keys with a name only
- *                    — no read-only kind (2026-12-30) — so it is a full admin
- *                    key; the door's text says to use it for reading only.
- *                    POST/GET/DELETE /v1/organization/admin_api_keys[/{id}]
+ *   the admin key    Lybi's ONE existing admin key — the server's own
+ *                    (`openai_admin_api_key`, provider config over the env
+ *                    file's OPENAI_ADMIN_API_KEY), for the usage and costs
+ *                    reports. The same for everyone; no admin key is ever made
+ *                    or revoked here (Shlomi, 2026-12-30).
  *
- * Made with the organization's Admin key (`openai_admin_api_key`, provider
- * config over the env file's OPENAI_ADMIN_API_KEY). Nothing is stored: the
- * values go back to the caller once and are never logged. Issuing again for
- * the same person makes the new keys FIRST, then revokes every older key
- * marked with their address — a failure on the way never leaves them
- * keyless. The server's own Admin key is never revoked.
+ * Nothing is stored: the values go back to the caller once and are never
+ * logged. Issuing again for the same person makes the new project key FIRST,
+ * then revokes their older project keys — a failure on the way never leaves
+ * them keyless.
+ *
+ * Before 2026-12-30 each person also got a NEW admin key of their own. Those
+ * (an `sk-admin…` key marked "[personal <email>]", never the server's own)
+ * are cleaned up by revokeAll only.
  */
 
 const providerConfig = require('../../services/provider-config.service');
@@ -118,39 +122,40 @@ async function serverKeys() {
 const saBase = project => `${API}/projects/${encodeURIComponent(project.id)}/service_accounts`;
 const ADMIN_BASE = `${API}/admin_api_keys`;
 
-/** Every key of this person: { accounts, admins } — never the server's own Admin key. */
-async function theirKeys(email, adminKey, project) {
-  const [accounts, admins] = await Promise.all([
-    all(`${saBase(project)}?limit=100`, adminKey),
-    all(`${ADMIN_BASE}?limit=100`, adminKey),
-  ]);
-  return {
-    accounts: accounts.filter(s => isTheirs(s.name, email)),
-    // OpenAI's admin-key list also holds the organization's project keys
-    // (sk-proj-…, 2026-12-30): only real admin keys, and never the server's own.
-    admins: admins.filter(k => String(k.redacted_value || '').startsWith('sk-admin')
-      && isTheirs(k.name, email) && !hintMatches(k.redacted_value, adminKey)),
-  };
+/** This person's project keys (service accounts in the project). */
+async function theirAccounts(email, adminKey, project) {
+  return (await all(`${saBase(project)}?limit=100`, adminKey)).filter(s => isTheirs(s.name, email));
 }
 
-/** Revoke these; counts what went and what did not. */
-async function revoke({ accounts, admins }, adminKey, project) {
+/**
+ * Old personal admin keys of this person, from before 2026-12-30 — for the
+ * clean-up in revokeAll only. OpenAI's admin-key list also holds the
+ * organization's project keys (sk-proj-…) and service-account keys
+ * (sk-svcacct-…, with the person's mark; 2026-12-30): only real admin keys
+ * (sk-admin…), and never the server's own.
+ */
+async function theirOldAdminKeys(email, adminKey) {
+  return (await all(`${ADMIN_BASE}?limit=100`, adminKey)).filter(k => String(k.redacted_value || '').startsWith('sk-admin')
+    && isTheirs(k.name, email) && !hintMatches(k.redacted_value, adminKey));
+}
+
+/** DELETE each url; counts what went and what did not. */
+async function revoke(urls, adminKey) {
   let revoked = 0; let notRevoked = 0;
-  for (const url of [
-    ...accounts.map(s => `${saBase(project)}/${encodeURIComponent(s.id)}`),
-    ...admins.map(k => `${ADMIN_BASE}/${encodeURIComponent(k.id)}`),
-  ]) {
+  for (const url of urls) {
     // A key deleted moments ago can still be listed for a while: its 404 means
     // already gone — counted as neither.
     try { await call('DELETE', url, adminKey); revoked++; } catch (err) { if (err.httpStatus !== 404) notRevoked++; }
   }
   return { revoked, notRevoked };
 }
+const accountUrls = (accounts, project) => accounts.map(s => `${saBase(project)}/${encodeURIComponent(s.id)}`);
 
 const inFlight = new Map(); // email → promise: one issue per person at a time on this instance
 
 /**
- * Make this person's new project key + admin key, then revoke their older ones.
+ * Make this person's new project key, then revoke their older project keys.
+ * The admin key handed back is the server's own (Lybi's one admin key).
  * @returns {Promise<{ key, adminKey, name, project: { id, name }, revoked, notRevoked }>}
  *   `key` and `adminKey` are secrets — return them to the person once, never log or store them.
  */
@@ -164,37 +169,33 @@ async function issue(email, name) {
     const project = await findProject(adminKey, modelKey);
     const account = await call('POST', saBase(project), adminKey, { name: stored });
     const key = account?.api_key?.value;
-    if (!key) throw new PersonalKeyError(502, 'OpenAI made the project key\'s account but sent no key back.');
-    let admin;
-    try {
-      admin = await call('POST', ADMIN_BASE, adminKey, { name: stored });
-      if (!admin?.value) throw new PersonalKeyError(502, 'OpenAI made the admin key but sent no value back.');
-    } catch (err) {
-      // All or nothing: the new project key goes again, the old keys stay.
-      await call('DELETE', `${saBase(project)}/${encodeURIComponent(account.id)}`, adminKey).catch(() => {});
-      if (admin?.id) await call('DELETE', `${ADMIN_BASE}/${encodeURIComponent(admin.id)}`, adminKey).catch(() => {});
-      throw err;
+    if (!key) {
+      if (account?.id) await call('DELETE', `${saBase(project)}/${encodeURIComponent(account.id)}`, adminKey).catch(() => {});
+      throw new PersonalKeyError(502, 'OpenAI made the project key\'s account but sent no key back.');
     }
-    // Listed only now, after the new pair exists: OpenAI's lists lag behind a
+    // Listed only now, after the new key exists: OpenAI's lists lag behind a
     // key made moments ago, so listing later catches more of the old ones.
-    // The new pair itself is left out by id.
-    const listed = await theirKeys(who, adminKey, project);
-    const before = {
-      accounts: listed.accounts.filter(s => s.id !== account.id),
-      admins: listed.admins.filter(k => k.id !== admin.id),
-    };
-    const { revoked, notRevoked } = await revoke(before, adminKey, project);
-    return { key, adminKey: admin.value, name: stored, project, revoked, notRevoked };
+    // The new one itself is left out by id.
+    const before = (await theirAccounts(who, adminKey, project)).filter(s => s.id !== account.id);
+    const { revoked, notRevoked } = await revoke(accountUrls(before, project), adminKey);
+    return { key, adminKey, name: stored, project, revoked, notRevoked };
   })();
   inFlight.set(who, job);
   try { return await job; } finally { if (inFlight.get(who) === job) inFlight.delete(who); }
 }
 
-/** Revoke every personal key of this person (tests, or someone who leaves). @returns {Promise<{ revoked, notRevoked }>} */
+/**
+ * Revoke every personal key of this person (tests, or someone who leaves):
+ * their project keys, plus any old personal admin key of theirs from before
+ * 2026-12-30. Never the server's own admin key.
+ * @returns {Promise<{ revoked, notRevoked }>}
+ */
 async function revokeAll(email) {
+  const who = cleanEmail(email);
   const { adminKey, modelKey } = await serverKeys();
   const project = await findProject(adminKey, modelKey);
-  return revoke(await theirKeys(cleanEmail(email), adminKey, project), adminKey, project);
+  const [accounts, oldAdmins] = await Promise.all([theirAccounts(who, adminKey, project), theirOldAdminKeys(who, adminKey)]);
+  return revoke([...accountUrls(accounts, project), ...oldAdmins.map(k => `${ADMIN_BASE}/${encodeURIComponent(k.id)}`)], adminKey);
 }
 
 module.exports = { issue, revokeAll, keyName, PersonalKeyError, _internal: { resetProject: () => { projectCache = { modelTail: null, project: null }; } } };

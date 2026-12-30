@@ -3846,19 +3846,24 @@ with no Lybi server in between, and read what they spent.
   every-agent manager (`manage_access`, `agent_id` NULL), the same check as
   data retention and the error center. No link, or anyone else: 403, OpenAI is
   never called.
-- **What they get, once.** Two keys, both named `<name> [personal <email>]`:
-  a **project key** (a service account in the OpenAI project this
-  environment's own `OPENAI_API_KEY` belongs to, found by its redacted hint)
-  and an **organization admin key** for the usage and costs reports. OpenAI's
-  API makes admin keys with a name only — no read-only kind — so it is a full
-  admin key, owned by the owner of the server's Admin key; the text says to use
-  it only to read. Made with the server's `OPENAI_ADMIN_API_KEY`. Nothing is
-  stored; the answer is `Cache-Control: no-store`.
-- **Again.** A new call makes the new keys first, then revokes every older key
-  marked with that address (a failure on the admin key undoes the new project
-  key; the old keys stay). The server's own Admin key is never revoked, and
-  the project keys that OpenAI's admin-key list also returns (`sk-proj-…`) are
-  never touched through it.
+- **What they get, once.** Two keys:
+  their own **project key** (a service account in the OpenAI project this
+  environment's own `OPENAI_API_KEY` belongs to, found by its redacted hint),
+  named `<name> [personal <email>]`, made with the server's
+  `OPENAI_ADMIN_API_KEY`; and **Lybi's one shared admin key** — that same
+  server `OPENAI_ADMIN_API_KEY`, returned as `OPENAI_ADMIN_KEY` — for the usage
+  and costs reports. It is the same for everyone and is never revoked by this
+  door. OpenAI has no read-only admin key, so it is a full admin key; the text
+  says to use it only to read. Nothing is stored; the answer is
+  `Cache-Control: no-store`.
+- **No admin key per person (Shlomi, 2026-12-30).** Until then each call also
+  made a new organization admin key for the person. No admin key is made or
+  revoked any more. `revokeAll` (tests, someone who leaves) still cleans up
+  any old personal admin key — `sk-admin…` marked `[personal <email>]`, never
+  the server's own, never a `sk-proj-…` entry of OpenAI's admin-key list.
+- **Again.** A new call makes the new project key first, then revokes only
+  that address's older project keys (a failure leaves the old one in place).
 - **Proof.** `node scripts/test-personal-openai-key.js` (offline, a fake
-  OpenAI) and `--live` (real OpenAI with staging's keys: both keys made and
-  used, issued again, revoked, nothing left).
+  OpenAI) and `--live` (real OpenAI with staging's keys: a project key made
+  and used, the admin key is the server's and reads costs, issued again, the
+  old project key stops, revoked, nothing left).
