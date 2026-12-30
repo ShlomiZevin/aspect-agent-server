@@ -3877,7 +3877,7 @@ with no Lybi server in between, and read what they spent.
 - **Period.** The error center reads היום · השבוע · החודש (this calendar month, the default) · a
   range of up to 92 days, in Israel days. One place counts periods: `customerProblems.periodOf`
   (`month` is new there; only the error center offers it). The period and the view are in the address.
-- **Kept 93 days** (`errorCenter.KEEP_DAYS`), so the longest range is whole. Rows from before this
+- **Kept 93 days in a Lybi environment** (`errorCenter.KEEP_DAYS`; 30 elsewhere), so the longest range is whole. Rows from before this
   change were already deleted at 30 days, so longer ranges fill up from its deploy on.
   Admin → Errors keeps reading 30 days (`ADMIN_DAYS`).
 - **"אין תשובה"** — the first row: a customer left without an answer with no error recorded. The

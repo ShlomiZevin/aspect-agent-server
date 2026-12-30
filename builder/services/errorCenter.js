@@ -47,7 +47,7 @@ const redact = require('../../access/redact');
 const registry = require('./errorRegistry');
 
 /** How long a row is kept: the longest period the error center offers (customerProblems.MAX_RANGE_DAYS), in whole days. */
-const KEEP_DAYS = 93;
+const KEEP_DAYS = process.env.BI_DATA === 'off' ? 93 : 30; // off = a Lybi environment (services/biData.js); elsewhere a month, as before
 /** What Admin → Errors (and the MCP's /agents/<slug>/errors) reads. */
 const ADMIN_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
