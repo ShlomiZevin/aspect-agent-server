@@ -227,17 +227,29 @@ async function main() {
       && fake.admins.some(k => k.id === 'ak_hila') && fake.admins.some(k => k.id === 'ak_server') && fake.admins.some(k => k.id === 'key_projlike'));
     check('the project is looked up once per process', !fake.calls.includes('GET /v1/organization/projects'));
 
+    section('C2. a script asks for JSON');
+    {
+      const jr = await realFetch(`${base}/openai-key`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ name: 'Boss' }) });
+      const jt = await jr.text();
+      let j = null; try { j = JSON.parse(jt); } catch {}
+      if (j) seen.push(j.OPENAI_API_KEY);
+      check('Accept: application/json → 200 JSON with both keys by name, no-store', jr.status === 200 && /application\/json/.test(jr.headers.get('content-type') || '') && /no-store/.test(jr.headers.get('cache-control') || '')
+        && !!j && /^sk-svcacct/.test(j.OPENAI_API_KEY || '') && j.OPENAI_ADMIN_KEY === SERVER_ADMIN && j.project === 'Lybi' && j.previousProjectKeyRevoked === true && /only to read/.test(j.doNow || ''), jt.slice(0, 200));
+      check('the entry page says the answer is plain text and how to get JSON', /Accept: application\/json/.test(doc));
+    }
+
     section('D. failures');
+    const curSa = theirs(fake.sa.proj_lybi, 'boss@lybi.ai')[0];
     fake.refuseSa = true;
     const saBefore = fake.sa.proj_lybi.length;
     r = await post({ name: 'Boss' });
     check('OpenAI refuses the project key → 502 with its reason, no key in the answer (not even the admin key)', r.status === 502 && /service accounts are off/.test(r.text) && !/sk-/.test(r.text), r.text);
-    check('…the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === 'sa_new_2'));
+    check('…the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === curSa));
     fake.refuseSa = false;
     fake.noKeyBack = true;
     r = await post({ name: 'Boss' });
     check('OpenAI makes the account but sends no key → 502, no key in the answer', r.status === 502 && /sent no key back/.test(r.text) && !/sk-/.test(r.text), r.text);
-    check('…that empty account is deleted again, the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === 'sa_new_2'));
+    check('…that empty account is deleted again, the current project key stays', fake.sa.proj_lybi.length === saBefore && fake.sa.proj_lybi.some(s => s.id === curSa));
     fake.noKeyBack = false;
     setKeys('', MODEL_KEY);
     r = await post({ name: 'Boss' });

@@ -1424,6 +1424,11 @@ ask, or when they want you to work with OpenAI and have no key yet.
 |---|---|
 | Get their keys (asking again revokes their previous project key and gives a new one) | \`POST ${base}/openai-key { "name": "<what to call the key>" }\` |
 
+The answer is plain text, each key on its own line under its name. Calling
+from a script? Send \`Accept: application/json\` and the same answer comes as
+JSON: \`OPENAI_API_KEY\`, \`OPENAI_ADMIN_KEY\`, \`keyName\`, \`project\`.
+The keys are shown once: read them from that one answer.
+
 \`name\` is what their project key is called in OpenAI (e.g. their name).
 If you do not know what to call it, ask the person first. Each person has
 a project key of their own: their usage shows under that name and theirs
@@ -4498,6 +4503,20 @@ router.post('/openai-key', async (req, res) => {
     }
     const out = await personalOpenAIKey.issue(owner.email, (req.body || {}).name);
     res.set('Cache-Control', 'no-store');
+    // A script reading the answer (Codex calling with fetch) asks for JSON;
+    // an assistant reading it as a page gets the text below.
+    if (/application\/json/i.test(req.get('accept') || '')) {
+      return res.json({
+        email: owner.email,
+        OPENAI_API_KEY: out.key,
+        OPENAI_ADMIN_KEY: out.adminKey,
+        keyName: out.name,
+        project: out.project.name,
+        previousProjectKeyRevoked: !!out.revoked,
+        olderKeysNotRevokedYet: out.notRevoked || 0,
+        doNow: 'Save both as user environment variables OPENAI_API_KEY and OPENAI_ADMIN_KEY on this person\'s computer; never put them in git, a task, a KB or a message, and never print them again. The admin key is Lybi\'s shared admin key: use it only to read usage and costs. Shown this once; asking again revokes this project key and gives a new one.',
+      });
+    }
     sendText(res, [
       `# Personal OpenAI keys — ${owner.email}`,
       '',
