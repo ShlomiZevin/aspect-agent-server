@@ -156,6 +156,13 @@ Agent tool.
 Use common sense on the size: the longer, riskier and more "owning" the work, the
 further down this list it goes.
 
+**No branches, no worktrees for building** (Shlomi, 2026-12-30: "branches are an
+introduction to trouble"). We work serially, one task after another, so every worker
+builds on `master` in the main folder of each repo. Spawn workers without
+`isolation: "worktree"`, and tell them in the brief to commit on master and not to
+create branches. The only extra copy allowed is a throwaway clean copy for deploying
+(section 12, step 6), removed right after the deploy.
+
 **Opening a visible session** (Claude Code docs, checked 2026-11-18; the local route still needs a real test):
 
 - **Cloud session, which works today:** push first, then `claude --cloud "<full brief>"`. It clones the pushed
