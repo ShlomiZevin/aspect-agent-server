@@ -65,6 +65,9 @@
  *          'nothing_chosen' | 'bad_change', 403 'own_switch', 404 'not_in_team',
  *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
  *          (builder/services/manageTeam.js)
+ *   GET    /api/manage/agents-overview           the "סוכנים" page (#1118): every agent — published version and
+ *                                                when, WhatsApp numbers, demo users, other channels, last
+ *                                                conversation; every-agent grant only (agentsOverview.js)
  *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
  *                                                where it shows, its alert setting, how often it happened;
  *                                                the failures by add-on and by trigger + stage, and
@@ -110,6 +113,7 @@ const fieldSetup = require('../services/fieldSetup');
 const manageTeam = require('../services/manageTeam');
 const errorAlertSettings = require('../services/errorAlertSettings');
 const errorCenterOverview = require('../services/errorCenterOverview');
+const agentsOverview = require('../services/agentsOverview');
 const { safeError } = require('../../services/safeError');
 const access = require('../../access');
 const people = require('../../access/people');
@@ -470,6 +474,15 @@ function errorPeriodOf(req) {
   const { range } = req.query;
   return req.query.from || req.query.to || range === 'today' || range === 'week' ? periodOf(req) : { range: 'month' };
 }
+
+router.get('/agents-overview', requireAll, async (_req, res) => {
+  try {
+    res.json(await agentsOverview.overview());
+  } catch (err) {
+    console.error('[manage] agents overview failed:', err.message);
+    res.status(500).json({ error: 'Could not read the agents' });
+  }
+});
 
 router.get('/error-center', requireAll, async (req, res) => {
   try {

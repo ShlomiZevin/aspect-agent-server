@@ -3895,3 +3895,25 @@ with no Lybi server in between, and read what they spent.
 - **API:** `GET /api/manage/error-center`, `…/kinds/:kind/cases` (`no_reply` too), `…/addon-cases?agent=&addon=`,
   `…/trigger-cases?agent=&trigger=&stage=`, all with `?range=` or `?from=&to=`. **MCP:** the same under
   `/builder/mcp/error-center`. Tests: `test-error-registry.js` (section F), `test-customer-problems.js`.
+
+### 91. The management center after Noa's review, step 2 — the agents page (board #1118)
+
+- **The page "סוכנים" — `/lybi/manage/all/agents`** (`allOnly`, every-agent managers;
+  `src/manage/pages/AgentsPage/`). One row per agent: name + open in the Builder; the published
+  version, when, and "יש שינויים שטרם פורסמו"; its WhatsApp numbers; how many demo users (a click opens
+  them with their sign-in links); other channels; the last conversation and its channel. Search by
+  name or phone number (the agent's numbers and the phones routed to it; 05… = +972 5…); filters by
+  published, WhatsApp and demo users. Archived and test agents are left out, as in the center's agent list.
+- **Read:** `builder/services/agentsOverview.js` — each part from the service that owns it (numbers.js,
+  phones.js, manageUsers, conversationChannel, voiceChannel/config). A part that fails is null.
+- **When it was published:** `builder_agent_publishes` (migration 091,
+  `run-091-builder-publishes.js --env staging`), one row per Publish of the agent, written by
+  `PUT /api/builder/agents/:id/published` (`agentPublishes.js`). The date is matched to the version, so a pointer
+  moved in another way (an agent copy) reads "מועד הפרסום לא ידוע", never a wrong date. The migration dates what is
+  published now from the Builder's write log.
+- **Changes not published:** the active version of the agent, or of one of its published crews, has a
+  higher number than the published one.
+- **Channels "connected in practice":** site chat = customers have talked to it there (every agent has
+  a chat address); voice = a voice page of this environment speaks with it.
+- **API:** `GET /api/manage/agents-overview`. **MCP:** `GET /builder/mcp/agents-overview`.
+  **Test:** `node scripts/test-agents-overview.js` (offline, PGlite).

@@ -82,6 +82,7 @@ const fieldSetup = require('../services/fieldSetup');
 const dataRetention = require('../services/dataRetention');
 const errorAlertSettings = require('../services/errorAlertSettings');
 const errorCenterOverview = require('../services/errorCenterOverview');
+const agentsOverview = require('../services/agentsOverview');
 const personalOpenAIKey = require('../services/personalOpenAIKey');
 const { safeError } = require('../../services/safeError');
 const protectionEvents = require('../services/protectionEvents');
@@ -383,6 +384,7 @@ saved for the others unless the person passes it on.
 | What | URL |
 |---|---|
 | Every agent — names and slugs | \`${base}/agents\` |
+| **Every agent's state on one page** — which version is published and when, changes not published yet, its WhatsApp numbers (default, or routed to certain people), how many demo users, other connected channels, the last conversation and its channel | \`${base}/agents-overview\` |
 | One agent, full body and crews | \`${base}/agents/<slug>\` |
 | Its recent conversations, newest activity first, each with its channel (WhatsApp, the customer chat on the site, voice, the Builder chat, a simulation) | \`${base}/agents/<slug>/conversations\` — optional \`?channel=whatsapp\` (or \`web\`, \`voice\`, \`builder\`, \`simulation\`), \`&limit=30\` |
 | A transcript, with what each addon did per turn — on WhatsApp each reply also says where it got to (sent / delivered / read / failed, with Meta's reason) | \`${base}/conversations/<id>\` |
@@ -4394,6 +4396,36 @@ router.post('/retention/run', async (req, res) => {
 // ─── The error center (#1046) — every kind, and who gets the email ──
 // builder/services/errorCenterOverview.js (registry + settings + counts) —
 // the same read as the management center's "מרכז התקלות" page.
+
+// Every agent on one page (#1118) — the management center's "סוכנים" page.
+router.get('/agents-overview', async (req, res) => {
+  try {
+    const { base, origin } = urls(req);
+    const { agents, checkedAt } = await agentsOverview.overview();
+    const env = environments.currentEnvironment(origin);
+    const app = env ? env.app : '<the Lybi site>';
+    const day = iso => `${iso.replace('T', ' ').slice(0, 16)} UTC`;
+    const wa = n => `${n.phone || n.phoneNumberId} (${[n.isDefault && 'default agent of the number', n.routedPhones.length && `routed for ${n.routedPhones.length} phone(s): ${n.routedPhones.join(', ')}`].filter(Boolean).join('; ')})`;
+    sendText(res, [
+      '# Every agent of this environment',
+      `${agents.length} agent(s), as of ${checkedAt}. Archived agents and test agents (${base}/test-domains) are left out. The same list as the management center's page: ${app}/lybi/manage/all/agents`,
+      '',
+      ...agents.flatMap(a => [
+        `## ${a.name} — \`${a.slug}\``,
+        `- Published: ${!a.published ? 'no' : `v${a.published.version}, ${a.published.at ? day(a.published.at) : 'date unknown (before dates were kept)'}${a.unpublishedChanges ? ' · the active version is newer: there are changes not published yet' : ''}`}`,
+        `- WhatsApp: ${!a.whatsapp ? 'could not be read' : a.whatsapp.length ? a.whatsapp.map(wa).join(' · ') : 'not connected'}`,
+        `- Demo users: ${a.demoUsers == null ? 'could not be read' : a.demoUsers ? `${a.demoUsers} — who they are: ${base}/agents/${a.slug}/users ; each signs in with their own name and phone at ${app}/${a.slug}/go` : 'none'}`,
+        `- Other channels: ${!a.channels ? 'could not be read' : a.channels.map(c => (c === 'web' ? 'site chat' : 'voice')).join(', ') || 'none'}`,
+        `- Last customer conversation: ${a.lastConversation ? `${day(a.lastConversation.at)} (${a.lastConversation.channel})` : a.channels ? 'none' : 'could not be read'}`,
+        `- Builder: ${app}/${a.slug}/builder`,
+        '',
+      ]),
+    ].join('\n'));
+  } catch (err) {
+    console.error('[builder-mcp] agents overview failed:', safeError(err));
+    res.status(500).type('text/plain').send('Could not read the agents.');
+  }
+});
 
 /** The period of an error-center read (#1118): ?range=today|week|month (the default), or ?from=&to=. */
 function errorPeriod(req) {

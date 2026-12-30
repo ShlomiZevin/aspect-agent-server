@@ -11,6 +11,7 @@
 
 const express = require('express');
 const projects = require('../services/builderProjects');
+const agentPublishes = require('../services/agentPublishes');
 
 const router = express.Router();
 
@@ -270,6 +271,7 @@ router.put('/agents/:agentId/published', async (req, res) => {
     const { agentId } = req.params;
     const { versionId = null } = req.body || {};
     await projects.setAgentPublished({ agentId, versionId });
+    await agentPublishes.record({ agentId, versionId }); // when — the management center's agents page (#1118)
     res.json({ ok: true });
   } catch (err) {
     console.error('[builder] PUT agent published failed:', err);
