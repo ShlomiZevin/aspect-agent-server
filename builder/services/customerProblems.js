@@ -92,7 +92,7 @@ const SLOW_REPEAT_PER_DAY = 3;
 const MAX_PROBLEMS = 200;
 const LAST_MESSAGE_CHARS = 280;
 const TZ = 'Asia/Jerusalem';
-const RANGES = ['today', 'week', 'custom'];
+const RANGES = ['today', 'week', 'month', 'custom'];
 /** A custom period: at most this many days (inclusive). */
 const MAX_RANGE_DAYS = 92;
 /** The conversations list: at most this many rows (problems always included). */
@@ -238,7 +238,8 @@ const partOf = r => {
   const name = r.addon_label || r.trigger_name;
   return name ? isolate(String(name).trim()) : (AREA_PARTS[r.area] || PART_FALLBACK);
 };
-const reasonOf = r => REASONS_BY_CODE[r.error_code] || REASONS_BY_KIND[r.kind] || REASON_FALLBACK;
+/** `code` = the report point, when the row carries it (the error center's reads, #1118). */
+const reasonOf = r => REASONS_BY_CODE[r.error_code] || REASONS_BY_CODE[r.code] || REASONS_BY_KIND[r.kind] || REASON_FALLBACK;
 const moreParts = n => (n === 1 ? ' (ועוד חלק אחד)' : ` (ועוד ${n} חלקים)`);
 
 const named = r => !!(r.addon_label || r.trigger_name);
@@ -335,6 +336,8 @@ function checkCustomDays(from, to) {
  * `extract(dow)` is 0 on Sunday … 6 on Saturday, of the Israel day.
  */
 const ISRAEL_DAY_SQL = `date_trunc('day', now() AT TIME ZONE '${TZ}')`;
+/** "This month" (#1118, the error center): the calendar month so far, from the 1st 00:00 Israel time. */
+const MONTH_START_SQL = `(date_trunc('month', now() AT TIME ZONE '${TZ}') AT TIME ZONE '${TZ}')`;
 const WEEK_START_SQL = `((${ISRAEL_DAY_SQL} - make_interval(days => extract(dow FROM now() AT TIME ZONE '${TZ}')::int)) AT TIME ZONE '${TZ}')`;
 
 /**
@@ -346,6 +349,7 @@ async function bounds(fromDay = null, toDay = null) {
   const { rows } = await db.query(
     `SELECT (${ISRAEL_DAY_SQL} AT TIME ZONE '${TZ}') AS today,
             ${WEEK_START_SQL} AS week,
+            ${MONTH_START_SQL} AS month,
             ((${ISRAEL_DAY_SQL} + interval '1 day') AT TIME ZONE '${TZ}') AS tomorrow,
             to_char(now() AT TIME ZONE '${TZ}', 'YYYY-MM-DD') AS today_day,
             ($1::date::timestamp AT TIME ZONE '${TZ}') AS custom_from,
@@ -355,7 +359,7 @@ async function bounds(fromDay = null, toDay = null) {
   );
   const r = rows[0];
   return {
-    today: new Date(r.today), week: new Date(r.week), tomorrow: new Date(r.tomorrow), now: new Date(r.now),
+    today: new Date(r.today), week: new Date(r.week), month: new Date(r.month), tomorrow: new Date(r.tomorrow), now: new Date(r.now),
     todayDay: r.today_day,
     customFrom: r.custom_from ? new Date(r.custom_from) : null,
     customTo: r.custom_to ? new Date(r.custom_to) : null,
@@ -605,12 +609,12 @@ async function customerInfo(conversationIds) {
 async function periodOf({ range = 'today', from: fromDay = null, to: toDay = null } = {}) {
   const custom = !!(fromDay || toDay);
   if (custom) checkCustomDays(fromDay, toDay);
-  const r = custom ? 'custom' : (range === 'week' ? 'week' : 'today');
+  const r = custom ? 'custom' : (range === 'week' || range === 'month' ? range : 'today');
   const b = await bounds(custom ? fromDay : null, custom ? toDay : null);
   if (custom && toDay > b.todayDay) throw new BadRangeError('to is after today');
   return {
     r, b,
-    from: r === 'custom' ? b.customFrom : r === 'today' ? b.today : b.week,
+    from: r === 'custom' ? b.customFrom : b[r],
     to: r === 'custom' ? b.customTo : b.tomorrow,
     fromDay: custom ? fromDay : null,
     toDay: custom ? toDay : null,
@@ -630,7 +634,7 @@ const ISRAEL_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numer
 async function periodDays(q = {}) {
   const p = await periodOf(q);
   if (p.r === 'custom') return { from: p.fromDay, to: p.toDay };
-  return { from: p.r === 'week' ? ISRAEL_DAY.format(p.from) : p.b.todayDay, to: p.b.todayDay };
+  return { from: p.r === 'today' ? p.b.todayDay : ISRAEL_DAY.format(p.from), to: p.b.todayDay };
 }
 
 /** The period's own fields, the same on every read. */
@@ -746,6 +750,19 @@ async function readProblems(slug, p, conversationId = null) {
     .filter(x => { const t = new Date(x.at).getTime(); return t >= p.from.getTime() && t < p.to.getTime(); })
     .slice(0, MAX_PROBLEMS);
   return { all, inRange, names, nameOf };
+}
+
+/**
+ * The customers left without an answer in a period (#1118, the error
+ * center): the "no reply" rows of the problems page, every agent, newest first.
+ * @param {object} p  periodOf()'s answer
+ */
+async function listNoReplies(p) {
+  const { all } = await readProblems(null, p);
+  return all.filter(x => {
+    const t = new Date(x.at).getTime();
+    return x.type === 'no_reply' && t >= p.from.getTime() && t < p.to.getTime();
+  });
 }
 
 /** The row a problem belongs to on the conversations page: its conversation, or itself. */
@@ -967,8 +984,8 @@ function buildConversations(convRows, problems, nameOf) {
 }
 
 module.exports = {
-  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, explanationOf, periodDays, BadRangeError,
+  listProblems, listConversations, problemsOfConversation, agentExists, plainWords, detailOf, reasonOf, explanationOf, periodOf, periodFields, periodDays, listNoReplies, BadRangeError,
   ACTIONS, OUTCOMES, KINDS, FALLBACK, SPECIAL, RANGES, NO_REPLY_MINUTES, SLOW_REPLY_MS, SLOW_REPEAT_PER_DAY,
   MAX_RANGE_DAYS, MAX_CONVERSATIONS, REASONS_BY_CODE, REASONS_BY_KIND,
-  _internal: { groupErrors, buildConversations, realAgentsOnly, ISRAEL_DAY_SQL, WEEK_START_SQL, TZ },
+  _internal: { groupErrors, buildConversations, realAgentsOnly, ISRAEL_DAY_SQL, WEEK_START_SQL, MONTH_START_SQL, TZ },
 };

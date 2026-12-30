@@ -266,8 +266,8 @@ function check(name, cond, extra = '') {
     if (!PGlite) console.log('SKIP  the week on a real Postgres — PGlite not found (PGLITE_PATH)');
     else {
       const lite = new PGlite();
-      const at = async t => {
-        const sql = cp._internal.WEEK_START_SQL.split('now()').join(`'${t}'::timestamptz`);
+      const at = async (t, start = cp._internal.WEEK_START_SQL) => {
+        const sql = start.split('now()').join(`'${t}'::timestamptz`);
         return new Date((await lite.query(`SELECT ${sql} AS w`)).rows[0].w).toISOString();
       };
       // Israel is UTC+2 in winter, UTC+3 in summer.
@@ -276,6 +276,11 @@ function check(name, cond, extra = '') {
       check('Sunday 00:30 Israel (Saturday in UTC) starts a new week', (await at('2026-12-26T22:30:00Z')) === '2026-12-26T22:00:00.000Z');
       check('Sunday noon → that same Sunday', (await at('2026-12-20T10:00:00Z')) === '2026-12-19T22:00:00.000Z');
       check('summer time: a Wednesday in July → Sunday 00:00 at UTC+3', (await at('2026-07-15T09:00:00Z')) === '2026-07-11T21:00:00.000Z');
+
+      const month = t => at(t, cp._internal.MONTH_START_SQL);
+      check('#1118: this month = since the 1st, 00:00 Israel (winter)', (await month('2026-12-25T07:00:00Z')) === '2026-11-30T22:00:00.000Z');
+      check('…the 1st at 00:30 Israel (still the 30th in UTC) starts a new month', (await month('2026-11-30T22:30:00Z')) === '2026-11-30T22:00:00.000Z');
+      check('…across the clock change: 30 October → 1 October at UTC+3', (await month('2026-10-30T10:00:00Z')) === '2026-09-30T21:00:00.000Z');
 
       // Test domains on the real SQL: migration 084 (twice), then the folder chain.
       const mig = fs.readFileSync(path.join(__dirname, '..', 'db', 'migrations', '084_test_domains.sql'), 'utf8');

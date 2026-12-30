@@ -1775,7 +1775,8 @@ and the `load tests` / `errors` sections of `scripts/test-builder-mcp.js`.
 - **Grouping:** `fingerprint` = area + kind + code + the message with numbers
   and ids blanked (+ `group`: the add-on instance, the model id, the trigger).
   Groups are computed at read time. Tables: `error_events` (migration 063,
-  pruned after 30 days by the service itself) and `error_groups` (064 —
+  pruned after 93 days by the service itself since #1118 — Admin → Errors still
+  reads the last 30) and `error_groups` (064 —
   status + note + last alert). Status: new → looking → handled / ignored; a
   handled group whose errors come back reads **new, reopened** ("Back").
 - **Every kind is written once in `builder/services/errorRegistry.js` (§78)** — names, severity, retry, the customer's sentence; who gets the email is a setting per kind (§78).
@@ -3342,7 +3343,7 @@ that shows or alerts on errors is built from it.
   managers; `src/manage/pages/ErrorCenterPage/`). One row per kind: Hebrew name + line,
   severity chip (the tests severity in the tooltip), where it shows (Admin · the customer
   problems page — its two sentences in the tooltip · what the customer sees · retried),
-  the 30-day count (by source in the tooltip), and the email setting ("ברירת מחדל" or who
+  the count in the chosen period (#1118, §90; by source in the tooltip), and the email setting ("ברירת מחדל" or who
   changed it). "עריכה" opens a window: addresses + "לשלוח מייל" (from which severity), a live
   line "יישלח מייל: בשיחה עם לקוח כן/לא · בבילדר ובסימולציות כן/לא", and back to the default.
   The management center's existing look; no design round.
@@ -3350,7 +3351,7 @@ that shows or alerts on errors is built from it.
   `{ recipients?, minSeverity? }`, `DELETE …/kinds/:kind` (back to the default) — every-agent
   grant only (403 `not_all`); refusals 400 `unknown_kind | bad_severity | bad_recipients |
   empty_setting`. Read: `builder/services/errorCenterOverview.js` (registry + settings +
-  30-day counts from `error_events`; a failed count leaves `counts: null`).
+  the period's counts from `error_events`; a failed count leaves `counts: null`).
 - **MCP:** `GET /builder/mcp/error-center` (every kind in words: severity, setting, count,
   where it shows) and `POST /builder/mcp/error-center/kinds/<kind>` `{ recipients?, minSeverity? }`
   or `{ reset: true }` — writes only through a personal link of an every-agent manager
@@ -3615,12 +3616,12 @@ Noa's asks from #1052–#1054 (her table, #1063).
   stopped / when the answer began and when it was whole).
 - **The error center: a kind opens its cases.** On "מרכז התקלות" the kind's
   name or count opens a window (`KindCasesModal`): every time it happened in
-  the last 30 days, newest first (at most 100, the total says how many):
+  the page's period (§90; the last 30 days before it), newest first (at most 100, the total says how many):
   when, agent, where (real customer / test conversation / the Builder's test
   chat / a simulation), which part and why (`customerProblems.detailOf`, the
   same line as the problems page), the handling status, and the conversation
   (a customer one opens in the conversation window, a Builder one in the
-  Builder). `errorCenter.listKindCases` → `errorCenterOverview.kindCases`;
+  Builder). `errorCenter.listCases` → `errorCenterOverview.kindCases`;
   `GET /api/manage/error-center/kinds/:kind/cases` (every-agent grant only);
   MCP `GET /error-center/kinds/<kind>/cases`.
 - **Batteries:** `test-customer-problems.js` (the week on PGlite, the test
@@ -3867,3 +3868,30 @@ with no Lybi server in between, and read what they spent.
   OpenAI) and `--live` (real OpenAI with staging's keys: a project key made
   and used, the admin key is the server's and reads costs, issued again, the
   old project key stops, revoked, nothing left).
+
+### 90. The management center after Noa's review, step 1 — the menu and the error center (board #1118)
+
+- **Menu.** "שיחות" comes before "תקלות בשיחות"; "הגדרת שדות" is out of the menu — field
+  setup is managed in the Builder for now (#1063). Its screen files, API and MCP stay. The page a
+  person lands on is fixed in `src/manage/pages.ts` (`LANDING_PATH`), not "the first in the menu".
+- **Period.** The error center reads היום · השבוע · החודש (this calendar month, the default) · a
+  range of up to 92 days, in Israel days. One place counts periods: `customerProblems.periodOf`
+  (`month` is new there; only the error center offers it). The period and the view are in the address.
+- **Kept 93 days** (`errorCenter.KEEP_DAYS`), so the longest range is whole. Rows from before this
+  change were already deleted at 30 days, so longer ranges fill up from its deploy on.
+  Admin → Errors keeps reading 30 days (`ADMIN_DAYS`).
+- **"אין תשובה"** — the first row: a customer left without an answer with no error recorded. The
+  same rows as "תקלות בשיחות" (`customerProblems.listNoReplies`): computed when read, test agents left
+  out, only a conversation whose LAST customer message has no answer. No severity, email or handling.
+- **By add-on** — the add-on's name, the agent, the reason (the problems page's words), from
+  `error_events.detail.addon`. **By trigger** — the trigger, the agent and the stage it failed in:
+  איתור (`trigger_find_due`) · שליחה (`whatsapp_trigger_not_sent`, `whatsapp_trigger_failed`; these rows
+  name only the event, so the trigger comes from `trigger_events`) · הפעלה (the rest, its crew's add-ons
+  included). A trigger's name is the one it has now, else the one the error kept.
+- **Not covered:** a trigger that should have run and didn't, with no error — the clock being off or
+  stopped records nothing.
+- **Cases.** A click on any row opens its cases in the period: מתי · איפה · הסוכן · מה השתבש · סטטוס הטיפול ·
+  מה נעשה בפועל (the note kept with the handling decision, else "—").
+- **API:** `GET /api/manage/error-center`, `…/kinds/:kind/cases` (`no_reply` too), `…/addon-cases?agent=&addon=`,
+  `…/trigger-cases?agent=&trigger=&stage=`, all with `?range=` or `?from=&to=`. **MCP:** the same under
+  `/builder/mcp/error-center`. Tests: `test-error-registry.js` (section F), `test-customer-problems.js`.

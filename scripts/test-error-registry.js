@@ -532,6 +532,9 @@ const callMcp = async (method, p, body) => {
   const x = await fetch(`http://127.0.0.1:${doors.mcp.address().port}/builder/mcp${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: x.status, text: await x.text() };
 };
+// The last days, in Israel days: the same on the 1st of a month.
+const dayOf = ago => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(Date.now() - ago * 86400000));
+const RECENT = `from=${dayOf(3)}&to=${dayOf(0)}`;
 const kindIn = (o, id) => o.kinds.find(k => k.id === id);
 
 check('GET /api/errors/registry: every kind, area and code for the Builder\'s labels', async () => {
@@ -620,9 +623,9 @@ check('#1065: a kind\'s cases — newest first, 30 days, agent name, where, the 
       ('a', 8, 'customer', 'turn', 'model_rate_limit', 'r', 'r4', '{}', now() - interval '5 hours');
     INSERT INTO error_groups VALUES ('a', 'r1', 'handled', now() - interval '2 hours', 'fixed the key', 'noa@lybi.ai'),
       ('a', 'r2', 'looking', now() - interval '1 hour', NULL, 'hila@lybi.ai');`);
-  const { status, body } = await callManage('GET', '/error-center/kinds/model_rate_limit/cases');
+  const { status, body } = await callManage('GET', `/error-center/kinds/model_rate_limit/cases?${RECENT}`);
   assert.strictEqual(status, 200);
-  assert.deepStrictEqual([body.kind.id, body.kind.name, body.days, body.total], ['model_rate_limit', registry.KINDS.model_rate_limit.name, errorCenter.KEEP_DAYS, 3]);
+  assert.deepStrictEqual([body.kind.id, body.kind.name, body.range, body.total], ['model_rate_limit', registry.KINDS.model_rate_limit.name, 'custom', 3]);
   const [c1, c2, c3] = body.cases;
   assert.deepStrictEqual(body.cases.map(c => c.conversationId), [7, null, 8]);
   assert.deepStrictEqual([c1.agentName, c1.source, c1.audience, c1.handling.status, c1.handling.note, c1.handling.by], ['Agent A', 'customer', 'real', 'back', 'fixed the key', 'noa@lybi.ai']);
@@ -641,7 +644,7 @@ check('#1065: the cases door — every-agent only, an unknown kind → 400', asy
 });
 
 check('#1065: MCP GET /error-center/kinds/:kind/cases — the same cases in words; the entry page lists it', async () => {
-  const t = await callMcp('GET', '/error-center/kinds/model_rate_limit/cases');
+  const t = await callMcp('GET', `/error-center/kinds/model_rate_limit/cases?${RECENT}`);
   assert.strictEqual(t.status, 200);
   assert.ok(/3 in all/.test(t.text) && /REAL customer/.test(t.text) && /conversation 7/.test(t.text) && /the Builder's test chat/.test(t.text), t.text.slice(0, 500));
   assert.ok(t.text.includes(`${registry.STATUS_NAMES.back.name} (back)`) && /note: fixed the key/.test(t.text));
@@ -666,6 +669,77 @@ check('#1064: MCP GET /test-domains — each domain, test or not, with its agent
   assert.ok(/- Shlomi — id `ws_shlomi` · TEST DOMAIN · 2 agent\(s\): Vertex Lab \(vertex-lab\), zz-test \(zz-test\) · archived/.test(t.text), t.text);
   assert.strictEqual((await callMcp('POST', '/test-domains/ws_bank', { forTests: 'yes' })).status, 400);
   assert.ok((await callMcp('GET', '')).text.includes('/test-domains'));
+});
+
+check('#1118: the period — month by default, today / week, from–to; older than 30 days is there; a bad one → 400', async () => {
+  const read = async q => (await callManage('GET', `/error-center${q}`)).body;
+  assert.deepStrictEqual([(await read('')).range, (await read('?range=today')).range, (await read('?range=week')).range], ['month', 'today', 'week']);
+  const old = await read(`?from=${dayOf(45)}&to=${dayOf(35)}`);
+  assert.deepStrictEqual([old.range, kindIn(old, 'code').counts.total, kindIn(old, 'model_rate_limit').counts.total, kindIn(old, 'model_timeout').counts.total], ['custom', 1, 1, 0]);
+  assert.strictEqual((await callManage('GET', '/error-center?from=2026-02-31&to=2026-03-01')).status, 400);
+  assert.strictEqual((await callMcp('GET', '/error-center?from=nope&to=2026-03-01')).status, 400);
+  assert.ok(/this week/.test((await callMcp('GET', '/error-center?range=week')).text));
+  // A setting is saved on the page's period.
+  const put = await callManage('PUT', `/error-center/kinds/code?${RECENT}`, { minSeverity: 'high' });
+  assert.strictEqual(put.body.range, 'custom');
+  await callManage('DELETE', '/error-center/kinds/code');
+});
+
+check('#1118: by add-on, by trigger and stage, and no reply — counts, names, cases', async () => {
+  await E.lite.exec(`ALTER TABLE builder_agents ADD COLUMN published_version_id varchar(64);
+    INSERT INTO builder_agent_versions VALUES ('va', '{"name":"Agent A","triggers":{"triggers":[{"id":"t1","name":"Come back"},{"id":"t2"}]}}');
+    INSERT INTO builder_agents (id, slug, workspace_id, active_version_id) VALUES ('aga', 'a', 'ws_bank', 'va');
+    CREATE TABLE trigger_events (id text PRIMARY KEY, trigger_id text);
+    INSERT INTO trigger_events VALUES ('te1', 't1');
+    INSERT INTO error_events (agent_slug, conversation_id, source, area, kind, code, message, fingerprint, detail, created_at) VALUES
+      ('a', 7, 'customer', 'addon', 'model_timeout', 'addon_run', 'x', 'k1', '{"addon":{"instanceId":"i1","label":"Old name"}}', now() - interval '5 minutes'),
+      ('a', 7, 'customer', 'addon', 'model_timeout', 'addon_run', 'x', 'k1', '{"addon":{"instanceId":"i1","label":"Thinker"}}', now() - interval '3 minutes'),
+      ('a', 7, 'customer', 'addon', 'code', 'addon_run', 'x', 'k2', '{"addon":{"instanceId":"i1","label":"Thinker"}}', now() - interval '4 minutes'),
+      ('a', NULL, NULL, 'trigger', 'database', 'trigger_find_due', 'x', 'k3', '{"trigger":{"id":"t1","name":"Come back"}}', now() - interval '6 minutes'),
+      ('a', 7, 'customer', 'addon', 'model_timeout', 'addon_run', 'x', 'k4', '{"addon":{"instanceId":"i2","label":"Talker"},"trigger":{"id":"t1","name":"Come back"}}', now() - interval '7 minutes'),
+      ('a', 7, 'customer', 'channel', 'network', 'whatsapp_trigger_failed', 'x', 'k5', '{"triggerEventId":"te1"}', now() - interval '8 minutes'),
+      ('a', 7, 'customer', 'trigger', 'code', 'trigger_fire', 'x', 'k6', '{"trigger":{"id":"t2"}}', now() - interval '9 minutes');
+    INSERT INTO error_groups VALUES ('a', 'k5', 'handled', now(), 'renewed the number', 'noa@lybi.ai');
+    CREATE TABLE agents (id int PRIMARY KEY, url_slug varchar(100));
+    CREATE TABLE users (id int PRIMARY KEY, name text);
+    CREATE TABLE messages (id int PRIMARY KEY, conversation_id int, role varchar(20), content text, metadata jsonb, created_at timestamp DEFAULT now());
+    ALTER TABLE conversations ADD COLUMN kind varchar(20), ADD COLUMN agent_id int, ADD COLUMN user_id int, ADD COLUMN last_user_message_at timestamptz, ADD COLUMN last_message_at timestamptz;
+    INSERT INTO agents VALUES (1, 'a');
+    INSERT INTO conversations VALUES (20, '{"kind":"live","audience":"real"}', 'user', 1, NULL, now() - interval '30 minutes', now()),
+      (21, '{"kind":"live"}', 'user', 1, NULL, now() - interval '30 minutes', now());
+    INSERT INTO messages VALUES (1, 20, 'user', 'hello?', '{}'), (2, 20, 'assistant', '', '{}'), (3, 21, 'user', 'hi', '{}'), (4, 21, 'assistant', 'hi!', '{}');`);
+  const { body } = await callManage('GET', `/error-center?${RECENT}`);
+  assert.deepStrictEqual(body.addons.map(a => [a.instanceId, a.name, a.agentName, a.total]), [['i1', 'Thinker', 'Agent A', 3], ['i2', 'Talker', 'Agent A', 1]]);
+  assert.deepStrictEqual(body.addons[0].reasons.map(r => r.count), [2, 1]);
+  assert.deepStrictEqual(body.triggers.map(t => [t.triggerId, t.name, t.stage.id, t.total]).sort(),
+    [['t1', 'Come back', 'find', 1], ['t1', 'Come back', 'fire', 1], ['t1', 'Come back', 'send', 1], ['t2', null, 'fire', 1]]);
+  assert.deepStrictEqual([body.noReply.id, body.noReply.total], ['no_reply', 1]);
+
+  const addon = (await callManage('GET', `/error-center/addon-cases?agent=a&addon=i1&${RECENT}`)).body;
+  assert.deepStrictEqual([addon.kind.name, addon.total, addon.cases.length], ['Thinker', 3, 3]);
+  const sent = (await callManage('GET', `/error-center/trigger-cases?agent=a&trigger=t1&stage=send&${RECENT}`)).body;
+  assert.deepStrictEqual([sent.kind.name, sent.total, sent.cases[0].handling.note], ['Come back', 1, 'renewed the number']);
+  assert.ok(/Come back/.test(sent.cases[0].detail), sent.cases[0].detail);
+  const silent = (await callManage('GET', `/error-center/kinds/no_reply/cases?${RECENT}`)).body;
+  assert.deepStrictEqual([silent.total, silent.cases[0].conversationId, silent.cases[0].audience, silent.cases[0].handling], [1, 20, 'real', null]);
+  const none = await callManage('GET', `/error-center/addon-cases?agent=a&addon=nope&${RECENT}`);
+  assert.deepStrictEqual([none.status, none.body.code], [404, 'no_cases']);
+  doors.me.email = 'bank@bank.example';
+  const shut = [];
+  for (const u of ['addon-cases?agent=a&addon=i1', 'trigger-cases?agent=a&trigger=t1&stage=send', 'kinds/no_reply/cases']) shut.push((await callManage('GET', `/error-center/${u}`)).status);
+  doors.me.email = 'boss@lybi.ai';
+  assert.deepStrictEqual(shut, [403, 403, 403]);
+});
+
+check('#1118: MCP — the same three in words, each with a cases link that opens', async () => {
+  const { text } = await callMcp('GET', `/error-center?${RECENT}`);
+  assert.ok(/- Thinker · agent Agent A · 3×/.test(text) && /- Come back · agent Agent A · failed at: send/.test(text) && /## Customers left without an answer/.test(text), text.slice(-2500));
+  const links = [...text.matchAll(/cases: \S*?\/builder\/mcp(\/error-center\/\S+)/g)].map(m => m[1]);
+  assert.strictEqual(links.length, 7, links.join('\n'));
+  for (const l of links) {
+    const t = await callMcp('GET', l);
+    assert.ok(t.status === 200 && /[1-9]\d* in all/.test(t.text), `${l} → ${t.status} ${t.text.slice(0, 200)}`);
+  }
 });
 
 check('the doors close; the database goes', async () => {

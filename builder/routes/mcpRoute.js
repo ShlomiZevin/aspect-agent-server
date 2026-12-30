@@ -416,7 +416,7 @@ saved for the others unless the person passes it on.
 | **Another environment's agents** — read from that environment's own server, each marked whether it is already here (a copy, or a different agent with the same slug) | \`${base}/environments/<env>/agents\` |
 | What copying one of them here would carry and do — changes nothing | \`${base}/environments/<env>/agents/<slug>\` |
 | **How long this environment keeps data** — the period of conversations, fields, context and run records, and what each automatic deletion removed | \`${base}/retention\` |
-| **The error center** — every kind of error the platform catches, its severity, where it shows, who gets the email and from which severity, this month's count | \`${base}/error-center\` |
+| **The error center** — every kind of error the platform catches, its severity, where it shows, who gets the email and from which severity, how often in a period; the failures by add-on and by trigger; customers left without an answer | \`${base}/error-center\` |
 
 Costs are estimates at list price (the model list with prices: \`${origin}/api/models\`);
 cache discounts are not counted, so the real bill can only be lower. They
@@ -1053,7 +1053,9 @@ failed, look here first.
 Every kind of error the platform catches is written down once (the error
 registry): what it means, its severity (critical / high / medium / low),
 where it shows (Admin → Errors, the management center's customer problems,
-what the customer sees) and how often it happened this month. Per kind, a
+what the customer sees) and how often it happened in the period asked for:
+\`?range=today\`, \`week\`, \`month\` (this calendar month, the default) or
+\`?from=YYYY-MM-DD&to=YYYY-MM-DD\` (Israel days, up to 92). Per kind, a
 setting says who gets an email and from which severity. An error's severity
 is its kind's in a customer conversation or the server itself, and low in
 the Builder's test chat and simulations (out of credit stays critical
@@ -1062,8 +1064,9 @@ was marked handled.
 
 | To | Call |
 |---|---|
-| See every kind: severity, where it shows, the email setting, this month's count | \`GET ${base}/error-center\` |
-| The cases behind one kind's count — every time it happened this month (newest 100), in which agent, where (a real / test customer conversation, the Builder's test chat, a simulation), which part failed and why, and its handling status | \`GET ${base}/error-center/kinds/<kind>/cases\` |
+| See every kind: severity, where it shows, the email setting, the period's count — then the customers left without an answer with no error recorded (\`no_reply\`), the failures by add-on (agent, reasons) and by trigger (agent, the stage it failed in: finding, running or sending) | \`GET ${base}/error-center?range=week\` |
+| The cases behind one kind's count — every time it happened in the period (newest 100), in which agent, where (a real / test customer conversation, the Builder's test chat, a simulation), which part failed and why, its handling status and the note on what was done | \`GET ${base}/error-center/kinds/<kind>/cases?range=week\` (\`no_reply\` works as a kind) |
+| The same for one add-on, or for one trigger at one stage | the \`cases\` link on its line in \`${base}/error-center\` |
 | Change one kind's setting (only what you send changes) | \`POST ${base}/error-center/kinds/<kind> { "recipients": ["noa@lybi.ai"], "minSeverity": "medium" }\` — \`minSeverity\` is one of critical, high, medium, low, off (never) |
 | Put one kind back to the default (high and up, to the default recipient) | \`POST ${base}/error-center/kinds/<kind> { "reset": true }\` |
 
@@ -4392,14 +4395,26 @@ router.post('/retention/run', async (req, res) => {
 // builder/services/errorCenterOverview.js (registry + settings + counts) —
 // the same read as the management center's "מרכז התקלות" page.
 
+/** The period of an error-center read (#1118): ?range=today|week|month (the default), or ?from=&to=. */
+function errorPeriod(req) {
+  const { from, to, range } = req.query;
+  if (from || to) return { from: from ? String(from) : null, to: to ? String(to) : null };
+  return { range: ['today', 'week'].includes(range) ? range : 'month' };
+}
+const errorPeriodWords = o => (o.range === 'custom' ? `from ${o.fromDay} to ${o.toDay}` : o.range === 'today' ? 'today' : `this ${o.range}`);
+const errorPeriodParams = o => (o.range === 'custom' ? `from=${o.fromDay}&to=${o.toDay}` : `range=${o.range}`);
+
 function errorCenterText(base, o) {
   const sev = id => (o.severities.find(s => s.id === id) || { label: id }).label.toLowerCase();
   const setting = a => (a.minSeverity === 'off' || !a.recipients.length
     ? 'no email'
     : `email ${a.recipients.join(', ')} from ${sev(a.minSeverity)} up`) + (a.custom ? ` (set by ${a.by || 'someone'}${a.at ? ` ${String(a.at).replace('T', ' ').slice(0, 16)} UTC` : ''})` : ' (default)');
+  const period = errorPeriodWords(o);
+  const q = errorPeriodParams(o);
+  const last = at => `last ${String(at).replace('T', ' ').slice(0, 16)} UTC`;
   const counts = c => (!c ? 'count unavailable'
-    : !c.total ? 'none this month'
-      : `${c.total} this month (customer ${c.customer}, Builder ${c.builder}, simulation ${c.simulation}, no conversation ${c.other}) · last ${String(c.lastSeen).replace('T', ' ').slice(0, 16)} UTC`);
+    : !c.total ? `none ${period}`
+      : `${c.total} ${period} (customer ${c.customer}, Builder ${c.builder}, simulation ${c.simulation}, no conversation ${c.other}) · last ${String(c.lastSeen).replace('T', ' ').slice(0, 16)} UTC`);
   return [
     '# The error center of this environment',
     '',
@@ -4414,6 +4429,19 @@ function errorCenterText(base, o) {
       `- A customer whose turn fails sees: "${k.where.customerSees}"${k.where.retried ? ` · model calls retried ${k.where.retried}× first` : ''}`,
       '',
     ]),
+    '## Customers left without an answer — `no_reply`',
+    `A customer message with no answer although no error was recorded (the management center's "${o.noReply.name}"). Real agents only; no severity, email or handling status.`,
+    o.noReply.total == null ? '- Count unavailable' : !o.noReply.total ? `- None ${period}` : `- ${o.noReply.total} ${period} · ${last(o.noReply.lastSeen)} · cases: ${base}/error-center/kinds/no_reply/cases?${q}`,
+    '',
+    `## Failures by add-on, ${period}`,
+    ...(!o.addons ? ['Unavailable.'] : !o.addons.length ? ['None.'] : o.addons.map(a =>
+      `- ${a.name} · agent ${a.agentName || '—'} · ${a.total}× · ${last(a.lastSeen)} · why: ${a.reasons.map(r => `${r.text} (${r.count})`).join(', ')} · cases: ${base}/error-center/addon-cases?${new URLSearchParams({ agent: a.agentSlug || '', addon: a.instanceId })}&${q}`)),
+    '',
+    `## Failures by trigger, ${period}`,
+    'The stage: find = looking for who it is due for · fire = running it · send = sending its message to WhatsApp.',
+    ...(!o.triggers ? ['Unavailable.'] : !o.triggers.length ? ['None.'] : o.triggers.map(t =>
+      `- ${t.name || '(no name)'} · agent ${t.agentName || '—'} · failed at: ${t.stage.id} (${t.stage.name}) · ${t.total}× · ${last(t.lastSeen)} · cases: ${base}/error-center/trigger-cases?${new URLSearchParams({ agent: t.agentSlug || '', trigger: t.triggerId || '', stage: t.stage.id })}&${q}`)),
+    '',
     `Default setting: email ${o.defaultSetting.recipients.join(', ')} from ${sev(o.defaultSetting.minSeverity)} up.`,
     `Change one kind: POST ${base}/error-center/kinds/<kind> { "recipients"?: ["a@lybi.ai"], "minSeverity"?: ${o.minSeverities.map(s => `"${s}"`).join(' | ')} } — only what you send changes. Back to the default: { "reset": true }.`,
     'Changing needs the person\'s own personal Lybi link, owned by a Lybi-team (every-agent) manager.',
@@ -4437,39 +4465,62 @@ async function alertSettingsWriter(req, res) {
 
 function errorCenterFail(res, err, what) {
   if (err instanceof errorAlertSettings.AlertSettingsError) return res.status(err.status).type('text/plain').send(`Nothing changed — ${err.message}`);
+  if (err && err.code === 'bad_range') return res.status(400).type('text/plain').send(`Bad period: ${err.message}`);
   console.error(`[builder-mcp] ${what} failed:`, safeError(err));
   return res.status(500).type('text/plain').send(`Could not ${what}.`);
 }
 
 router.get('/error-center', async (req, res) => {
-  try { sendText(res, errorCenterText(urls(req).base, await errorCenterOverview.overview())); } catch (err) { errorCenterFail(res, err, 'read the error center'); }
+  try { sendText(res, errorCenterText(urls(req).base, await errorCenterOverview.overview(errorPeriod(req)))); } catch (err) { errorCenterFail(res, err, 'read the error center'); }
 });
 
 // The cases behind one kind's count (#1065) — the window a click on a kind
 // opens on the "מרכז התקלות" page: errorCenterOverview.kindCases.
 router.get('/error-center/kinds/:kind/cases', async (req, res) => {
   try {
-    const data = await errorCenterOverview.kindCases(String(req.params.kind));
+    const data = await errorCenterOverview.kindCases(String(req.params.kind), errorPeriod(req));
     if (!data) return res.status(404).type('text/plain').send(`No kind "${req.params.kind}". The kinds: ${urls(req).base}/error-center`);
-    const base = urls(req).base;
+    sendText(res, casesText(urls(req).base, data));
+  } catch (err) { errorCenterFail(res, err, 'read the cases'); }
+});
+
+// One agent's add-on, and one agent's trigger at one stage (#1118) — the links on /error-center.
+const noCases = (req, res) => res.status(404).type('text/plain').send(`Nothing like that failed in this period. What did: ${urls(req).base}/error-center`);
+router.get('/error-center/addon-cases', async (req, res) => {
+  try {
+    const q = req.query;
+    const data = await errorCenterOverview.addonCases({ agentSlug: q.agent ? String(q.agent) : null, instanceId: String(q.addon || '') }, errorPeriod(req));
+    if (!data) return noCases(req, res);
+    sendText(res, casesText(urls(req).base, data));
+  } catch (err) { errorCenterFail(res, err, 'read the cases'); }
+});
+router.get('/error-center/trigger-cases', async (req, res) => {
+  try {
+    const q = req.query;
+    const data = await errorCenterOverview.triggerCases({ agentSlug: q.agent ? String(q.agent) : null, triggerId: q.trigger ? String(q.trigger) : null, stage: String(q.stage || '') }, errorPeriod(req));
+    if (!data) return noCases(req, res);
+    sendText(res, casesText(urls(req).base, data));
+  } catch (err) { errorCenterFail(res, err, 'read the cases'); }
+});
+
+function casesText(base, data) {
     const where = c => (c.source === 'customer' ? `customer conversation (${c.audience === 'real' ? 'REAL customer' : 'TEST'})`
       : c.source === 'builder' ? 'the Builder\'s test chat' : c.source === 'simulation' ? 'a simulation' : 'no conversation');
     const line = c => [
       `- ${c.at} · ${c.agentName ? `${c.agentName} (${c.agentSlug})` : 'no agent (the server)'} · ${where(c)}${c.conversationId ? ` · conversation ${c.conversationId}` : ''}`,
       `  which part and why: ${c.detail}`,
-      `  handling: ${c.handling.name} (${c.handling.status})${c.handling.by ? ` · by ${c.handling.by}` : ''}${c.handling.note ? ` · note: ${c.handling.note}` : ''}`,
+      !c.handling ? '  handling: not tracked for this' : `  handling: ${c.handling.name} (${c.handling.status})${c.handling.by ? ` · by ${c.handling.by}` : ''}${c.handling.note ? ` · note: ${c.handling.note}` : ''}`,
       ...(c.conversationId ? [`  read it: ${base}/conversations/${c.conversationId}`] : []),
     ].join('\n');
-    sendText(res, [
-      `# ${data.kind.label} — \`${data.kind.id}\`: the cases of the last ${data.days} days`,
+    return [
+      `# ${data.kind.label} — \`${data.kind.id}\`: the cases ${errorPeriodWords(data)}`,
       `${data.kind.name} — ${data.kind.about}`,
       `${data.total} in all${data.total > data.cases.length ? `, the newest ${data.cases.length} below` : ''}. The Hebrew lines are the management center's own words (the "מרכז התקלות" page, a click on the kind) — quote them as they are.`,
       'Handling = what was decided about the error\'s group in Admin → Errors: לא טופל (new) · בטיפול (looking at it) · טופל (handled before this case) · חזר אחרי טיפול (it happened again after it was marked handled) · לא מטפלים (ignored).',
       '',
       ...(data.cases.length ? data.cases.map(line) : ['It did not happen in this period.']),
-    ].join('\n'));
-  } catch (err) { errorCenterFail(res, err, 'read the cases'); }
-});
+    ].join('\n');
+}
 
 router.post('/error-center/kinds/:kind', async (req, res) => {
   try {

@@ -66,10 +66,17 @@
  *          409 'last_builder' | 'last_manager' | 'person_exists' | 'builder_lock_off'
  *          (builder/services/manageTeam.js)
  *   GET    /api/manage/error-center              the "מרכז התקלות" page (#1046): every kind of error,
- *                                                where it shows, its alert setting, 30-day counts
+ *                                                where it shows, its alert setting, how often it happened;
+ *                                                the failures by add-on and by trigger + stage, and
+ *                                                the customers left without an answer (#1118)
  *   GET    /api/manage/error-center/kinds/:kind/cases   the cases behind a kind's count (#1065): every time
- *                                                it happened in 30 days, newest first (at most 100) — agent,
- *                                                where, which part and why, handling status (400 'unknown_kind')
+ *                                                it happened, newest first (at most 100) — agent,
+ *                                                where, which part and why, handling status (400 'unknown_kind');
+ *                                                :kind = no_reply → the unanswered customers (#1118)
+ *   GET    /api/manage/error-center/addon-cases?agent=&addon=              one agent's add-on (#1118)
+ *   GET    /api/manage/error-center/trigger-cases?agent=&trigger=&stage=   one agent's trigger at one stage
+ *                                                (find | fire | send); 404 'no_cases'
+ *          every error-center call: ?range=today|week|month (the default) or ?from=&to= (400 'bad_range')
  *   PUT    /api/manage/error-center/kinds/:kind  { recipients?: [email], minSeverity?: critical|high|medium|low|off }
  *   DELETE /api/manage/error-center/kinds/:kind  back to the default (high and up, to ERROR_ALERT_EMAIL)
  *          every-agent grant only (403 'not_all'); each answers with the whole overview;
@@ -453,24 +460,53 @@ router.delete('/team/:email', requireAll, async (req, res) => {
 // managers only. Every write answers with the whole overview again.
 
 function alertFail(res, err, what) {
-  if (err instanceof errorAlertSettings.AlertSettingsError) return res.status(err.status).json({ error: err.message, code: err.code });
+  if (err instanceof errorAlertSettings.AlertSettingsError || err instanceof customerProblems.BadRangeError) return res.status(err.status).json({ error: err.message, code: err.code });
   console.error(`[manage] ${what} failed:`, safeError(err));
   return res.status(500).json({ error: `Could not ${what}` });
 }
 
+/** The error center's period (#1118): as periodOf, and ?range=month — the default. */
+function errorPeriodOf(req) {
+  const { range } = req.query;
+  return req.query.from || req.query.to || range === 'today' || range === 'week' ? periodOf(req) : { range: 'month' };
+}
+
 router.get('/error-center', requireAll, async (req, res) => {
   try {
-    res.json(await errorCenterOverview.overview());
+    res.json(await errorCenterOverview.overview(errorPeriodOf(req)));
   } catch (err) {
     alertFail(res, err, 'read the error center');
   }
 });
 
-// The cases behind one kind's count (#1065) — the window a click on a kind opens.
+// The cases behind one kind's count (#1065) or "no_reply" (#1118), in the period — the window a click on a kind opens.
 router.get('/error-center/kinds/:kind/cases', requireAll, async (req, res) => {
   try {
-    const data = await errorCenterOverview.kindCases(String(req.params.kind));
+    const data = await errorCenterOverview.kindCases(String(req.params.kind), errorPeriodOf(req));
     if (!data) return res.status(400).json({ error: `Unknown kind "${req.params.kind}"`, code: 'unknown_kind' });
+    res.json(data);
+  } catch (err) {
+    alertFail(res, err, 'read the cases');
+  }
+});
+
+// The same for one agent's add-on, and for one agent's trigger at one stage (#1118).
+router.get('/error-center/addon-cases', requireAll, async (req, res) => {
+  try {
+    const q = req.query;
+    const data = await errorCenterOverview.addonCases({ agentSlug: q.agent ? String(q.agent) : null, instanceId: String(q.addon || '') }, errorPeriodOf(req));
+    if (!data) return res.status(404).json({ error: 'No such add-on in this period', code: 'no_cases' });
+    res.json(data);
+  } catch (err) {
+    alertFail(res, err, 'read the cases');
+  }
+});
+
+router.get('/error-center/trigger-cases', requireAll, async (req, res) => {
+  try {
+    const q = req.query;
+    const data = await errorCenterOverview.triggerCases({ agentSlug: q.agent ? String(q.agent) : null, triggerId: q.trigger ? String(q.trigger) : null, stage: String(q.stage || '') }, errorPeriodOf(req));
+    if (!data) return res.status(404).json({ error: 'No such trigger in this period', code: 'no_cases' });
     res.json(data);
   } catch (err) {
     alertFail(res, err, 'read the cases');
@@ -481,7 +517,7 @@ router.put('/error-center/kinds/:kind', requireAll, async (req, res) => {
   try {
     const b = req.body || {};
     await errorAlertSettings.set(req.params.kind, { recipients: b.recipients, minSeverity: b.minSeverity }, req.manageUser.email);
-    res.json(await errorCenterOverview.overview());
+    res.json(await errorCenterOverview.overview(errorPeriodOf(req)));
   } catch (err) {
     alertFail(res, err, 'save the alert setting');
   }
@@ -490,7 +526,7 @@ router.put('/error-center/kinds/:kind', requireAll, async (req, res) => {
 router.delete('/error-center/kinds/:kind', requireAll, async (req, res) => {
   try {
     await errorAlertSettings.reset(req.params.kind);
-    res.json(await errorCenterOverview.overview());
+    res.json(await errorCenterOverview.overview(errorPeriodOf(req)));
   } catch (err) {
     alertFail(res, err, 'reset the alert setting');
   }

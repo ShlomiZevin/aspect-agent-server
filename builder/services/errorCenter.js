@@ -6,7 +6,8 @@
  *   classify(err)       what kind of error it is (model rate limit, database…)
  *   listGroups(…)       the agent's errors grouped by fingerprint
  *   listOccurrences(…)  every time one group happened
- *   listKindCases(…)    every time one kind happened, every agent (#1065)
+ *   listCases(…)        every time one kind / add-on / trigger failed, every agent (#1065, #1118)
+ *   countByAddon(…)     failures per add-on · countByTrigger(…) per trigger and stage (#1118)
  *   handlingOf(…)       one occurrence's handling status, in words (#1065)
  *
  * ── The one rule ───────────────────────────────────────────────────
@@ -30,8 +31,10 @@
  * ids blanked, so "conversation 1812 not found" and "conversation 1907 not
  * found" are one line. Groups are computed at read time — one table.
  *
- * ── Kept for a month ───────────────────────────────────────────────
+ * ── Kept for three months ──────────────────────────────────────────
  *
+ * The management center's error center reads any period of up to 92 days
+ * (#1118); Admin → Errors reads the last month (ADMIN_DAYS), as always.
  * Older rows are deleted by the service itself, at most once an hour per
  * process, piggy-backed on recording and reading. No scheduler needed.
  */
@@ -43,7 +46,10 @@ const db = require('../../services/db.pg');
 const redact = require('../../access/redact');
 const registry = require('./errorRegistry');
 
-const KEEP_DAYS = 30;
+/** How long a row is kept: the longest period the error center offers (customerProblems.MAX_RANGE_DAYS), in whole days. */
+const KEEP_DAYS = 93;
+/** What Admin → Errors (and the MCP's /agents/<slug>/errors) reads. */
+const ADMIN_DAYS = 30;
 const PRUNE_EVERY_MS = 60 * 60 * 1000;
 const MAX_MESSAGE = 2000;
 const STACK_LINES = 8;
@@ -361,7 +367,7 @@ function installCrashHandlers() {
 /** Shared WHERE for the agent's errors in the kept window, plus filters. */
 function filterSql({ slug, kind, area, source }, params) {
   params.push(slug);
-  const where = [`agent_slug = $${params.length}`, `created_at > now() - interval '${KEEP_DAYS} days'`];
+  const where = [`agent_slug = $${params.length}`, `created_at > now() - interval '${ADMIN_DAYS} days'`];
   if (kind && KINDS.includes(kind)) { params.push(kind); where.push(`kind = $${params.length}`); }
   if (area && AREAS.includes(area)) { params.push(area); where.push(`area = $${params.length}`); }
   if (source && SOURCES.includes(source)) { params.push(source); where.push(`source = $${params.length}`); }
@@ -624,11 +630,11 @@ async function readGroupRow({ slug, fingerprint }) {
   return rows[0] || null;
 }
 
-/** How many times this group has happened (in the kept month). */
+/** How many times this group has happened (in the last month). */
 async function countOccurrences({ slug, fingerprint }) {
   const { rows } = await db.query(
     `SELECT COUNT(*)::int AS n, MIN(created_at) AS first_seen FROM error_events
-      WHERE agent_slug IS NOT DISTINCT FROM $1 AND fingerprint = $2 AND created_at > now() - interval '${KEEP_DAYS} days'`,
+      WHERE agent_slug IS NOT DISTINCT FROM $1 AND fingerprint = $2 AND created_at > now() - interval '${ADMIN_DAYS} days'`,
     [slug || null, fingerprint],
   );
   return rows[0] || { n: 0 };
@@ -684,17 +690,49 @@ async function listOccurrences({ slug, fingerprint, limit }) {
 }
 
 /**
- * Every occurrence of one KIND in the kept month, the whole environment
- * (every agent and the server), newest first — the error center's "the
- * cases behind the number" (#1065, errorCenterOverview.kindCases). Each with
- * its group's decision row, so the caller can say its handling status, and
- * what names the part that failed (add-on / trigger / error code). `total`
- * = every occurrence (the page's 30-day count), `cases` at most `limit`.
- * @param {{ kind: string, limit?: number }} a
+ * A trigger's failure, in SQL over error_events `e` + its trigger event `te`
+ * (the WhatsApp sender's rows name only the event) (#1118). The stage:
+ *   find   looking for the conversations it is due in
+ *   fire   running its crew (the crew's add-ons and model calls included)
+ *   send   carrying its message to the phone (WhatsApp)
+ */
+const TRIGGER_STAGES = ['find', 'fire', 'send'];
+const SEND_CODES_SQL = `('whatsapp_trigger_not_sent', 'whatsapp_trigger_failed')`;
+const IS_TRIGGER_SQL = `(e.area = 'trigger' OR e.detail->'trigger' IS NOT NULL OR e.code IN ${SEND_CODES_SQL})`;
+const TRIGGER_ID_SQL = `COALESCE(e.detail->'trigger'->>'id', e.detail->>'triggerId', te.trigger_id)`;
+const TRIGGER_STAGE_SQL = `(CASE WHEN e.code = 'trigger_find_due' THEN 'find' WHEN e.code IN ${SEND_CODES_SQL} THEN 'send' ELSE 'fire' END)`;
+const TRIGGER_JOIN_SQL = `LEFT JOIN trigger_events te ON te.id = e.detail->>'triggerEventId'`;
+
+/**
+ * The cases behind one row of the error center (#1065, #1118) in [from, to),
+ * newest first, the whole environment: one KIND, one agent's add-on, or one
+ * agent's trigger at one stage. Each with its group's decision row, so the
+ * caller can say its handling status, and what names the part that failed
+ * (add-on / trigger / error code). `total` = every occurrence, `cases` at
+ * most `limit`.
+ * @param {{ from: Date, to: Date, limit?: number, kind?: string,
+ *   addon?: { agentSlug: string|null, instanceId: string },
+ *   trigger?: { agentSlug: string|null, triggerId: string|null, stage: string } }} a
  * @returns {Promise<{ total: number, cases: object[] }>}
  */
-async function listKindCases({ kind, limit }) {
-  if (!KINDS.includes(kind)) return { total: 0, cases: [] };
+async function listCases({ from, to, limit, kind = null, addon = null, trigger = null }) {
+  const params = [from, to];
+  const where = ['e.created_at >= $1 AND e.created_at < $2'];
+  const is = (sql, v) => { params.push(v ?? null); where.push(`${sql} IS NOT DISTINCT FROM $${params.length}::text`); };
+  if (kind) {
+    is('e.kind', kind);
+  } else if (addon) {
+    is('e.agent_slug', addon.agentSlug);
+    is(`e.detail->'addon'->>'instanceId'`, addon.instanceId);
+  } else if (trigger) {
+    where.push(IS_TRIGGER_SQL);
+    is('e.agent_slug', trigger.agentSlug);
+    is(TRIGGER_ID_SQL, trigger.triggerId);
+    is(TRIGGER_STAGE_SQL, trigger.stage);
+  } else {
+    return { total: 0, cases: [] };
+  }
+  const source = `FROM error_events e ${trigger ? TRIGGER_JOIN_SQL : ''}`;
   const max = Math.min(Math.max(Number(limit) || 100, 1), 500);
   const [{ rows }, { rows: n }] = await Promise.all([
     db.query(
@@ -704,28 +742,53 @@ async function listKindCases({ kind, limit }) {
               e.detail->>'errorCode' AS error_code,
               c.metadata->>'audience' AS audience,
               s.status AS group_status, s.status_at AS group_status_at, s.note AS group_note, s.status_by AS group_status_by
-         FROM error_events e
+         ${source}
          LEFT JOIN conversations c ON c.id = e.conversation_id
          LEFT JOIN error_groups s ON s.agent_slug = COALESCE(e.agent_slug, '') AND s.fingerprint = e.fingerprint
-        WHERE e.kind = $1 AND e.created_at > now() - interval '${KEEP_DAYS} days'
+        WHERE ${where.join(' AND ')}
         ORDER BY e.created_at DESC, e.id DESC
-        LIMIT $2`,
-      [kind, max],
+        LIMIT ${max}`,
+      params,
     ),
-    db.query(
-      `SELECT COUNT(*)::int AS n FROM error_events WHERE kind = $1 AND created_at > now() - interval '${KEEP_DAYS} days'`,
-      [kind],
-    ),
+    db.query(`SELECT COUNT(*)::int AS n ${source} WHERE ${where.join(' AND ')}`, params),
   ]);
   return { total: n[0] ? n[0].n : rows.length, cases: rows };
 }
 
+/** Failures per agent and add-on in [from, to), split by kind and code (#1118): errorCenterOverview words the reasons. */
+async function countByAddon({ from, to }) {
+  const { rows } = await db.query(
+    `SELECT e.agent_slug, e.detail->'addon'->>'instanceId' AS instance_id, e.kind, e.code, e.detail->>'errorCode' AS error_code,
+            (array_agg(e.detail->'addon'->>'label' ORDER BY e.created_at DESC))[1] AS label,
+            COUNT(*)::int AS n, MAX(e.created_at) AS last_seen
+       FROM error_events e
+      WHERE e.created_at >= $1 AND e.created_at < $2 AND e.detail->'addon'->>'instanceId' IS NOT NULL
+      GROUP BY 1, 2, 3, 4, 5`,
+    [from, to],
+  );
+  return rows;
+}
+
+/** Failures per agent, trigger and stage in [from, to) (#1118). `name` null = these rows do not carry it. */
+async function countByTrigger({ from, to }) {
+  const { rows } = await db.query(
+    `SELECT e.agent_slug, ${TRIGGER_ID_SQL} AS trigger_id, ${TRIGGER_STAGE_SQL} AS stage,
+            (array_agg(e.detail->'trigger'->>'name' ORDER BY e.created_at DESC) FILTER (WHERE e.detail->'trigger'->>'name' <> ''))[1] AS name,
+            COUNT(*)::int AS n, MAX(e.created_at) AS last_seen
+       FROM error_events e ${TRIGGER_JOIN_SQL}
+      WHERE e.created_at >= $1 AND e.created_at < $2 AND ${IS_TRIGGER_SQL}
+      GROUP BY 1, 2, 3`,
+    [from, to],
+  );
+  return rows;
+}
+
 module.exports = {
-  record, recordNow, swallowed, classify, listGroups, listOccurrences, listKindCases, statusOfOccurrence, handlingOf,
+  record, recordNow, swallowed, classify, listGroups, listOccurrences, listCases, countByAddon, countByTrigger, statusOfOccurrence, handlingOf,
   countNew, setGroupStatus, setGroupNote, readGroupRow, countOccurrences, claimAlert, summary, groupPerDay,
   withContext, currentContext, wasRecorded, markRecorded, onWrite,
   expressCatchAll, installCrashHandlers,
   // exported for the offline battery
   _internal: { scrub, normalise, fingerprintOf, write, errorFactsFromUrl },
-  AREAS, KINDS, SOURCES, STATUSES, KEEP_DAYS,
+  AREAS, KINDS, SOURCES, STATUSES, KEEP_DAYS, ADMIN_DAYS, TRIGGER_STAGES,
 };
