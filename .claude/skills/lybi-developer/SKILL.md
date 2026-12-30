@@ -162,8 +162,9 @@ Read before touching code: `aspect-agent-server/docs/guides/BUILDER_V2.md`.
   `lybi-team-lead`) runs the work: briefs you, approves your architecture, reviews,
   deploys to staging, commits and pushes, and updates the board. **Noa** builds and reviews
   (account-opening, the bank agent). **Hila** builds. **Kosta** is Aspect.
-- **Never commit, push or deploy unless the team leader or Shlomi says so for that
-  change.** Deploys follow the `deploy` skill.
+- **Always commit and push your own work, without asking** (Shlomi, 2026-12-30): on master, only the
+  files you changed for it, never another session's changes or unpushed commits. **Never deploy unless
+  the team leader or Shlomi says so for that change.** Deploys follow the `deploy` skill.
 - Board work: the `lybi-task-board` skill (Done = Hebrew "What changed" +
   headline, Shlomi's voice).
 - Work one section / task at a time when he plans in sections; report, then go on.
