@@ -979,6 +979,12 @@ async function removeIfPresent(slug) {
     check('retention change without a personal link → 403, nothing changed', (await post('/retention', { runs: 365, confirm: true })).status === 403);
     check('retention run without a personal link → 403', (await post('/retention/run', {})).status === 403);
 
+    // ── a personal OpenAI key — refused here (no personal link); the real issue: scripts/test-personal-openai-key.js ──
+    section('personal OpenAI key');
+    check('entry page teaches the personal OpenAI keys', doc.text.includes(`POST ${base}/openai-key { "name"`) && doc.text.includes('OPENAI_API_KEY') && doc.text.includes('OPENAI_ADMIN_KEY'));
+    const ok = await post('/openai-key', { name: 'battery' });
+    check('without a personal link → 403, no key', ok.status === 403 && !/sk-/.test(ok.text), `${ok.status} ${ok.text.slice(0, 120)}`);
+
     // ── the agent's customer-chat users, real / test (tasks #999, #982) — read only ──
     section('users');
     check('entry page teaches the users pages', doc.text.includes(`${base}/agents/<slug>/users`) && doc.text.includes(`${base}/agents/<slug>/users/<user id>`));
