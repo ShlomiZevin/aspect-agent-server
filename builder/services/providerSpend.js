@@ -290,6 +290,7 @@ async function providerSpend(provider, { fromDay, toDay }) {
 module.exports = {
   providerSpend,
   keyStatus,
+  hintMatches, // also personalOpenAIKey.js: which project holds this environment's key
   PROVIDERS,
   _internal: { hintMatches, readOpenAI, readAnthropic, nextDay, clearCache: () => cache.clear() },
 };

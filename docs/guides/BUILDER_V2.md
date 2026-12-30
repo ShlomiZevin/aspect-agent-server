@@ -3830,3 +3830,35 @@ customer chat now also has an emoji button, like every messaging app.
   Messages are sent and stored exactly as before (emoji are plain text).
 - **Design.** `lybi-website/art-source/ui/emoji-566/` — concept prompts,
   four options; built to `a-sunburst.jpg`.
+
+### 89. Personal OpenAI keys for the Lybi team, through the Builder MCP
+
+Noa and Hila's own assistants (Claude Code, Codex) call OpenAI themselves,
+with no Lybi server in between, and read what they spent.
+
+- **The door.** `POST /builder/mcp/openai-key { "name": "<what to call the key>" }`
+  (`builder/routes/mcpRoute.js`, service `builder/services/personalOpenAIKey.js`).
+  The entry page's "Your own OpenAI keys" section teaches it: ask the person
+  for the name if you do not know it, save the keys as user environment
+  variables, never in git or a message, never print them again; work out what
+  each action cost and keep to a limit the person sets.
+- **Who.** The owner of the personal Lybi link must be on the Lybi team — an
+  every-agent manager (`manage_access`, `agent_id` NULL), the same check as
+  data retention and the error center. No link, or anyone else: 403, OpenAI is
+  never called.
+- **What they get, once.** Two keys, both named `<name> [personal <email>]`:
+  a **project key** (a service account in the OpenAI project this
+  environment's own `OPENAI_API_KEY` belongs to, found by its redacted hint)
+  and an **organization admin key** for the usage and costs reports. OpenAI's
+  API makes admin keys with a name only — no read-only kind — so it is a full
+  admin key, owned by the owner of the server's Admin key; the text says to use
+  it only to read. Made with the server's `OPENAI_ADMIN_API_KEY`. Nothing is
+  stored; the answer is `Cache-Control: no-store`.
+- **Again.** A new call makes the new keys first, then revokes every older key
+  marked with that address (a failure on the admin key undoes the new project
+  key; the old keys stay). The server's own Admin key is never revoked, and
+  the project keys that OpenAI's admin-key list also returns (`sk-proj-…`) are
+  never touched through it.
+- **Proof.** `node scripts/test-personal-openai-key.js` (offline, a fake
+  OpenAI) and `--live` (real OpenAI with staging's keys: both keys made and
+  used, issued again, revoked, nothing left).
