@@ -3116,7 +3116,8 @@ chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
 - **WhatsApp (#1118):** the log (`whatsapp_events`: words, transcripts, phone, name, Meta's
   payload) and the phone's agent match go too — how each row is found: `whatsappWebhook/README.md`,
   "Deleting". Known limits:
-  - a delivery status Meta sends after the deletion is stored with the phone (also inside Meta's message id);
+  - a delivery status Meta sends after the deletion is stored with the phone. Dropping only the phone column would not
+    fix it: Meta's message id (`wamid`) is base64 and the full number is readable in it, and the payload repeats it;
   - a message Meta sends again after the deletion is taken as a new one (very unlikely);
   - deleting only a conversation leaves incoming WhatsApp messages that never became words in it: a photo without a
     caption, a voice note that was not understood, a reaction. Deleting the person removes them.
