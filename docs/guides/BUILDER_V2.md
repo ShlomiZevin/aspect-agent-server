@@ -3115,7 +3115,11 @@ chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
   delete checks that it is an Alfred chat before it touches a message (#1027).
 - **WhatsApp (#1118):** the log (`whatsapp_events`: words, transcripts, phone, name, Meta's
   payload) and the phone's agent match go too — how each row is found: `whatsappWebhook/README.md`,
-  "Deleting". Not covered: a delivery status Meta sends after the deletion is stored with the phone.
+  "Deleting". Known limits:
+  - a delivery status Meta sends after the deletion is stored with the phone (also inside Meta's message id);
+  - a message Meta sends again after the deletion is taken as a new one (very unlikely);
+  - deleting only a conversation leaves incoming WhatsApp messages that never became words in it: a photo without a
+    caption, a voice note that was not understood, a reaction. Deleting the person removes them.
 - **Tests:** `node scripts/test-customer-deletion.js` (in-process Postgres; with
   `TEST_PG_URL` = a local Postgres also the two-connection race).
 
