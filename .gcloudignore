@@ -15,3 +15,5 @@
 
 # Node.js dependencies:
 node_modules/
+# Stray output of a Bash "> nul" redirect on Windows (a real file, not the device).
+nul
