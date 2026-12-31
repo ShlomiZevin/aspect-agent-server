@@ -3208,7 +3208,7 @@ Tests: `node scripts/test-gate.js`.
 
 ### 76. Data retention — each kind of data kept for a set time, then deleted automatically
 
-Per environment, one period per kind of data: **conversations** (messages and replies),
+**Per agent** (#1118; per environment before), one period per kind of data: **conversations** (messages and replies),
 **fields** (collected values), **context** (what the steps thought and wrote: thinking,
 summaries, KB retrieval, Live Brain, Profiler) and **run records** (add-on runs with their
 full prompts, trigger and error texts, thinking steps). Each is "keep" (the default — as
@@ -3230,32 +3230,50 @@ before, nothing deleted, nothing runs) or 7 / 30 / 90 / 365 days. Deleting on re
   deleted; `trigger_events` keep the row (the nudge counter) without brief / filter / reason /
   error. Kept: `runCounts`, the offline counters (numbers, no words), cost rows, protection
   statistics.
+- **Whose conversation:** only by the agent's id on it, `conversations.metadata.builderAgentId`, never by its
+  address — an address can move to another agent (rename, delete and reuse). No id = unknown = never deleted;
+  the agent's page says how many. The id is written once, when the conversation is created
+  (`builder/services/conversationAgent.js`, in `POST /api/agents/:slug/conversations`, where every door creates one:
+  customer chat, embed, Builder, simulations, WhatsApp, voice); no agent or two at the address → created without it.
+  It is the agent the conversation STARTED with, also if another agent takes the address later.
+- **Older conversations:** `scripts/backfill-conversation-agents.js` (counts only unless `--apply --approved "slug=count"`)
+  writes the id only where the conversation itself proves it (a trigger, WhatsApp or crew id, or an add-on only that agent
+  has), never from the address alone; it prints the reason for every group left out.
 - **Only Lybi conversations** (`kind = 'user'` with a V2 surface: live, builder-preview,
   simulation). Never: the people (`users`, user-level context), Alfred chats, V1 / Aspect.
 - **How it runs** (`builder/services/dataRetention.js`): no Cloud Scheduler. On Cloud Run
   each copy checks every 15 min (first 2 min after start); with something set it claims a
   lease row in `provider_config` (`data_retention_lease`, the trigger clock's pattern) and
-  sweeps only when the last sweep is 6 h old. One sweep at a time across copies; a dead
+  sweeps, one after the other, the agents whose own last sweep is 6 h old. One sweep at a time across copies; a dead
   copy's lease expires in 10 min. A local server never sweeps by itself. Batches of 100
   conversations, each a short transaction: lock (`FOR UPDATE SKIP LOCKED`), re-check idle in
   a new statement (a customer who just wrote is seen and blocks the lock), run the steps,
-  `assertEmpty`, write the counts into the record — or roll back together.
-- **The record:** every sweep is a row in `customer_deletions` (`what = 'retention'`,
+  `assertEmpty`, write the counts into the record — or roll back together. Each batch reads the
+  agent's period again, so "keep" stops a running sweep. A batch that fails is tried again one
+  conversation at a time: the one that can't be deleted stays whole and is named on the record
+  (`notDeleted`); it stops neither the others nor the next agent.
+- **The record:** every sweep of an agent is a row in `customer_deletions` (`what = 'retention'`, `agent_slug`, `counts.agentId`,
   actor `automatic` or who pressed "run now", the conversations deleted whole, counts per
   kind and table, state running / done / failed, interrupted when its lease is gone).
-- **Settings:** `provider_config` key `data_retention`, one JSON blob
-  `{ periods, changedAt, changedBy }`; anything unreadable reads as keep.
-- **Surfaces:** the management center's "זמן שמירת מידע" page (`/lybi/manage/<scope>/retention`,
-  the same in every scope; edit in a window, a shorter period asks first with how many
-  conversations the next sweep reaches; anyone reads, the Lybi team — an every-agent grant —
-  changes and runs, `403 read_only` otherwise) → `builder/routes/retentionRoute.js`, mounted
-  in `manageRoute.js`. The Builder MCP: `GET/POST /retention`, `POST /retention/run`
-  (writes need a personal link of an every-agent manager, and `confirm: true` when they
-  would delete something).
-- **Migration 079** (Lybi environments, after 077): lets `customer_deletions` hold the
-  record. Before it the periods can be set but no sweep runs, and both surfaces say so.
-- **Tests:** `node scripts/test-retention.js` (in-process Postgres; `TEST_PG_URL` for a
-  local one or lybi_test).
+- **Settings:** `agent_retention` (migration 092), append-only: the newest row of an agent is its setting, the
+  others are the history (who, when, center or MCP, the counts agreed to). By the agent's id, outside its versions:
+  save / publish / restore / rename don't touch it; a duplicate or a copy to another environment starts with none; a
+  refreshed copy keeps the target's own (so no foreign key). Archived and deleted agents' periods keep working, and a
+  deleted one stays on the list until it is set to keep. Without 079 and 092 nothing can be set and nothing runs.
+- **The old environment-wide setting** (`provider_config.data_retention`) is gone. If a row with a period is found, no
+  agent is swept and every surface says so.
+- **Before a shorter period:** `preview` counts what the next sweep would delete, per kind and table, with how many
+  conversations are of real customers and the date range. The save carries the counts the person saw; the server counts
+  again and refuses (409 `confirm_needed`) when there is more.
+- **Known limits:** the person stays (name, phone, user-level context) after their last conversation goes; run records
+  hold full prompts, so a field value can outlive the fields period there; WhatsApp messages that never reached a
+  conversation are not covered; backups, Cloud logs, providers' own copies and Meta are out of reach (§71).
+- **Surfaces:** the management center's "זמן שמירת מידע" page (`/lybi/manage/<scope>/retention`: every agent, or one
+  agent's periods) → `builder/routes/retentionRoute.js`, mounted in `manageRoute.js`. Whoever may open the agent reads;
+  the Lybi team (an every-agent grant) changes and runs, `403 read_only` otherwise. The Builder MCP: `GET /retention`,
+  `GET/POST /agents/<slug>/retention`, `POST /agents/<slug>/retention/run` (writes need a personal link of an
+  every-agent manager, and `confirm: true` + `expected` when they would delete something).
+- **Tests:** `node scripts/test-retention.js`, `node scripts/test-conversation-agent.js` (in-process Postgres).
 
 ### 77. When the model provider refuses a message — a fixed reply, and the turn leaves the history
 

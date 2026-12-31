@@ -85,8 +85,8 @@
  *          every-agent grant only (403 'not_all'); each answers with the whole overview;
  *          refusals: 400 'unknown_kind' | 'bad_severity' | 'bad_recipients' | 'empty_setting'
  *          (builder/services/errorCenterOverview.js, errorAlertSettings.js)
- *   GET/PUT /api/manage/retention, POST …/retention/preview, POST …/retention/run
- *          data retention for the whole environment — retentionRoute.js (anyone reads;
+ *   GET /api/manage/retention; GET/PUT /api/manage/retention/agent?slug=|id=, POST …/agent/preview, POST …/agent/run
+ *          data retention, per agent — retentionRoute.js (whoever may open the agent reads;
  *          an every-agent grant changes and runs it, 403 'read_only' otherwise)
  *   GET    /api/manage/agents/:slug/model-usage?range…[&crew&addon&model&view=runs|conversations&offset&limit]
  *   GET    /api/manage/agents/:slug/model-usage/conversation?id=<conversationId|unlinked>&range…
@@ -207,7 +207,7 @@ async function meOf(user) {
 
 router.use(requireManageUser);
 
-// Data retention — the environment's periods and the automatic deletion (retentionRoute.js).
+// Data retention — each agent's periods and the automatic deletion (retentionRoute.js).
 router.use('/retention', require('./retentionRoute'));
 
 router.get('/me', async (req, res) => {

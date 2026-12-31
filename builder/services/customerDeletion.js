@@ -429,6 +429,6 @@ module.exports = {
   // For field setup's hide / remove (runtime/messageHandling.js, #1022).
   traces: { inTransaction, tablesHere, cleanRuns, cleanTitle, blankRuns },
   // For retention (dataRetention.js): the same walk over the same map.
-  walk: { inTransaction, tablesHere, stepsFor, run, runSteps, assertEmpty, removeConversations, dropZeros, V2_KINDS },
+  walk: { inTransaction, tablesHere, stepsFor, run, runSteps, assertEmpty, removeConversations, conversationParams, dropZeros, V2_KINDS },
   _internal: { bind, stepsFor, tablesHere, idOf, taskIdsLinking },
 };

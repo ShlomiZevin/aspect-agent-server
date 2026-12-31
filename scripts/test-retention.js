@@ -12,14 +12,17 @@
  * name the database lybi_test (a schema of its own, dropped at the end).
  *
  *   A. the map: every place of a conversation says what each kind does to it
- *   B. the periods: defaults, validation, what is stored
+ *   B. one agent's periods: defaults, validation, history, the counts agreed to
  *   C. nothing set = nothing happens (no sweep, no record, no row touched)
  *   D. each kind deletes only its own data, only of conversations quiet that long
  *   E. the clock is the conversation's last activity; a customer who writes
  *      while the sweep runs keeps everything
  *   F. one sweep at a time (the lease), the automatic schedule
- *   G. the record of every sweep; a failure rolls its batch back and says so
- *   H. a database without migration 079 (or 077): nothing runs, it says so
+ *   G. the record of every sweep; a conversation that can't be deleted stays
+ *      whole and stops neither the others nor the other agents
+ *   H. a database without migration 092, 079 or 077: nothing runs, it says so
+ *   J. per agent: only that agent's conversations, by its id and never by its
+ *      address; what the preview counts is what the sweep deletes
  *   I. who may change it: the management center and the Builder MCP
  */
 
@@ -168,12 +171,13 @@ function ddlOf(table) {
 
 const { apply: apply077 } = require('../db/migrations/run-077-customer-deletion');
 const { apply: apply079 } = require('../db/migrations/run-079-data-retention');
+const { apply: apply092 } = require('../db/migrations/run-092-agent-retention');
 
-async function fresh({ m077 = true, m079 = true } = {}) {
+async function fresh({ m077 = true, m079 = true, m092 = true } = {}) {
   if (E) await E.close();
   E = await engine();
   const WANT = ['agents', 'users', 'conversations', 'messages', 'thinking_steps', 'message_feedback', 'context_data', 'user_symptoms', 'crew_prompts', 'crew_members', 'llm_usage', 'test_runs', 'tasks',
-    'addon_runs', 'trigger_events', 'error_events', 'protection_events', 'builder_agents', 'provider_config'];
+    'addon_runs', 'trigger_events', 'error_events', 'protection_events', 'builder_agents', 'builder_agent_versions', 'builder_workspaces', 'provider_config'];
   const all = new Map(schemaTables().map(t => [getTableConfig(t).name, t]));
   const { alfredApplyJobs } = require('../db/schema/builder');
   all.set('alfred_apply_jobs', alfredApplyJobs);
@@ -184,6 +188,16 @@ async function fresh({ m077 = true, m079 = true } = {}) {
   await E.query(fs.readFileSync(path.join(SERVER, 'db/migrations/059_chat_attachments.sql'), 'utf8'));
   if (m077) await apply077((t, v) => E.query(t, v), { concurrently: false, log: () => {} });
   if (m077 && m079) await apply079((t, v) => E.query(t, v), { log: () => {} });
+  if (m077 && m092) await apply092((t, v) => E.query(t, v), { log: () => {} });
+  for (const a of [A, B]) await addAgent(a);
+}
+
+/** Two Builder agents. The conversations carry the agent's id (metadata.builderAgentId). */
+const A = { id: 'ag_a', slug: 'acme', name: 'Acme' };
+const B = { id: 'ag_b', slug: 'other', name: 'Other' };
+async function addAgent(a, body = {}) {
+  await put('builder_agents', { id: a.id, project_id: a.id, slug: a.slug, active_version_id: `v_${a.id}`, published_version_id: `v_${a.id}` });
+  await put('builder_agent_versions', { id: `v_${a.id}`, agent_id: a.id, number: 1, body: { name: a.name, ...body } });
 }
 
 const one = async (sql, v) => (await E.query(sql, v)).rows[0];
@@ -208,11 +222,12 @@ let seq = 0;
 /**
  * A conversation whose newest message is `last` days old, holding every kind
  * of data, each text carrying `word`. `surface` = metadata.kind (null = a V1 chat).
+ * `agent` = the Builder agent's id on it (null = unknown).
  */
-async function seedConv(agentId, word, { last, created = last + 3, surface = 'live', kind = 'user', withMessages = true } = {}) {
-  const user = await put('users', { external_id: `ext_${word}_${++seq}`, name: word, tenant: 'acme', role: 'user', source: 'web', subscription: 'demo' });
+async function seedConv(agentId, word, { last, created = last + 3, surface = 'live', kind = 'user', withMessages = true, agent = A.id, user = null } = {}) {
+  user = user || await put('users', { external_id: `ext_${word}_${++seq}`, name: word, tenant: 'acme', role: 'user', source: 'web', subscription: 'demo' });
   const conv = await put('conversations', { user_id: user.id, agent_id: agentId, kind, channel: 'web', status: 'active', created_at: ago(created),
-    metadata: { ...(surface ? { kind: surface } : {}), agentSlug: 'acme', name: `${word} says hi` } });
+    metadata: { ...(surface ? { kind: surface } : {}), ...(agent ? { builderAgentId: agent } : {}), agentSlug: 'acme', name: `${word} says hi` } });
   let a = null;
   if (withMessages) {
     await put('messages', { conversation_id: conv.id, role: 'user', content: `${word} says hi`, created_at: ago(last + 0.01) });
@@ -267,14 +282,25 @@ const FULL = { conversation: true, messages: 2, fields: true, context: true, run
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 let R; // the service
-const setPeriods = p => R.setSettings(p, 'tester@lybi.ai');
+const ALL_AGREED = { conversations: 1e6, fields: 1e6, context: 1e6, runs: 1e6 };
+const setPeriods = (p, agent = A) => R.setSettings(agent, p, { actor: 'tester@lybi.ai', expected: ALL_AGREED });
+const settings = (agent = A) => R.getSettings(agent.id);
+/** Sweep as before; `sweep` = the only agent's record. */
+const run = async opts => { const r = await R.sweep(opts); return r.ran ? { ...r, sweep: r.sweeps[0] } : r; };
+const status = (agent = A) => R.status({ ...agent, deleted: false });
+/** A real failure of one conversation: the database refuses to delete / change its add-on runs. */
+const poison = async convId => {
+  await E.query(`CREATE OR REPLACE FUNCTION no_way() RETURNS trigger AS $f$ BEGIN IF OLD.conversation_id = ${Number(convId)} THEN RAISE EXCEPTION 'refused by the test'; END IF; RETURN OLD; END $f$ LANGUAGE plpgsql`);
+  await E.query('CREATE TRIGGER no_way BEFORE DELETE ON addon_runs FOR EACH ROW EXECUTE FUNCTION no_way()');
+};
+const cure = () => E.query('DROP TRIGGER no_way ON addon_runs');
 
 // ─── B. The periods ────────────────────────────────────────────────
 
 async function settingsTests() {
-  section('B. The periods: defaults, validation, what is stored');
+  section("B. One agent's periods: defaults, validation, history, the counts agreed to");
   await fresh();
-  const s = await R.getSettings();
+  const s = await settings();
   check('default: every kind is kept, never changed', same(s.periods, { conversations: null, fields: null, context: null, runs: null }) && s.changedAt === null);
   const bad = input => { try { R.validatePatch(input); return null; } catch (e) { return e.code; } };
   check('refused: an unknown kind', bad({ logs: 7 }) === 'bad_retention');
@@ -285,12 +311,28 @@ async function settingsTests() {
   const after = await setPeriods({ fields: 30 });
   check('a change touches only the kinds sent, and says who and when', same(after.periods, { conversations: null, fields: 30, context: null, runs: null }) && after.changedBy === 'tester@lybi.ai' && !!after.changedAt);
   await setPeriods({ runs: 7 });
-  check('…the next change keeps the earlier one', same((await R.getSettings()).periods, { conversations: null, fields: 30, context: null, runs: 7 }));
+  check('…the next change keeps the earlier one', same((await settings()).periods, { conversations: null, fields: 30, context: null, runs: 7 }));
   await setPeriods({ fields: 'keep' });
-  check('…and "keep" sets it back', (await R.getSettings()).periods.fields === null);
-  check('one provider_config row, a JSON blob', (await one(`SELECT count(*)::int n FROM provider_config WHERE key = 'data_retention'`)).n === 1);
-  await E.query(`UPDATE provider_config SET value = '{"periods":{"fields":14,"runs":"x"}' WHERE key = 'data_retention'`);
-  check('a broken stored value reads as keep, never as a deletion', same((await R.getSettings()).periods, { conversations: null, fields: null, context: null, runs: null }));
+  check('…and "keep" sets it back', (await settings()).periods.fields === null);
+  const log = (await status()).history;
+  check('every change is a row of its own, newest first, with who and from where', log.length === 3 && log[0].periods.fields === null && log[1].periods.runs === 7 && log[1].periods.fields === 30 && log.every(h => h.changedBy === 'tester@lybi.ai' && h.via === 'manage'), log);
+  await setPeriods({ fields: 'keep' });
+  check('…saving the same again adds no row', (await status()).history.length === 3);
+  check('the other agent was not touched', same((await settings(B)).periods, { conversations: null, fields: null, context: null, runs: null }) && (await status(B)).history.length === 0);
+  let refused = null;
+  try { await E.query(`INSERT INTO agent_retention (agent_id, fields_days, changed_by, via) VALUES ('ag_a', 14, 'x', 'mcp')`); } catch (e) { refused = e.message; }
+  check('the database itself refuses a number that is not a choice', !!refused);
+
+  const w = await world();
+  const tryIt = async (p, expected) => { try { await R.setSettings(A, p, { actor: 't', expected }); return null; } catch (e) { return e; } };
+  let e = await tryIt({ conversations: 7 });
+  check('a shorter period without the counts: refused with what it would delete, nothing saved', e && e.code === 'confirm_needed' && e.status === 409 && e.counts.conversations.conversations === 2 && (await settings()).periods.conversations === null, e && e.counts);
+  await seedConv(w.ag.id, 'LATER', { last: 20 });
+  e = await tryIt({ conversations: 7 }, { conversations: 2 });
+  check('…more to delete than the person saw: refused with the new counts', e && e.code === 'confirm_needed' && e.counts.conversations.conversations === 3 && (await settings()).periods.conversations === null);
+  check('…with the right count: saved, and the row keeps what was agreed', (await tryIt({ conversations: 7 }, { conversations: 3 })) === null
+    && (await one('SELECT expected FROM agent_retention ORDER BY id DESC LIMIT 1')).expected.conversations.conversations === 3);
+  check('…a longer period needs no counts', (await tryIt({ conversations: 365 })) === null && (await settings()).periods.conversations === 365);
 }
 
 // ─── C. Nothing set ────────────────────────────────────────────────
@@ -299,13 +341,13 @@ async function defaultsTests() {
   section('C. Nothing set = nothing happens');
   await world();
   const before = await snapshot();
-  const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+  const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
   check('run now: refused, nothing set', r.skipped === 'nothing_set');
   const a = await R.sweep({ trigger: 'auto', actor: 'automatic' });
   check('the automatic one: the same', a.skipped === 'nothing_set');
   check('not one row changed anywhere, no record', same(before, await snapshot()) && (await one(`SELECT count(*)::int n FROM customer_deletions`)).n === 0);
   check('no automatic sweep off Cloud Run (a laptop may point at a shared database)', R.startAutoSweep() === false);
-  const st = await R.status();
+  const st = await status();
   check('the status says: everything kept, ready, never swept', Object.values(st.periods).every(v => v === null) && st.ready && st.lastSweep === null && st.auto === false && same(st.choices, [7, 30, 90, 365]));
 }
 
@@ -327,20 +369,20 @@ async function kindTests() {
   {
     const w = await world();
     await setPeriods({ fields: 30 });
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     const h = await holds(w.old.conv.id);
     check('fields 30: the quiet conversation loses its fields (and their setup marks) only', same(h, { ...FULL, fields: false }), h);
     const blob = (await one(`SELECT data FROM context_data WHERE conversation_id = $1 AND namespace = 'builder_memory'`, [w.old.conv.id])).data;
     check('…the blob keeps its shape: memory is {}, the rest as it was', same(blob.memory, {}) && !('handled' in blob) && blob.thinking._general.plan === 'OLDWORD' && blob.runCounts.i === 3, blob);
     check('…newer conversations, V1 and Alfred chats untouched', (await untouched(w, ['old'])) === null, await untouched(w, ['old']));
     check('…the record counts it under fields', r.ran && r.sweep.totals.fields === 1 && r.sweep.totals.conversations === 0 && r.sweep.totals.runs === 0, r.sweep);
-    const again = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const again = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     check('…a second sweep finds nothing more', again.ran && again.sweep.totals.fields === 0);
   }
   {
     const w = await world();
     await setPeriods({ context: 30 });
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     const h = await holds(w.old.conv.id);
     check('context 30: thinking, summaries, retrieval, Live Brain, Profiler go; fields stay', same(h, { ...FULL, context: false }), h);
     const blob = (await one(`SELECT data FROM context_data WHERE conversation_id = $1 AND namespace = 'builder_memory'`, [w.old.conv.id])).data;
@@ -350,7 +392,7 @@ async function kindTests() {
   {
     const w = await world();
     await setPeriods({ runs: 30 });
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     const h = await holds(w.old.conv.id);
     check('runs 30: add-on runs, error and thinking steps go; the trigger row stays without its words', same(h, { ...FULL, runs: 0, errors: 0, thinking: 0, triggerWords: false }), h);
     check('…messages, fields and context stay; nothing else touched', (await untouched(w, ['old'])) === null, await untouched(w, ['old']));
@@ -360,7 +402,7 @@ async function kindTests() {
     const w = await world();
     await setPeriods({ conversations: 30 });
     const users = (await one('SELECT count(*)::int n FROM users')).n;
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     const left = await E.query(`SELECT 'x' FROM (SELECT x::text t FROM messages x UNION ALL SELECT x::text FROM addon_runs x UNION ALL SELECT x::text FROM context_data x WHERE conversation_id IS NOT NULL
       UNION ALL SELECT x::text FROM trigger_events x UNION ALL SELECT x::text FROM error_events x UNION ALL SELECT x::text FROM thinking_steps x UNION ALL SELECT x::text FROM conversations x) a WHERE t LIKE '%OLDWORD%'`);
     check('conversations 30: the quiet conversation is gone, with everything about it', !(await holds(w.old.conv.id)).conversation && left.rows.length === 0, left.rows.length);
@@ -372,7 +414,7 @@ async function kindTests() {
   {
     const w = await world();
     await setPeriods({ conversations: 365, fields: 7, context: 90, runs: 7 });
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     const o = await holds(w.old.conv.id);
     const m = await holds(w.mid.conv.id);
     check('a shorter period reaches more: fields 7 / runs 7 reach the 10-day one too', same(m, { ...FULL, fields: false, runs: 0, errors: 0, thinking: 0, triggerWords: false }), m);
@@ -382,10 +424,18 @@ async function kindTests() {
   }
   {
     const w = await world();
-    const st = await R.preview({ conversations: 30, fields: 7, context: null, runs: 365 });
-    check('preview: how many conversations each period would reach, nothing changed', st.conversations === 1 && st.fields === 2 && st.context === 0 && st.runs === 0, st);
-    check('…and V1 / Alfred chats are never counted', (await R.preview({ conversations: 7, fields: null, context: null, runs: null })).conversations === 2);
-    void w;
+    await E.query(`UPDATE conversations SET metadata = metadata || '{"audience":"real"}' WHERE id = $1`, [w.mid.conv.id]);
+    const before = await snapshot();
+    const st = await R.preview(A.id, { conversations: 30, fields: 7, runs: 365 });
+    check('preview: the conversations each period would reach, nothing changed', st.conversations.conversations === 1 && st.fields.conversations === 1 && st.context.conversations === 0 && st.runs.conversations === 0 && same(before, await snapshot()), st);
+    check('…how many of real customers, and the dates', st.conversations.real === 0 && st.fields.real === 1 && Math.abs(new Date(st.conversations.from) - (Date.now() - 40 * 86400000)) < 5000, st);
+    check('…V1 / Alfred chats are never counted', (await R.preview(A.id, { conversations: 7 })).conversations.conversations === 2);
+    const p = { conversations: 30, fields: 7, context: 7, runs: 7 };
+    const said = await R.preview(A.id, p);
+    await setPeriods(p);
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    const tables = k => Object.fromEntries(Object.entries(said[k].tables).sort());
+    check('what the preview counted, table by table, is what the sweep deleted', ['conversations', 'fields', 'context', 'runs'].every(k => same(tables(k), Object.fromEntries(Object.entries(r.sweep.kinds[k]).sort()))), [said, r.sweep.kinds]);
   }
 }
 
@@ -411,7 +461,7 @@ async function clockTests() {
     await setPeriods({ [kind]: 30 });
     // The customer writes after the sweep picked the conversation, before it is locked.
     beforeLock = c => c.query(`INSERT INTO messages (conversation_id, role, content, created_at) VALUES ($1, 'user', 'back again', $2)`, [w.old.conv.id, ago(0)]);
-    const r = await R.sweep({ trigger: 'manual', actor: 'tester@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'tester@lybi.ai' });
     beforeLock = null;
     check(`a customer who writes while the sweep runs keeps everything (${kind})`, same(await holds(w.old.conv.id), { ...FULL, messages: 3 }) && r.ran, await holds(w.old.conv.id));
   }
@@ -434,22 +484,22 @@ async function leaseTests() {
     const until = new Date(Date.now() + 5 * 60000).toISOString();
     await put('provider_config', { key: R._internal.LEASE_KEY, value: JSON.stringify({ holder: 'another copy', until }) });
     const before = await snapshot();
-    const r = await R.sweep({ trigger: 'manual', actor: 'a' });
+    const r = await run({ trigger: 'manual', actor: 'a' });
     check('another server copy holds the lease: this one does nothing', r.skipped === 'running' && same(before, await snapshot()));
-    check('…and the status says it is running', (await R.status()).running === true);
+    check('…and the status says it is running', (await status()).running === true);
     check('…its lease was not released by us', JSON.parse((await one(`SELECT value FROM provider_config WHERE key = $1`, [R._internal.LEASE_KEY])).value).holder === 'another copy');
     await E.query(`UPDATE provider_config SET value = $2 WHERE key = $1`, [R._internal.LEASE_KEY, JSON.stringify({ holder: 'another copy', until: new Date(Date.now() - 1000).toISOString() })]);
-    const r2 = await R.sweep({ trigger: 'manual', actor: 'a' });
+    const r2 = await run({ trigger: 'manual', actor: 'a' });
     check('a lease that expired (a copy that died) is taken over', r2.ran === true);
-    check('…and released at the end', (await R.status()).running === false);
+    check('…and released at the end', (await status()).running === false);
   }
   {
     await world();
     await setPeriods({ fields: 30 });
-    const first = await R.sweep({ trigger: 'auto', actor: 'automatic' });
+    const first = await run({ trigger: 'auto', actor: 'automatic' });
     check('the automatic sweep runs when there was none', first.ran && first.sweep.trigger === 'auto' && first.sweep.actor === 'automatic');
     check('…not again within 6 hours', (await R.sweep({ trigger: 'auto', actor: 'automatic' })).skipped === 'not_due');
-    const manual = await R.sweep({ trigger: 'manual', actor: 'a' });
+    const manual = await run({ trigger: 'manual', actor: 'a' });
     check('…"run now" always may', manual.ran === true, manual);
     await E.query(`UPDATE customer_deletions SET at = now() - interval '7 hours'`);
     check('…after 6 hours it is due again', (await R.sweep({ trigger: 'auto', actor: 'automatic' })).ran === true);
@@ -463,13 +513,14 @@ async function recordTests() {
   {
     await world();
     await setPeriods({ fields: 30, runs: 7 });
-    const r = await R.sweep({ trigger: 'manual', actor: 'noa@lybi.ai' });
+    const r = await run({ trigger: 'manual', actor: 'noa@lybi.ai' });
     const row = await one(`SELECT * FROM customer_deletions WHERE id = $1`, [r.sweep.id]);
     check('one row in customer_deletions: what / door retention, who pressed it', row.what === 'retention' && row.door === 'retention' && row.actor === 'noa@lybi.ai');
     check('…state done, the periods it ran with, when it ended, how long', row.counts.state === 'done' && row.counts.periods.fields === 30 && row.counts.periods.runs === 7 && row.counts.periods.conversations === null && row.counts.periods.context === null && !!row.counts.finishedAt && Number.isFinite(row.counts.durationMs), row.counts);
     check('…counts per kind and table, nothing personal', same(row.counts.kinds.fields, { context_data: 1 }) && row.counts.kinds.runs.addon_runs === 4 && !JSON.stringify(row).includes('OLDWORD'), row.counts.kinds);
-    const st = await R.status();
+    const st = await status();
     check('the status shows it as the last sweep, with totals', st.lastSweep.id === r.sweep.id && st.lastSweep.totals.fields === 1 && st.lastSweep.totals.runs === 10 && st.sweeps.length === 1, st.lastSweep);
+    check('…the record names the agent, and the other agent does not see it', row.agent_slug === 'acme' && row.counts.agentId === 'ag_a' && (await status(B)).sweeps.length === 0);
   }
   {
     const w = await world();
@@ -477,41 +528,183 @@ async function recordTests() {
     const before = await holds(w.old.conv.id);
     failOn = /UPDATE customer_deletions SET counts = \$2::jsonb, conversation_ids/;
     const realErr = console.error; console.error = () => {};
-    let err = null;
-    try { await R.sweep({ trigger: 'manual', actor: 'a' }); } catch (e) { err = e.message; }
-    console.error = realErr; failOn = null;
-    check('a failure inside a batch: that batch is rolled back with its counts', err === 'injected failure' && same(await holds(w.old.conv.id), before), err);
-    const st = await R.status();
-    check('…the record says failed, with the reason', st.lastSweep.state === 'failed' && st.lastSweep.error === 'injected failure' && st.lastSweep.totals.runs === 0, st.lastSweep);
-    check('…the lease is free: the next one runs', (await R.sweep({ trigger: 'manual', actor: 'a' })).ran === true);
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    failOn = null;
+    check('a batch that failed once is tried again, one conversation at a time, counted once', r.sweep.state === 'done' && r.sweep.totals.runs === 5 && (await holds(w.old.conv.id)).runs === 0, r.sweep);
+    void before;
+
+    // One conversation that can never be deleted, among three.
+    for (const [kind, gone] of [['runs', h => h.runs === 0], ['conversations', h => !h.conversation]]) {
+      const x = await world();
+      const bad = await seedConv(x.ag.id, 'BADWORD', { last: 50 });
+      const third = await seedConv(x.ag.id, 'THIRD', { last: 60 });
+      const b = await seedConv(x.ag.id, 'BWORD', { last: 50, agent: B.id });
+      await setPeriods({ [kind]: 30 });
+      await setPeriods({ [kind]: 30 }, B);
+      await poison(bad.conv.id);
+      const whole = await holds(bad.conv.id);
+      const out = await run({ trigger: 'manual', actor: 'a' });
+      check(`${kind}: a conversation that can't be deleted stays whole`, same(await holds(bad.conv.id), whole), await holds(bad.conv.id));
+      check('…the others go, before and after it', gone(await holds(x.old.conv.id)) && gone(await holds(third.conv.id)));
+      check('…and the next agent is swept', gone(await holds(b.conv.id)) && out.sweeps.length === 2 && out.sweeps[1].state === 'done');
+      const st = await status();
+      check('…the record says failed, why, and which conversation', st.lastSweep.state === 'failed' && /code P0001/.test(st.lastSweep.error) && !/refused by the test/.test(st.lastSweep.error) && same(st.lastSweep.notDeleted, [bad.conv.id]), st.lastSweep);
+      await cure();
+      const again = await run({ trigger: 'manual', actor: 'a' });
+      check('…the lease is free, and once the cause is gone the next sweep deletes it', again.ran && gone(await holds(bad.conv.id)));
+    }
+    console.error = realErr;
   }
   {
     await world();
     await setPeriods({ fields: 30 });
-    await put('customer_deletions', { what: 'retention', door: 'retention', actor: 'automatic', counts: { state: 'running', trigger: 'auto', periods: {}, kinds: {} } });
-    check('a sweep whose server died shows as interrupted, not running', (await R.status()).lastSweep.state === 'interrupted');
+    await put('customer_deletions', { what: 'retention', door: 'retention', actor: 'automatic', counts: { agentId: 'ag_a', state: 'running', trigger: 'auto', periods: {}, kinds: {} } });
+    check('a sweep whose server died shows as interrupted, not running', (await status()).lastSweep.state === 'interrupted');
   }
 }
 
 // ─── H. Not ready ──────────────────────────────────────────────────
 
 async function readyTests() {
-  section('H. A database without migration 079 (or 077)');
-  for (const [what, opts] of [['without 079', { m079: false }], ['without 077', { m077: false }]]) {
+  section('H. A database without migration 092, 079 or 077');
+  {
+    await fresh({ m092: false });
+    const ag = await put('agents', { name: 'Builder · acme', url_slug: 'acme', domain: 'builder-v2', is_active: false });
+    await seedConv(ag.id, 'OLDWORD', { last: 400 });
+    const before = await snapshot();
+    let e = null;
+    try { await setPeriods({ conversations: 7 }); } catch (err) { e = err; }
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    const st = await status();
+    check('without 092: nothing can be set, nothing runs, the status says not ready', e && e.code === 'not_ready' && r.skipped === 'not_ready' && st.ready === false && Object.values(st.periods).every(v => v === null) && same(before, await snapshot()), [e && e.code, r]);
+    check('…and the overview still opens', (await R.overview()).agents.length === 2);
+  }
+  for (const [what, opts] of [['without 079', { m079: false }]]) {
     await fresh(opts);
     const ag = await put('agents', { name: 'Builder · acme', url_slug: 'acme', domain: 'builder-v2', is_active: false });
     await seedConv(ag.id, 'OLDWORD', { last: 40 });
     await setPeriods({ conversations: 7 });
     const before = await snapshot();
-    const r = await R.sweep({ trigger: 'manual', actor: 'a' });
-    const st = await R.status();
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    const st = await status();
     check(`${what}: the periods are kept, no sweep runs, the status says not ready`, r.skipped === 'not_ready' && same(before, await snapshot()) && st.ready === false && st.periods.conversations === 7 && st.sweeps.length === 0, [r, st.ready]);
   }
   await fresh();
+  await setPeriods({ runs: 7 });
+  check('migration 092 runs twice and keeps the periods', await apply092((t, v) => E.query(t, v), { log: () => {} }).then(() => true, () => false) && (await settings()).periods.runs === 7);
   check('migration 079 runs twice without harm', await apply079((t, v) => E.query(t, v), { log: () => {} }).then(() => true, () => false));
   let refused = null;
   try { await E.query(`INSERT INTO customer_deletions (what, door) VALUES ('anything', 'x')`); } catch (e) { refused = e.message; }
   check('…and still refuses any other "what"', !!refused);
+}
+
+// ─── J. Per agent ──────────────────────────────────────────────────
+
+async function agentTests() {
+  section('J. Per agent: by its id, never by its address');
+  const NOTHING_LOST = c => holds(c.conv.id).then(h => same(h, FULL));
+  const P30 = { conversations: 30, fields: 30, context: 30, runs: 30 };
+  for (const kind of ['conversations', 'fields', 'context', 'runs']) {
+    const w = await world();
+    const b = await seedConv(w.ag.id, 'BWORD', { last: 40, agent: B.id });
+    // One person who talked to both agents.
+    const shared = await seedConv(w.ag.id, 'SHAREDA', { last: 40 });
+    const sharedB = await seedConv(w.ag.id, 'SHAREDB', { last: 40, agent: B.id, user: shared.user });
+    const unknown = await seedConv(w.ag.id, 'UNKNOWN', { last: 400, agent: null });
+    await setPeriods({ [kind]: 30 });
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    check(`${kind}: only this agent loses its data, though all share one address`, !(await NOTHING_LOST(w.old)) && !(await NOTHING_LOST(shared)) && await NOTHING_LOST(b) && await NOTHING_LOST(sharedB) && r.sweeps.length === 1);
+    check('…a conversation whose agent is unknown is never deleted, and is counted', await NOTHING_LOST(unknown) && (await status()).unknown === 1);
+    check('…the person who talked to both stays', !!(await one('SELECT 1 AS x FROM users WHERE id = $1', [shared.user.id])));
+  }
+  {
+    const w = await world();
+    const b = await seedConv(w.ag.id, 'BWORD', { last: 40, agent: B.id });
+    const bMid = await seedConv(w.ag.id, 'BMID', { last: 10, agent: B.id });
+    await setPeriods({ conversations: 30 });
+    await setPeriods({ conversations: 7 }, B);
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    const there = async c => (await holds(c.conv.id)).conversation;
+    check('two agents, two periods, one sweep: each by its own', !(await there(w.old)) && await there(w.mid) && !(await there(b)) && !(await there(bMid)) && r.sweeps.length === 2);
+    check('…one record each', same(r.sweeps.map(s => [s.agentId, s.totals.conversations]), [['ag_a', 1], ['ag_b', 2]]), r.sweeps);
+  }
+  {
+    const w = await world();
+    const b = await seedConv(w.ag.id, 'BWORD', { last: 40, agent: B.id });
+    await setPeriods({ conversations: 30 });
+    await setPeriods({ conversations: 30 }, B);
+    const r = await run({ trigger: 'manual', actor: 'a', agentId: B.id });
+    check('"run now" of one agent leaves the others alone', !(await holds(b.conv.id)).conversation && await NOTHING_LOST(w.old) && r.sweeps.length === 1 && r.sweeps[0].agentId === 'ag_b');
+    const auto = await run({ trigger: 'auto', actor: 'automatic' });
+    check('…and the automatic one then takes only the agent that is due', auto.sweeps.length === 1 && auto.sweeps[0].agentId === 'ag_a');
+  }
+  {
+    const w = await world();
+    await setPeriods(P30);
+    await E.query("UPDATE builder_agents SET slug = 'renamed' WHERE id = 'ag_a'");
+    const fresh1 = { id: 'ag_new', slug: 'acme', name: 'New at the old address' };
+    await addAgent(fresh1);
+    const n = await seedConv(w.ag.id, 'NEWAG', { last: 40, agent: 'ag_new' });
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    check('renamed: the period stays with the agent, and its old conversations go', !(await holds(w.old.conv.id)).conversation && r.sweeps.length === 1);
+    check('…a new agent at its old address inherits nothing', await NOTHING_LOST(n) && same((await settings(fresh1)).periods, { conversations: null, fields: null, context: null, runs: null }));
+    check('…found by its new address', (await R.resolveAgent({ slug: 'renamed' })).id === 'ag_a' && (await R.resolveAgent({ slug: 'acme' })).id === 'ag_new');
+  }
+  {
+    const w = await world();
+    await setPeriods({ conversations: 30 });
+    await E.query("DELETE FROM builder_agents WHERE id = 'ag_a'");
+    const list = (await R.overview()).agents;
+    const line = list.find(a => a.id === 'ag_a');
+    check('a deleted agent with a period stays on the list, by its name', line && line.deleted && line.name === 'Acme' && line.periods.conversations === 30 && list.length === 2, list);
+    const gone = await R.resolveAgent({ id: 'ag_a' });
+    check('…opens by its id only', gone.deleted && (await R.resolveAgent({ slug: 'acme' }).then(() => null, e => e.code)) === 'no_agent' && (await R.status(gone)).periods.conversations === 30);
+    await run({ trigger: 'auto', actor: 'automatic' });
+    check('…its period keeps working', !(await holds(w.old.conv.id)).conversation);
+    await R.setSettings(gone, { conversations: 'keep' }, { actor: 'a' });
+    check('…and can be stopped, and then it leaves the list', (await R.sweep({ trigger: 'manual', actor: 'a' })).skipped === 'nothing_set' && !(await R.overview()).agents.some(a => a.id === 'ag_a'));
+  }
+  {
+    const w = await world();
+    await setPeriods({ fields: 30, runs: 30 });
+    // Between picking the conversations and locking them, someone sets "keep".
+    let once = true;
+    const real = dbStub.query;
+    dbStub.query = async (t, v) => {
+      const out = await real(t, v);
+      if (once && typeof t === 'string' && /ORDER BY c\.id LIMIT/.test(t)) { once = false; await E.query("INSERT INTO agent_retention (agent_id, agent_slug, runs_days, changed_by, via) VALUES ('ag_a', 'acme', 30, 'x', 'mcp')"); }
+      return out;
+    };
+    const r = await run({ trigger: 'manual', actor: 'a' });
+    dbStub.query = real;
+    const h = await holds(w.old.conv.id);
+    check('a period set to "keep" while the sweep runs stops that kind at once; the other kind goes on', !once && h.fields === true && h.runs === 0 && r.sweep.state === 'done', h);
+  }
+  {
+    const w = await world();
+    await setPeriods({ conversations: 7 });
+    await put('provider_config', { key: 'data_retention', value: '{"periods":{"fields":30}}' });
+    const before = await snapshot();
+    const realErr = console.error; let said = ''; console.error = m => { said += m; };
+    const r = await R.sweep({ trigger: 'manual', actor: 'a' });
+    console.error = realErr;
+    check('the old environment-wide setting still holds a period: nothing is deleted, and it says so', r.skipped === 'old_setting' && same(before, await snapshot()) && /data_retention/.test(said) && (await status()).oldSetting === true);
+    await E.query("UPDATE provider_config SET value = 'garbage' WHERE key = 'data_retention'");
+    console.error = () => {};
+    check('…the same when it can not be read', (await R.sweep({ trigger: 'manual', actor: 'a' })).skipped === 'old_setting');
+    console.error = realErr;
+    await E.query(`UPDATE provider_config SET value = '{"periods":{"fields":null}}' WHERE key = 'data_retention'`);
+    check('…one that keeps everything does not block', (await R.sweep({ trigger: 'manual', actor: 'a' })).ran === true);
+    void w;
+  }
+  {
+    await fresh();
+    const waits = async triggers => { await E.query('UPDATE builder_agent_versions SET body = $1::jsonb WHERE agent_id = $2', [JSON.stringify({ name: 'Acme', triggers }), 'ag_a']); return (await status()).triggerWaitDays; };
+    const t = (value, unit, extra = {}) => ({ id: 't', typeId: 'silence', config: { after: { value, unit } }, ...extra });
+    check('the longest quiet time a published trigger waits for', (await waits({ triggers: [t(2, 'hours'), t(14, 'days')] })) === 14);
+    check('…not one that is off, nor any when triggers are off, nor when there is none', (await waits({ triggers: [t(1, 'days'), t(14, 'days', { enabled: false })] })) === 1
+      && (await waits({ enabled: false, triggers: [t(14, 'days')] })) === null && (await waits(undefined)) === null);
+  }
 }
 
 // ─── I. Who may change it ──────────────────────────────────────────
@@ -521,8 +714,8 @@ async function accessTests() {
   const express = require('express');
   const me = { all: false, signedIn: true, email: 'bank@bank.example' };
   stub('builder/services/manageAccess.js', {
-    agentsFor: async () => [], canOpen: async () => ({ exists: true, allowed: true }),
-    grantsFor: async email => (email === 'boss@lybi.ai' ? { email, all: true, agentIds: [] } : email === 'bank@bank.example' ? { email, all: false, agentIds: ['ag'] } : null),
+    agentsFor: async () => [{ ...A, archived: false, test: false }, { ...B, archived: false, test: false }], canOpen: async () => ({ exists: true, allowed: true }),
+    grantsFor: async email => (email === 'boss@lybi.ai' ? { email, all: true, agentIds: [] } : email === 'bank@bank.example' ? { email, all: false, agentIds: ['ag_a'] } : null),
     listGrants: async () => [],
   });
   stub('builder/services/manageSession.js', { verify: async () => (me.signedIn ? { email: me.email, name: 'X' } : null), fromRequest: () => 'x' });
@@ -531,32 +724,39 @@ async function accessTests() {
   app.use(express.json());
   app.use('/api/manage', require('../builder/routes/manageRoute'));
   const srv = app.listen(0);
-  const call = async (method, p, body) => {
+  const callAt = async (method, p, body) => {
     const x = await fetch(`http://127.0.0.1:${srv.address().port}/api/manage/retention${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return { status: x.status, ...(await x.json()) };
   };
+  const call = (method, p, body, slug = 'acme') => callAt(method, `/agent${p}?slug=${slug}`, body);
   try {
     await world();
     let g = await call('GET', '');
-    check('a bank manager reads it — read only', g.status === 200 && g.canEdit === false && g.kinds.length === 4 && g.ready === true);
+    check("a bank manager reads their own agent's periods — read only", g.status === 200 && g.canEdit === false && g.kinds.length === 4 && g.ready === true && g.agent.id === 'ag_a', g);
+    const others = [await call('GET', '', null, 'other'), await call('GET', '', null, 'no-such-agent'), await callAt('GET', '/agent?id=ag_b')];
+    check('…another agent and one that does not exist: the same 403', others.every(t => t.status === 403 && t.code === 'no_agent_access' && t.error === others[0].error), others);
+    check('…not the list of every agent', (await callAt('GET', '')).code === 'not_all');
     const before = await snapshot();
-    const tries = [await call('PUT', '', { conversations: 7 }), await call('POST', '/run', {}), await call('POST', '/preview', { conversations: 7 })];
-    check('…the server refuses their change, run and preview (403 read_only)', tries.every(t => t.status === 403 && t.code === 'read_only') && (await R.getSettings()).periods.conversations === null && same(before, await snapshot()), tries);
+    const tries = [await call('PUT', '', { periods: { conversations: 7 }, expected: ALL_AGREED }), await call('POST', '/run', {}), await call('POST', '/preview', { conversations: 7 })];
+    check('…the server refuses their change, run and preview (403 read_only)', tries.every(t => t.status === 403 && t.code === 'read_only') && same(before, await snapshot()), tries);
     me.signedIn = false;
-    check('signed out: 401', (await call('GET', '')).status === 401 && (await call('PUT', '', { fields: 7 })).status === 401);
+    check('signed out: 401', (await call('GET', '')).status === 401 && (await callAt('GET', '')).status === 401 && (await call('PUT', '', { periods: { fields: 7 } })).status === 401);
     Object.assign(me, { signedIn: true, email: 'boss@lybi.ai' });
     g = await call('GET', '');
     check('the Lybi team (every-agent grant) may edit', g.status === 200 && g.canEdit === true);
+    check('…and gets 404 for an agent that does not exist', (await call('GET', '', null, 'no-such-agent')).code === 'no_agent');
     const pv = await call('POST', '/preview', { fields: 30 });
-    check('…preview: what the next sweep would reach', pv.status === 200 && pv.counts.fields === 1 && pv.counts.conversations === 0, pv);
-    check('…a wrong value: 400 bad_retention, nothing saved', (await call('PUT', '', { fields: 14 })).code === 'bad_retention' && (await R.getSettings()).periods.fields === null);
-    const put1 = await call('PUT', '', { fields: 30 });
-    check('…a change: saved in their name, the whole state back', put1.status === 200 && put1.periods.fields === 30 && put1.changedBy === 'boss@lybi.ai' && put1.canEdit === true, put1);
-    const run = await call('POST', '/run', {});
-    check('…run now: answers when done, with the record', run.status === 200 && run.lastSweep && run.lastSweep.actor === 'boss@lybi.ai' && run.lastSweep.trigger === 'manual' && run.lastSweep.totals.fields === 1, run.lastSweep);
-    await call('PUT', '', { fields: 'keep' });
-    const none = await call('POST', '/run', {});
-    check('…nothing set: 409 nothing_set', none.status === 409 && none.code === 'nothing_set');
+    check('…preview: what the next sweep would reach', pv.status === 200 && pv.counts.fields.conversations === 1 && pv.counts.conversations.conversations === 0, pv);
+    check('…a wrong value: 400 bad_retention, nothing saved', (await call('PUT', '', { periods: { fields: 14 } })).code === 'bad_retention' && (await settings()).periods.fields === null);
+    const no = await call('PUT', '', { periods: { fields: 30 } });
+    check('…without the counts: 409 confirm_needed with them, nothing saved', no.status === 409 && no.code === 'confirm_needed' && no.counts.fields.conversations === 1 && (await settings()).periods.fields === null, no);
+    const put1 = await call('PUT', '', { periods: { fields: 30 }, expected: { fields: 1 } });
+    check('…with them: saved in their name, the whole state back', put1.status === 200 && put1.periods.fields === 30 && put1.changedBy === 'boss@lybi.ai' && put1.canEdit === true && put1.history.length === 1, put1);
+    const all = await callAt('GET', '');
+    check('…every agent with its own periods', all.status === 200 && all.agents.length === 2 && all.agents.find(a => a.id === 'ag_a').periods.fields === 30 && all.agents.find(a => a.id === 'ag_b').periods.fields === null, all.agents);
+    const run1 = await call('POST', '/run', {});
+    check('…run now: answers when done, with the record', run1.status === 200 && run1.lastSweep && run1.lastSweep.actor === 'boss@lybi.ai' && run1.lastSweep.trigger === 'manual' && run1.lastSweep.totals.fields === 1, run1.lastSweep);
+    check('…run of an agent with nothing set: 409 nothing_set', (await call('POST', '/run', {}, 'other')).code === 'nothing_set');
   } finally { srv.close(); }
 
   section('I. Who may change it: the Builder MCP');
@@ -575,28 +775,38 @@ async function accessTests() {
   try {
     await world();
     let t = await callM('GET', '');
-    check('the entry page teaches it', t.text.includes('/retention') && /LAST ACTIVITY/.test(t.text) && /"confirm": true/.test(t.text));
+    check('the entry page teaches it', t.text.includes('/agents/<slug>/retention') && /LAST ACTIVITY/.test(t.text) && /"confirm": true/.test(t.text) && /"expected"/.test(t.text));
     t = await callM('GET', '/retention');
-    check('GET /retention: every kind in words, never set, no sweeps', t.status === 200 && /Fields \(the collected values\): keep/.test(t.text) && /Never set/.test(t.text) && /none yet/.test(t.text), t.text);
+    check('GET /retention: every agent', t.status === 200 && /- Acme \(acme\): everything kept/.test(t.text) && /- Other \(other\): everything kept/.test(t.text), t.text);
+    const P = '/agents/acme/retention';
+    t = await callM('GET', P);
+    check('one agent: every kind in words, never set, no sweeps', t.status === 200 && /Fields \(the collected values\): keep/.test(t.text) && /Never set/.test(t.text) && /none yet/.test(t.text), t.text);
+    check('an agent that does not exist: 404', (await callM('GET', '/agents/nope/retention')).status === 404);
     const before = await snapshot();
-    t = await callM('POST', '/retention', { fields: 30 });
-    check('a change without a personal link: 403, nothing changed', t.status === 403 && (await R.getSettings()).periods.fields === null, t.text);
-    t = await callM('POST', '/retention/run', {});
+    t = await callM('POST', P, { fields: 30, confirm: true, expected: { fields: 9 } });
+    check('a change without a personal link: 403, nothing changed', t.status === 403 && (await settings()).periods.fields === null, t.text);
+    t = await callM('POST', P + '/run', {});
     check('run now without a personal link: 403', t.status === 403 && same(before, await snapshot()));
     as.owner = 'bank@bank.example';
-    t = await callM('POST', '/retention', { fields: 30, confirm: true });
-    check('a personal link of someone not on the Lybi team: 403', t.status === 403 && /not an every-agent manager/.test(t.text) && (await R.getSettings()).periods.fields === null, t.text);
+    t = await callM('POST', P, { fields: 30, confirm: true, expected: { fields: 9 } });
+    check('a personal link of someone not on the Lybi team: 403', t.status === 403 && /not an every-agent manager/.test(t.text) && (await settings()).periods.fields === null, t.text);
     as.owner = 'boss@lybi.ai';
-    t = await callM('POST', '/retention', { fields: 30 });
-    check('the Lybi team: a change that would delete something asks for confirm first, nothing saved', t.status === 409 && /of 1 conversation/.test(t.text) && (await R.getSettings()).periods.fields === null, t.text);
-    t = await callM('POST', '/retention', { fields: 30, confirm: true });
-    check('…with confirm: saved in the link owner\'s name', t.status === 200 && /Saved by boss@lybi.ai/.test(t.text) && (await R.getSettings()).periods.fields === 30, t.text);
-    t = await callM('POST', '/retention', { context: 365 });
-    check('…a change that deletes nothing now needs no confirm', t.status === 200 && (await R.getSettings()).periods.context === 365, t.text);
-    t = await callM('POST', '/retention', { logs: 7 });
+    for (const p of ['/retention', '/retention/run']) t = await callM('POST', p, { fields: 30, confirm: true });
+    check('the old doors for the whole environment: 410, nothing changed', t.status === 410 && /\/agents\/<slug>\/retention/.test(t.text) && same(before, await snapshot()), t.text);
+    t = await callM('POST', P, { fields: 30, confirm: true });
+    check('the Lybi team: a change that would delete something is refused with the counts, even with a bare confirm', t.status === 409 && /of 1 conversation/.test(t.text) && (await settings()).periods.fields === null, t.text);
+    const body = JSON.parse(t.text.split('\n').pop());
+    t = await callM('POST', P, body);
+    check('…the body it wrote saves it, in the link owner\'s name', t.status === 200 && /Saved by boss@lybi.ai/.test(t.text) && (await settings()).periods.fields === 30 && (await settings(B)).periods.fields === null, t.text);
+    t = await callM('POST', P, { context: 365 });
+    check('…a change that deletes nothing now needs no confirm', t.status === 200 && (await settings()).periods.context === 365, t.text);
+    t = await callM('POST', P, { logs: 7 });
     check('…a wrong kind: 400, nothing changed', t.status === 400 && /Unknown kind/.test(t.text));
-    t = await callM('POST', '/retention/run', {});
+    t = await callM('POST', P + '/run', {});
     check('…run now: done, with what it deleted', t.status === 200 && /^Done:/.test(t.text) && /run now by boss@lybi.ai — conversations 0, fields 1, context 0/.test(t.text), t.text);
+    await E.query("DELETE FROM builder_agents WHERE id = 'ag_a'");
+    t = await callM('GET', '/agents/ag_a/retention');
+    check('…a deleted agent opens by its id', t.status === 200 && /a deleted agent/.test(t.text) && /agents\/ag_a\/retention/.test(t.text) && (await callM('GET', P)).status === 404, t.text);
   } finally { msrv.close(); }
 }
 
@@ -610,7 +820,8 @@ async function accessTests() {
     const realLog = console.log;
     console.log = (...a) => { if (!String(a[0]).startsWith('[retention]')) realLog(...a); };
     await settingsTests(); await defaultsTests(); await kindTests(); await clockTests();
-    await leaseTests(); await recordTests(); await readyTests(); await accessTests();
+    await leaseTests(); await recordTests(); await readyTests(); await agentTests();
+    if (!process.argv.includes('--service')) await accessTests();
     console.log = realLog;
     await E.close();
   }

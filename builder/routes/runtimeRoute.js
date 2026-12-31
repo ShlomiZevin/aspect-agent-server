@@ -29,6 +29,7 @@ const conversationPush = require('../../services/conversation-push.service');
 const errorCenter = require('../services/errorCenter');
 const errorRules = require('../services/errorRules');
 const conversationAudience = require('../runtime/conversationAudience');
+const conversationAgent = require('../services/conversationAgent');
 const { suspensionOf } = require('../runtime/userSuspension');
 const { mergeMetadata } = require('../runtime/conversationMeta');
 const streamSurface = require('../runtime/streamSurface');
@@ -159,6 +160,8 @@ router.post('/:slug/conversations', async (req, res) => {
       metadata: {
         kind: surface,
         agentSlug: slug,
+        // The agent itself, by its id: the address can move to another one (#1118).
+        ...(await conversationAgent.stampFor(slug)),
         // Real customer or test (#968) — decided HERE, once, and kept:
         // 'real' only for the customer chat by a user marked "Real
         // customer" in Admin → Users; everything else 'test'. Triggers

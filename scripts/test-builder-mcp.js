@@ -978,11 +978,15 @@ async function removeIfPresent(slug) {
 
     // ── data retention — reads here; every write is refused without a personal link ──
     section('data retention');
-    check('entry page teaches retention', doc.text.includes(`${base}/retention`) && doc.text.includes(`${base}/retention/run`));
+    check('entry page teaches retention', doc.text.includes(`${base}/retention`) && doc.text.includes(`${base}/agents/<slug>/retention/run`));
     const ret = await get('/retention');
-    check('retention read: every kind and the last sweeps', ret.status === 200 && ret.text.includes('# Data retention of this environment') && /Run records .*: /.test(ret.text) && /Last sweeps \(\d+\):/.test(ret.text), ret.text.slice(0, 200));
-    check('retention change without a personal link → 403, nothing changed', (await post('/retention', { runs: 365, confirm: true })).status === 403);
-    check('retention run without a personal link → 403', (await post('/retention/run', {})).status === 403);
+    check('retention read: every agent', ret.status === 200 && ret.text.includes('# Data retention of every agent'), ret.text.slice(0, 200));
+    const retOf = (/^- .*\(([a-z0-9-]+)\): /m.exec(ret.text) || [])[1];
+    const retOne = await get(`/agents/${retOf}/retention`);
+    check('retention of one agent: every kind, the last sweeps, the changes', retOne.status === 200 && /Run records .*: /.test(retOne.text) && /Last sweeps \(\d+\):/.test(retOne.text) && /Changes \(\d+\):/.test(retOne.text), retOne.text.slice(0, 200));
+    check('retention change without a personal link → 403, nothing changed', (await post(`/agents/${retOf}/retention`, { runs: 365, confirm: true })).status === 403);
+    check('retention run without a personal link → 403', (await post(`/agents/${retOf}/retention/run`, {})).status === 403);
+    check('the old environment-wide retention doors → 410, nothing changed', (await post('/retention', { runs: 365 })).status === 410 && (await post('/retention/run', {})).status === 410);
 
     // ── a personal OpenAI key — refused here (no personal link); the real issue: scripts/test-personal-openai-key.js ──
     section('personal OpenAI key');
