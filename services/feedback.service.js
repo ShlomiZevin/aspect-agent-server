@@ -1,7 +1,10 @@
 const db = require('./db.pg');
-const { messages, messageFeedback, feedbackTags, agents, conversations } = require('../db/schema');
+const { messages, messageFeedback, feedbackTags, agents, conversations, users } = require('../db/schema');
 const { eq, and, desc, sql, ilike, lt } = require('drizzle-orm');
 const { sanitizeFeedbackHtml, looksLikeHtml } = require('./sanitize-feedback-html');
+const { sendFeedbackEmail } = require('./email.service');
+
+const escapeHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
  * Feedback Service
@@ -173,6 +176,7 @@ class FeedbackService {
       })
       .returning();
 
+    this._emailFeedback(feedback, { agentId: conversation?.agentId });
     return feedback;
   }
 
@@ -221,7 +225,42 @@ class FeedbackService {
       })
       .returning();
 
+    this._emailFeedback(feedback, { agentId: agent.id });
     return feedback;
+  }
+
+  /**
+   * Mail every new feedback item to Aspect's inbox (task #139). Fire and
+   * forget: the row is already saved, so a mail failure is only logged and
+   * never fails the user's submit.
+   */
+  _emailFeedback(feedback, { agentId }) {
+    (async () => {
+      const [agent] = agentId
+        ? await this.drizzle.select({ name: agents.name }).from(agents).where(eq(agents.id, agentId)).limit(1)
+        : [];
+      const [user] = feedback.createdBy
+        ? await this.drizzle.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, feedback.createdBy)).limit(1)
+        : [];
+      const contentOf = async id => {
+        if (!id) return null;
+        const [m] = await this.drizzle.select({ content: messages.content }).from(messages).where(eq(messages.id, id)).limit(1);
+        return m?.content ? m.content.slice(0, 1500) : null;
+      };
+      const text = feedback.feedbackText || '';
+      await sendFeedbackEmail({
+        agentName: agent?.name || 'Unknown agent',
+        source: feedback.source || 'message',
+        // Message feedback is stored unsanitised — sanitise before it goes into a mail.
+        bodyHtml: looksLikeHtml(text) ? sanitizeFeedbackHtml(text) : escapeHtml(text),
+        tags: feedback.tags,
+        contact: feedback.contact,
+        contextUrl: feedback.contextUrl,
+        user,
+        question: await contentOf(feedback.userMessageId),
+        answer: await contentOf(feedback.assistantMessageId),
+      });
+    })().catch(err => console.error(`❌ Feedback email failed (feedback ${feedback.id}):`, err.message));
   }
 
   /**

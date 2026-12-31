@@ -294,6 +294,94 @@ async function sendAgentErrorEmail({ agentName, contactEmails, errorMessage, con
 }
 
 /**
+ * Every feedback item, whatever it is about, goes to Aspect's inbox (task
+ * #139) — customers use the feedback button too, not only us. No attempt to
+ * pick out the data-related ones: that would need an LLM to classify each.
+ *
+ * `bodyHtml` is the already-sanitised feedback HTML (general feedback) or
+ * escaped plain text. Pasted screenshots arrive as data: URIs, which Gmail
+ * strips — they are moved into inline cid attachments instead.
+ */
+async function sendFeedbackEmail({ agentName, source, bodyHtml, tags, contact, contextUrl, user, question, answer }) {
+  const recipients = 'info@aspect-tech.com';
+
+  const attachments = [];
+  const html = String(bodyHtml || '').replace(/src="data:(image\/[a-z+.-]+);base64,([^"]+)"/gi, (m, type, data) => {
+    const cid = `fb-img-${attachments.length + 1}@aspect`;
+    attachments.push({ filename: `screenshot-${attachments.length + 1}.${type.split('/')[1].replace('jpeg', 'jpg').replace(/\+.*/, '')}`, content: Buffer.from(data, 'base64'), contentType: type, cid });
+    return `src="cid:${cid}"`;
+  });
+
+  const row = (label, value) => value ? `
+              <tr><td style="padding:10px 16px;border-bottom:1px solid #E5E7EB;">
+                <div style="font-size:11px;font-weight:600;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;">${label}</div>
+                <div style="font-size:13px;color:#374151;white-space:pre-wrap;word-break:break-word;">${value}</div>
+              </td></tr>` : '';
+  const tagNames = (tags || []).map(t => t?.name || t).filter(Boolean).join(', ');
+  const plain = stripHtml(html).replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  const who = user ? [user.name, user.email].filter(Boolean).join(' · ') : '';
+
+  const page = `
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="margin:0;padding:0;background:#F9FAFB;font-family:Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#F9FAFB;padding:32px 0;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,0.08);overflow:hidden;">
+        <tr>
+          <td style="background:#2563EB;padding:24px 32px;">
+            <span style="color:#fff;font-size:20px;font-weight:700;">${escapeHtml(agentName)}</span>
+            <span style="color:#BFDBFE;font-size:14px;margin-left:12px;">New feedback</span>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:24px 32px 8px;">
+            <div dir="auto" style="font-size:15px;color:#111827;line-height:1.55;word-break:break-word;">${html}</div>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:8px 32px 24px;">
+            <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E5E7EB;border-radius:6px;overflow:hidden;">
+              ${row('Type', source === 'general' ? 'General feedback (feedback button)' : 'Feedback on a chat answer')}
+              ${row('From', escapeHtml(who))}
+              ${row('Contact', escapeHtml(contact))}
+              ${row('Page', contextUrl ? `<a href="${escapeHtml(contextUrl)}" style="color:#2563EB;">${escapeHtml(contextUrl)}</a>` : '')}
+              ${row('Question', escapeHtml(question))}
+              ${row('Answer', escapeHtml(answer))}
+              ${row('Tags', escapeHtml(tagNames))}
+              ${row('Time', new Date().toUTCString())}
+            </table>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+
+  await transporter.sendMail({
+    from: `"${String(agentName).replace(/"/g, '')} Feedback" <${process.env.GMAIL_USER}>`,
+    to: recipients,
+    replyTo: contact && /@/.test(contact) ? contact : (user?.email || undefined),
+    subject: `Feedback: ${agentName} - ${plain.slice(0, 80) || 'screenshot'}`,
+    html: page,
+    text: [
+      `New feedback - ${agentName}`, '',
+      plain,
+      '',
+      who && `From: ${who}`,
+      contact && `Contact: ${contact}`,
+      contextUrl && `Page: ${contextUrl}`,
+      question && `Question: ${question}`,
+      answer && `Answer: ${answer}`,
+      tagNames && `Tags: ${tagNames}`,
+    ].filter(x => x !== false && x !== null && x !== undefined).join('\n'),
+    attachments,
+  });
+}
+
+/**
  * Send a "What's New" digest email listing every deployed task that the
  * recipient hasn't dismissed yet. Mirrors the in-app What's New list.
  *
@@ -521,4 +609,4 @@ async function sendPageNoteEmail({ to, subject, page, text, visitor }) {
   });
 }
 
-module.exports = { sendLybiContactEmail, sendPageNoteEmail, sendAspectContactEmail, sendTaskAttentionEmail, sendAgentErrorEmail, sendDeployedDigestEmail, sendErrorCenterAlert, sendBlockerAlertEmail };
+module.exports = { sendLybiContactEmail, sendPageNoteEmail, sendAspectContactEmail, sendTaskAttentionEmail, sendAgentErrorEmail, sendDeployedDigestEmail, sendErrorCenterAlert, sendBlockerAlertEmail, sendFeedbackEmail };
