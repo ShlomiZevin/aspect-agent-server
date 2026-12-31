@@ -75,6 +75,7 @@ const environments = require('../environments');
 const mcpCopy = require('../services/mcpCopy');
 const mcpTriggers = require('../services/mcpTriggers');
 const crewTree = require('../services/crewTree');
+const { listThinkingDomains } = require('../services/thinkingDomains');
 const modelRoute = require('../../services/modelRoute');
 const protection = require('../protection');
 const voiceSettings = require('../voice');
@@ -391,6 +392,7 @@ saved for the others unless the person passes it on.
 | One addon run in full — assembled prompt, raw and parsed output | \`${base}/runs/<id>\` |
 | **A whole conversation as JSON, for analysis** — every message, and under each reply the addon runs of that turn with their outputs and field writes. \`include=messages\` for the text only, \`include=full\` to add every assembled prompt (large). Default \`outputs\` | \`${base}/conversations/<id>/export?include=outputs\` |
 | **Where a conversation stands right now** — every field's value, the thinking, the summaries, and the crew it is in | \`${base}/conversations/<id>/state\` |
+| **Its thinking domains** — per crew, in order: every Thinker and Field Interviewer, the domain it writes ({{thinking:DOMAIN}}), on / off, and which domains several of them share. What a domain holds in a conversation is in that conversation's state, where \`thinkingWriters\` says which add-on wrote it last | \`${base}/agents/<slug>/thinking\` |
 | History of changes to an agent, and why | \`${base}/agents/<slug>/log\` |
 | **How its crews are grouped in the Builder's CREWS list** — the manual tree (which crew is shown under which), display only | \`${base}/agents/<slug>/crew-tree\` |
 | **Its model route** — Direct (our provider keys) or Vertex (every model call through Google Vertex AI), whether Vertex is set up on this server, and every add-on whose model can't run on Vertex | \`${base}/agents/<slug>/model-route\` |
@@ -2980,6 +2982,35 @@ router.post('/agents/:slug/model-route', async (req, res) => {
   } catch (err) {
     console.error('[builder-mcp] model-route write failed:', err);
     res.status(500).type('text/plain').send(`Could not change the model route: ${err.message}`);
+  }
+});
+
+/**
+ * The agent's thinking domains (#1073) — the list behind the Builder's
+ * Thinking page, without reading the whole body. Definitions only; results
+ * are in /conversations/<id>/state.
+ */
+router.get('/agents/:slug/thinking', async (req, res) => {
+  try {
+    const project = await builderProjects.hydrateProject({ agentSlug: req.params.slug });
+    const agent = project && project.agents[0];
+    if (!agent) return res.status(404).type('text/plain').send(`No agent with slug "${req.params.slug}". Fetch ../agents for the list.`);
+    const groups = listThinkingDomains(agent);
+    sendText(res, [
+      `# Thinking domains of ${agent.name || agent.slug}`,
+      '',
+      'domain — add-on name · type · on / off. "shared" = several add-ons write this domain; it holds one result, from whichever ran last.',
+      '',
+      ...(groups.length === 0 ? ['(no thinking domains)'] : groups.flatMap(g => [
+        `## ${g.crew}${g.crewId ? ` (${g.crewId})` : ''}`,
+        ...g.domains.map(d => `- \`${d.domain}\` — ${d.name} · ${d.type} · ${d.on ? 'on' : 'off'}${d.shared ? ' · shared' : ''}`),
+        '',
+      ])),
+      `What they hold in a conversation: ${urls(req).base}/conversations/<id>/state ("thinking", "thinkingWriters").`,
+    ].join('\n'));
+  } catch (err) {
+    console.error('[builder-mcp] thinking domains failed:', err);
+    res.status(500).type('text/plain').send(`Could not read the thinking domains: ${err.message}`);
   }
 });
 

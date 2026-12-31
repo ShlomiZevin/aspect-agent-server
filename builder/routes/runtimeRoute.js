@@ -417,8 +417,11 @@ router.get('/:slug/conversations/:convId/messages', async (req, res) => {
  *     {
  *       memory:    { "<domain>": { fieldName: value, ... }, ... },
  *       thinking:  { "<domain>": { fieldName: value, ... }, ... },
- *       summary:   { "<summarizerName>": { text, watermark, ranAt }, ... }
+ *       summary:   { "<summarizerName>": { text, watermark, ranAt }, ... },
+ *       thinkingWriters: { "<domain>": { instanceId, at }, ... }
  *     }
+ *   `thinkingWriters` (#1073) = the add-on that wrote each thinking domain
+ *   last; left out when it can't be read.
  *   `memory` holds facts (Field/Vibe Extractor writes); `thinking`
  *   holds the current plan (Thinker / Field Interviewer writes);
  *   `summary` holds rolling Summarizer checkpoints. The `_general`
@@ -432,11 +435,18 @@ router.get('/:slug/conversations/:convId/memory', async (req, res) => {
     if (!ownerUserId) return res.status(400).json({ error: 'Missing ownerUserId' });
     const userId = await resolveUserId(String(ownerUserId), req);
     const builderMemory = require('../runtime/builderMemory');
-    const blob = await builderMemory.loadMemory(userId, Number(convId));
+    const [blob, thinkingWriters] = await Promise.all([
+      builderMemory.loadMemory(userId, Number(convId)),
+      require('../runtime/addonRunsStore').thinkingWriters(convId).catch(err => {
+        console.warn('[builder] thinking writers not read:', safeError(err));
+        return null;
+      }),
+    ]);
     res.json({
       memory:    blob.memory,
       ...collectedOf(blob),
       thinking:  blob.thinking,
+      ...(thinkingWriters ? { thinkingWriters } : {}),
       summary:   blob.summary || {},
       // Ephemeral KB Retriever slots ({{kb:NAME}} injection text) — the
       // Live Brain panel renders these under "Knowledge".

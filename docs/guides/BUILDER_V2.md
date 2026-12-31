@@ -3941,3 +3941,18 @@ with no Lybi server in between, and read what they spent.
 - **API:** `identities` in `GET /api/manage/users` and `…/agents/:slug/users`; `GET /api/manage/team-identity` and
   `…/agents/:slug/team-identity` with `?side=&email=&page=`. **MCP:** `/agents/<slug>/users`, `/agents/<slug>/team-identity`.
   **Test:** `node scripts/test-team-identities.js` (offline, PGlite).
+
+### 93. The Thinking page (board #1073)
+
+- **Setup → Thinking**, `/<agent>/builder/thinking` (`components/ThinkingScreen/`). Every thinking domain the agent defines,
+  by crew, the agent's own chain first ("Every crew"), with what it holds in the chat open on the right. Read only.
+- **A domain is defined by** a Thinker or a Field Interviewer; the key is trimmed and defaulted as they do when they write.
+  The list: `state/thinkingDomains.ts` (server twin for the MCP: `builder/services/thinkingDomains.js`).
+- **Two add-ons, one domain.** The brain holds one slot, so the result shows only under the one that wrote it last; the others
+  say whose it is. Who wrote it: `thinkingWriters` in the memory GET, from the saved runs (`addonRunsStore.thinkingWriters`);
+  live, the add-on of the `addon.output` event. Without a known writer it shows once, "Written by A or B".
+- **Quiet on purpose (#906).** No counts, marks, blinking or animation, and nothing opens by itself. Names are alphabetical at
+  every level because the model's key order and the database's differ; lists keep their order.
+- **A chat that was left never shows in the next one:** the brain cache is emptied when the open conversation changes, and late
+  answers or writes of the previous one are dropped (`BuilderContext`). This holds for the Fields panel too.
+- **MCP:** `GET /agents/<slug>/thinking`. **Test:** `node scripts/test-thinking-domains.js` (offline, PGlite).

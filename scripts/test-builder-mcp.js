@@ -437,6 +437,11 @@ async function removeIfPresent(slug) {
     check('…with its number', head.number === agentNum, `v${head.number}`);
     check('head of an unknown agent is null', (await bp.agentHead({ agentSlug: 'zz-no-such-agent' })) === null);
 
+    section('thinking domains (#1073)');
+    const thinkingRead = await get(`/agents/${TEST_SLUG}/thinking`);
+    check('GET /thinking lists the domains', thinkingRead.status === 200 && thinkingRead.text.startsWith('# Thinking domains of'), thinkingRead.text.slice(0, 80));
+    check('entry page teaches /thinking', doc.text.includes(`${base}/agents/<slug>/thinking`));
+
     // ── crew tree (#855) — the CREWS sidebar's display-only hierarchy ──
     // Two extra crews on the test agent (deleted again in `finally`).
     section('crew tree (#855)');

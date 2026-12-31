@@ -109,7 +109,29 @@ async function recentRunsForConversation(conversationId, pluginId, limit = 40) {
     .limit(limit);
 }
 
+/**
+ * Which add-on wrote each thinking domain last in this conversation:
+ * `{ [domain]: { instanceId, at } }` (#1073). The brain keeps one slot per
+ * domain, so when two crews share one only the runs can tell whose result it
+ * holds. A run that wrote a domain carries its replace marker (Thinker, Field
+ * Interviewer). Reads through `addon_runs_conversation_idx`.
+ */
+async function thinkingWriters(conversationId) {
+  const res = await drizzle().execute(sql`
+    SELECT DISTINCT ON (w->>'domain') w->>'domain' AS domain, r.instance_id, r.ended_at AT TIME ZONE 'UTC' AS at
+      FROM addon_runs r
+     CROSS JOIN LATERAL jsonb_array_elements(
+       CASE WHEN jsonb_typeof(r.run_data->'memoryWrites') = 'array' THEN r.run_data->'memoryWrites' ELSE '[]'::jsonb END) AS w
+     WHERE r.conversation_id = ${Number(conversationId)}::int
+       AND r.plugin_id IN ('thinker', 'field-interviewer')
+       AND r.status = 'success'
+       AND w->>'kind' = 'thinking' AND w->>'replace' = 'true' AND w->>'domain' IS NOT NULL
+     ORDER BY w->>'domain', r.ended_at DESC, r.started_at DESC`);
+  return Object.fromEntries((res.rows || []).map(r => [r.domain, { instanceId: r.instance_id, at: r.at }]));
+}
+
 module.exports = {
+  thinkingWriters,
   insertRun,
   attachRunsToMessage,
   runsForMessage,
