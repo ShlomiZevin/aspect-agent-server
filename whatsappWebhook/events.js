@@ -101,9 +101,18 @@ async function store(rows) {
 }
 
 /**
+ * SQL: was this conversation / message deleted meanwhile (#1118)? The rows
+ * written here hold the person's words and phone, so nothing of a deleted one
+ * may be written after it. Waits for a delete in progress (FOR KEY SHARE).
+ */
+const gone = (table, p) => `(${p}::int IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ${p}::int FOR KEY SHARE))`;
+const eitherGone = (conv, msg) => `(${gone('conversations', conv)} OR ${gone('messages', msg)})`;
+
+/**
  * One message we sent (kind 'sent'), linked to the event it answers and, when
  * it carries a conversation message, to that message (`messageId`, #1100) —
- * its sent → delivered → read statuses join it by wamid.
+ * its sent → delivered → read statuses join it by wamid. Not written when that
+ * conversation or message was deleted meanwhile.
  */
 async function recordSent({
   phoneNumberId, displayPhone, to, text, wamid, replyTo, handledBy, agentId = null, conversationId = null, messageId = null,
@@ -113,7 +122,8 @@ async function recordSent({
   await client.query(
     `INSERT INTO whatsapp_events (id, kind, wamid, phone_number_id, display_phone, to_phone, msg_type, text,
        occurred_at, payload, reply_to, handled_by, agent_id, conversation_id, message_id)
-     VALUES ($1,'sent',$2,$3,$4,$5,$6,$7, now(), $8,$9,$10,$11,$12,$13)
+     SELECT $1,'sent',$2,$3,$4,$5,$6,$7, now(), $8::jsonb,$9,$10,$11,$12::int,$13::int
+      WHERE NOT ${eitherGone('$12', '$13')}
      ON CONFLICT DO NOTHING`,
     [id, wamid, phoneNumberId, displayPhone || null, to, msgType, text, JSON.stringify(payload || {}), replyTo, handledBy, agentId,
       conversationId, messageId || null]);
@@ -123,16 +133,18 @@ async function recordSent({
 /**
  * A trigger message's 'sent' row, written BEFORE Meta is called (outbox.js
  * claims the trigger event with it). No wamid yet; handled_at stays empty
- * until finishTriggerSend says how it went. → the row id
+ * until finishTriggerSend says how it went. → the row id, or null when the
+ * conversation or message was deleted meanwhile (nothing to send).
  */
 async function claimTriggerSend({ phoneNumberId, to, text, agentId, conversationId, messageId = null, payload }, client = db) {
   const id = newId();
-  await client.query(
+  const { rowCount } = await client.query(
     `INSERT INTO whatsapp_events (id, kind, phone_number_id, to_phone, msg_type, text, occurred_at, payload,
        handled_by, agent_id, conversation_id, message_id)
-     VALUES ($1,'sent',$2,$3,'text',$4, now(), $5,'trigger',$6,$7,$8)`,
+     SELECT $1,'sent',$2,$3,'text',$4, now(), $5::jsonb,'trigger',$6,$7::int,$8::int
+      WHERE NOT ${eitherGone('$7', '$8')}`,
     [id, phoneNumberId || null, to || null, text || null, JSON.stringify(payload || {}), agentId || null, conversationId || null, messageId || null]);
-  return id;
+  return rowCount ? id : null;
 }
 
 /** How a claimed trigger message went: its wamid (sent), or why it was not sent. */
@@ -144,12 +156,22 @@ async function finishTriggerSend(id, { wamid = null, text = null, payload = null
     [id, wamid, text, JSON.stringify(payload || {}), error ? String(error).slice(0, 2000) : null]);
 }
 
-/** Say who answered an incoming message (or why nobody could). */
-async function markHandled(eventId, { handledBy, agentId = null, conversationId = null, error = null }) {
+/**
+ * Say who answered an incoming message (or why nobody could), and link it to
+ * the conversation and to its message there (`messageId`), so deleting either
+ * finds it. Deleted meanwhile → the row stays as a bare "handled", without the
+ * words, the phone, the name and Meta's id (which spells the phone).
+ */
+async function markHandled(eventId, { handledBy, agentId = null, conversationId = null, messageId = null, error = null }) {
+  const unlessGone = (value, empty = 'NULL') => `CASE WHEN g.gone THEN ${empty} ELSE ${value} END`;
   await db.query(
-    `UPDATE whatsapp_events SET handled_at = now(), handled_by = $2, agent_id = $3, conversation_id = $4, handle_error = $5
+    `UPDATE whatsapp_events SET handled_at = now(), handled_by = $2, agent_id = $3,
+            conversation_id = ${unlessGone('$4::int')}, message_id = ${unlessGone('$6::int')}, handle_error = ${unlessGone('$5')},
+            wamid = ${unlessGone('wamid')}, from_phone = ${unlessGone('from_phone')}, contact_name = ${unlessGone('contact_name')},
+            text = ${unlessGone('text')}, payload = ${unlessGone('payload', "'{}'::jsonb")}
+       FROM (SELECT ${eitherGone('$4', '$6')} AS gone OFFSET 0) g
       WHERE id = $1`,
-    [eventId, handledBy, agentId, conversationId, error ? String(error).slice(0, 2000) : null]);
+    [eventId, handledBy, agentId, conversationId, error ? String(error).slice(0, 2000) : null, messageId]);
 }
 
 /** A voice note's words: the transcription becomes the message's text, marked in payload._voice. */

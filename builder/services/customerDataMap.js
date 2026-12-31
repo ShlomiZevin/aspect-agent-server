@@ -21,6 +21,7 @@
  *   :user     int     the person
  *   :userKey  text[]  the person as llm_usage spells them: id or external id
  *   :userExt  text[]  their external id alone
+ *   :userPhone text[] the phone of a WhatsApp user (digits, from 'wa_<phone>'), else none
  *   :msg      int[]   message ids
  *
  * `columns` = every identifying column of the table. A step whose table or
@@ -57,6 +58,28 @@ const MEMORY_ROW = `conversation_id = ANY(:conv) AND namespace = 'builder_memory
 // number from ANOTHER table (hq_worker_conversations). Never match those.
 const USAGE_OURS = `agent_name IS DISTINCT FROM 'hq'`;
 const MESSAGES_OF_CONV = 'SELECT id FROM messages WHERE conversation_id = ANY(:conv)';
+
+// ── whatsapp_events ──
+// What Meta sent us and what we sent: a second copy of the words, with the
+// phone and the name. A row is found by its conversation / message; what a
+// row could not be linked to is found by what it says:
+//   status rows   carry the phone and join their 'sent' row by wamid only
+//   incoming rows without a message id (written before the link existed), or
+//                 whose turn failed: the same phone, number and exact words
+// Two rows with the same words can't be told apart: both go.
+const trimmed = c => `regexp_replace(${c}, '^\\s+|\\s+$', '', 'g')`;
+const WA_SAME_PHONE = `c.metadata->'whatsapp'->>'phone' = whatsapp_events.from_phone AND c.metadata->'whatsapp'->>'phoneNumberId' = whatsapp_events.phone_number_id`;
+const WA_SAME_WORDS = `m.role = 'user' AND ${trimmed('m.content')} = ${trimmed('whatsapp_events.text')}`;
+const waStatusesOf = sent => `(kind = 'status' AND wamid IN (SELECT s.wamid FROM whatsapp_events s WHERE s.kind = 'sent' AND ${sent}))`;
+const WHATSAPP = {
+  conversation: `conversation_id = ANY(:conv) OR ${waStatusesOf('s.conversation_id = ANY(:conv)')}
+    OR (kind = 'message' AND conversation_id IS NULL AND EXISTS (SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.id = ANY(:conv) AND ${WA_SAME_PHONE} AND ${WA_SAME_WORDS}))`,
+  message: `message_id = ANY(:msg) OR ${waStatusesOf('s.message_id = ANY(:msg)')}
+    OR (kind = 'message' AND message_id IS NULL AND EXISTS (SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ANY(:msg) AND ${WA_SAME_WORDS}
+           AND (whatsapp_events.conversation_id = c.id OR (whatsapp_events.conversation_id IS NULL AND ${WA_SAME_PHONE}))))`,
+};
 
 const PLACES = [
   { // Every add-on run: the full prompt, the output, panels and profiler runs.
@@ -138,6 +161,17 @@ const PLACES = [
     conversation: { match: 'conversation_external_id = ANY(:convExt)' },
     user: { match: 'user_external_id = ANY(:userExt)' },
     retention: 'V1 / Aspect chats only; a Lybi conversation has none',
+  },
+  { // The WhatsApp log (#1037): before messages and conversations, which it is matched against.
+    table: 'whatsapp_events', columns: ['conversation_id', 'message_id'],
+    conversation: { match: WHATSAPP.conversation },
+    user: { match: 'from_phone = ANY(:userPhone) OR to_phone = ANY(:userPhone)' },
+    message: { match: WHATSAPP.message },
+    retention: 'a second copy of the messages: goes with the conversation',
+  },
+  { // Which agent answers this person's phone (#1092).
+    table: 'whatsapp_phone_agents', columns: ['phone'],
+    user: { match: 'phone = ANY(:userPhone)' },
   },
   { // Simulation jobs: the job and its script are test setup and stay; the
     // pointer to the deleted conversation goes (kept in JSON, no column).

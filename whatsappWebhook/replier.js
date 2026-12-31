@@ -63,9 +63,9 @@ async function send(row, text, { handledBy, agentId = null, conversationId = nul
   return out.wamid;
 }
 
-async function defaultReply(row, { agentId = null, error = null } = {}) {
-  const wamid = await send(row, DEFAULT_REPLY, { handledBy: 'default-reply', agentId });
-  await events.markHandled(row.id, { handledBy: 'default-reply', agentId, error });
+async function defaultReply(row, { agentId = null, conversationId = null, messageId = null, error = null } = {}) {
+  const wamid = await send(row, DEFAULT_REPLY, { handledBy: 'default-reply', agentId, conversationId });
+  await events.markHandled(row.id, { handledBy: 'default-reply', agentId, conversationId, messageId, error });
   return { handledBy: 'default-reply', sent: true, wamid };
 }
 
@@ -135,21 +135,24 @@ async function agentReply(row, agentId) {
     });
   } catch (err) {
     errorCenter.record(err, { area: 'whatsapp', code: 'whatsapp_agent_failed', detail: { eventId: row.id, wamid: row.wamid, agentId } });
+    // The words may already be in the conversation: the row is linked to them.
+    const link = { agentId, conversationId: err.conversationId || null, messageId: err.userMessageId || null };
     if (wamids.length) {
       // Part of the answer already went out: don't add the default reply on top.
-      await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: err.conversationId || null, error: err.message });
+      await events.markHandled(row.id, { handledBy: 'agent', ...link, error: err.message });
       return { handledBy: 'agent', sent: true, wamids, failed: true };
     }
-    return defaultReply(row, { agentId, error: `The agent's turn failed — the default reply went out: ${err.message}` });
+    return defaultReply(row, { ...link, error: `The agent's turn failed — the default reply went out: ${err.message}` });
   } finally {
     clearInterval(typing);
   }
   if (turn.skipped) return voiceReply(row, agentId, heard);
+  const link = { agentId, conversationId: turn.conversationId, messageId: turn.userMessageId };
   if (!wamids.length) {
-    await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId, error: 'The agent wrote nothing back.' });
+    await events.markHandled(row.id, { handledBy: 'agent', ...link, error: 'The agent wrote nothing back.' });
     return { handledBy: 'agent', sent: false, conversationId: turn.conversationId };
   }
-  await events.markHandled(row.id, { handledBy: 'agent', agentId, conversationId: turn.conversationId });
+  await events.markHandled(row.id, { handledBy: 'agent', ...link });
   return { handledBy: 'agent', sent: true, parts: wamids.length, wamids, conversationId: turn.conversationId, blocked: turn.blocked };
 }
 

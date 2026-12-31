@@ -19,7 +19,7 @@
  * customer data therefore asserts, inside its own statement, that the
  * conversation (and message) still exists, with FOR KEY SHARE: addonRunsStore
  * (add-ons, offline lane, Live Brain, Profiler), builderMemory.saveMemory,
- * errorCenter, protectionEvents. A writer that gets there during our
+ * errorCenter, protectionEvents, whatsappWebhook/events. A writer that gets there during our
  * transaction waits for the lock, then finds nothing and writes nothing.
  * Messages, trigger events and offline counters are held by their foreign
  * keys. Updates of deleted rows touch nothing.
@@ -63,13 +63,13 @@ const collapse = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 // ─── SQL plumbing ──────────────────────────────────────────────────
 
-const TYPES = { conv: 'int[]', convKey: 'text[]', convExt: 'text[]', user: 'int', userKey: 'text[]', userExt: 'text[]', msg: 'int[]' };
+const TYPES = { conv: 'int[]', convKey: 'text[]', convExt: 'text[]', user: 'int', userKey: 'text[]', userExt: 'text[]', userPhone: 'text[]', msg: 'int[]' };
 
 /** `:name` → $n with its type, only for the names the SQL uses. */
 function bind(sql, params) {
   const values = [];
   const at = new Map();
-  const text = sql.replace(/(^|[^:]):(conv|convKey|convExt|user|userKey|userExt|msg)\b/g, (_, before, name) => {
+  const text = sql.replace(/(^|[^:]):(conv|convKey|convExt|user|userKey|userExt|userPhone|msg)\b/g, (_, before, name) => {
     if (!(name in params)) throw new Error(`customerDeletion: ":${name}" is not bound here`);
     if (!at.has(name)) { values.push(params[name]); at.set(name, values.length); }
     return `${before}$${at.get(name)}::${TYPES[name]}`;
@@ -262,7 +262,8 @@ async function deleteUser({ userId, agentSlug, door, actor, onlyAgent = false })
     const here = await tablesHere(client);
     const ofConversations = stepsFor(here, 'conversation');
     const ofUser = stepsFor(here, 'user');
-    const params = { ...conversationParams(convs), user: id, userKey: [String(id), user.external_id].filter(Boolean), userExt: [user.external_id].filter(Boolean) };
+    const params = { ...conversationParams(convs), user: id, userKey: [String(id), user.external_id].filter(Boolean), userExt: [user.external_id].filter(Boolean),
+      userPhone: (/^wa_(\d+)$/.exec(user.external_id || '') || []).slice(1) };
     const counts = {};
     // The person's own rows first, then the conversations, then `users` last.
     await runSteps(client, ofUser.filter(s => s.table !== 'users'), params, counts);
@@ -354,6 +355,25 @@ async function cleanTitle(client, { conv, victims }) {
   }
 }
 
+/**
+ * Customer messages on a WhatsApp conversation with no row in the WhatsApp
+ * log that can be tied to them: old rows of a text that was changed since (a
+ * hidden field, #1022), or words written outside WhatsApp. Counted into the
+ * result and the evidence, never passed over in silence.
+ */
+async function notInWhatsAppLog(client, here, ids) {
+  const step = here.get('whatsapp_events') && stepsFor(here, 'message').find(s => s.table === 'whatsapp_events');
+  if (!step) return 0;
+  let n = 0;
+  const { rows } = await client.query(
+    `SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.id = ANY($1::int[]) AND m.role = 'user' AND m.content <> '' AND c.metadata ? 'whatsapp'`, [ids]);
+  for (const { id } of rows) {
+    if (!(await run(client, `SELECT EXISTS (SELECT 1 FROM whatsapp_events WHERE ${step.match}) AS found`, { msg: [id] })).rows[0].found) n++;
+  }
+  return n;
+}
+
 // ─── Messages ──────────────────────────────────────────────────────
 
 /**
@@ -390,6 +410,7 @@ async function deleteMessages({ conversationId, messageId, alsoMessageIds = [], 
     Object.assign(counts, await cleanRuns(client, here, { convId, victims, fromHereDown }));
 
     const steps = stepsFor(here, 'message');
+    counts.whatsapp_not_found = await notInWhatsAppLog(client, here, ids);
     await runSteps(client, steps, params, counts);
 
     await cleanTitle(client, { conv, victims });

@@ -85,9 +85,9 @@ function query(sql, params = []) {
     return { rows: [], rowCount: 1 };
   }
   if (s.startsWith('UPDATE whatsapp_events SET handled_at = now()')) {
-    const [id, by, agentId, convId, error] = params;
+    const [id, by, agentId, convId, error, messageId] = params;
     const e = waEvents.find(x => x.id === id);
-    if (e) Object.assign(e, { handled_at: new Date(), handled_by: by, agent_id: agentId, conversation_id: convId, handle_error: error });
+    if (e) Object.assign(e, { handled_at: new Date(), handled_by: by, agent_id: agentId, conversation_id: convId, handle_error: error, message_id: messageId });
     return { rows: [], rowCount: e ? 1 : 0 };
   }
   if (s.startsWith("SELECT max(occurred_at) AS at FROM whatsapp_events WHERE kind = 'sent' AND handled_by = 'trigger' AND wamid IS NOT NULL AND payload ? 'template' AND to_phone = $1 AND phone_number_id = $2")) {

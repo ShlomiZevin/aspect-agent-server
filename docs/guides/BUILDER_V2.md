@@ -3113,6 +3113,9 @@ chat and the customer chat (`DELETE /api/agents/:slug/conversations/:convId` and
 - **Not this service:** Aspect's own endpoints (`/api/conversation/*`, `/api/user/*`,
   `/api/admin/users/:id`) are unchanged. Alfred's chat
   delete checks that it is an Alfred chat before it touches a message (#1027).
+- **WhatsApp (#1118):** the log (`whatsapp_events`: words, transcripts, phone, name, Meta's
+  payload) and the phone's agent match go too — how each row is found: `whatsappWebhook/README.md`,
+  "Deleting". Not covered: a delivery status Meta sends after the deletion is stored with the phone.
 - **Tests:** `node scripts/test-customer-deletion.js` (in-process Postgres; with
   `TEST_PG_URL` = a local Postgres also the two-connection race).
 

@@ -19,6 +19,14 @@ const fs = require('fs');
 const GONE = 'NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = x.conversation_id)';
 // [table, what it means, where, set?] — no `set` = delete.
 const ORPHANS = [
+  // The WhatsApp log (#1118): first what is found through a linked row, then the linked rows.
+  ['whatsapp_events', 'status of a message of a gone conversation',
+    `x.kind = 'status' AND x.wamid IN (SELECT x2.wamid FROM whatsapp_events x2 WHERE x2.kind = 'sent' AND x2.conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = x2.conversation_id))`],
+  ['whatsapp_events', 'conversation and person gone (rest of the phone\'s rows)',
+    `x.conversation_id IS NULL AND COALESCE(x.from_phone, x.to_phone) IN (
+       SELECT COALESCE(x2.from_phone, x2.to_phone) FROM whatsapp_events x2 WHERE x2.conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = x2.conversation_id))
+     AND NOT EXISTS (SELECT 1 FROM users u WHERE u.external_id = 'wa_' || COALESCE(x.from_phone, x.to_phone))`],
+  ['whatsapp_events', 'conversation gone', `x.conversation_id IS NOT NULL AND ${GONE}`],
   ['addon_runs', 'conversation gone', GONE],
   ['context_data', 'conversation gone', `x.conversation_id IS NOT NULL AND ${GONE}`],
   ['context_data', 'user gone', 'NOT EXISTS (SELECT 1 FROM users u WHERE u.id = x.user_id)'],

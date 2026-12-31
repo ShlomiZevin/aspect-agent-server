@@ -114,6 +114,8 @@ Picking the templates: the management center (WhatsApp → "כשהלקוח לא 
 
 - **Re-sends.** Meta re-sends until it gets a 200. The unique index on `(kind, wamid, status)` keeps a re-sent event as one row.
 - **Who handled a message**: `handled_by`, `agent_id`, `conversation_id`, `handled_at` and `handle_error` on the message row; what we sent is a `sent` row with `reply_to` and `message_id` (the conversation message it carries, #1100).
+- **An incoming message's own row** carries `message_id` too since #1118: the conversation message it became (the runtime's `conversation` event gives its id). Older rows have none.
+- **Deleting (#1118).** `whatsapp_events` is a place in `builder/services/customerDataMap.js`: a deleted conversation or message takes its rows and their statuses, a deleted person every row of their phone and their match in `whatsapp_phone_agents`. Older rows are found by phone, number and exact words; when two rows have the same words both go, and a message whose row can't be found is counted as `whatsapp_not_found` in the result and the evidence. `events.js` writes nothing of a conversation or message that was deleted meanwhile.
 
 ## The old `/webhook`
 

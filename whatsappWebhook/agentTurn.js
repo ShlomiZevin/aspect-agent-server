@@ -113,8 +113,9 @@ async function readEvents(res, onEvent) {
 /**
  * One turn of the customer chat. Each reply (and a data protection block's
  * fixed message) goes to onReply as it arrives, in order.
- * → { replies, blocked } — throws when the turn failed (err.repliesSent says
- * how many had gone out by then).
+ * → { replies, blocked, userMessageId } — userMessageId: the person's message as
+ * the conversation keeps it (null when it was blocked). Throws when the turn
+ * failed (err.repliesSent says how many had gone out by then).
  */
 async function runTurn({ slug, conversationId, ownerUserId, text, onReply = async () => {} }) {
   const url = selfUrl(`/api/agents/${encodeURIComponent(slug)}/conversations/${conversationId}/messages`);
@@ -130,6 +131,7 @@ async function runTurn({ slug, conversationId, ownerUserId, text, onReply = asyn
   }
   const replies = [];
   let failure = null;
+  let userMessageId = null;
   let blocked = false;
   let sending = Promise.resolve();
   let sendError = null;
@@ -142,14 +144,15 @@ async function runTurn({ slug, conversationId, ownerUserId, text, onReply = asyn
     sending = sending.then(() => onReply(textOut, messageId)).catch(err => { sendError = sendError || err; });
   };
   await readEvents(res, ev => {
-    if (ev.type === 'protection.blocked') { blocked = true; hand(ev.message); }
+    if (ev.type === 'conversation') userMessageId = Number.isInteger(ev.messageId) ? ev.messageId : null;
+    else if (ev.type === 'protection.blocked') { blocked = true; hand(ev.message); }
     else if (ev.type === 'assistant.message') hand(ev.text, Number.isInteger(ev.messageId) ? ev.messageId : null);
     else if (ev.type === 'addon.error' && ev.instanceId == null) failure = (ev.error && ev.error.message) || 'the turn failed';
   });
   await sending;
-  if (sendError) throw Object.assign(sendError, { repliesSent: replies.length - 1 });
-  if (failure) throw Object.assign(new Error(`the agent's turn failed: ${failure}`), { repliesSent: replies.length });
-  return { replies, blocked };
+  if (sendError) throw Object.assign(sendError, { repliesSent: replies.length - 1, userMessageId });
+  if (failure) throw Object.assign(new Error(`the agent's turn failed: ${failure}`), { repliesSent: replies.length, userMessageId });
+  return { replies, blocked, userMessageId };
 }
 
 // ── One at a time per phone ───────────────────────────────────────────
@@ -177,8 +180,8 @@ function oneAtATime(key, fn) {
  * `text` is the words, or an async function that produces them (a voice
  * note's transcription). It runs INSIDE this phone's turn, so a voice note
  * keeps its place in the order the person wrote; null from it means no turn.
- * @returns {{ conversationId, replies, blocked, created }} or { skipped: true }
- * — a failure throws with err.conversationId and err.repliesSent.
+ * @returns {{ conversationId, userMessageId, replies, blocked, created }} or { skipped: true }
+ * — a failure throws with err.conversationId, err.userMessageId and err.repliesSent.
  */
 function answer({ agentId, phone, phoneNumberId, contactName, text, onReply = async () => {} }) {
   return oneAtATime(`wa:${phoneNumberId}:${phone}`, async () => {

@@ -16,6 +16,7 @@
  *   B. the second guard: nothing in builder/ deletes these tables by itself
  *   C. deleting a user, a conversation, messages: zero rows left, anywhere,
  *      and nobody else's row touched; rollback; refusals; evidence
+ *   C6. a WhatsApp customer (#1118): the log of what Meta sent and what we sent
  *   D. a database with none of 077 and without the Lybi-only tables (Aspect's)
  *   E. the real routes: wrong agent, an Alfred chat, a V1 conversation, 409
  *   F. a REAL turn (BuilderRunner.runOnce) whose conversation is deleted at
@@ -253,7 +254,11 @@ async function fresh({ lybi = true, cascade = false, without = [] } = {}) {
   const have = new Set(ddls.map(d => d.name));
   for (const d of ddls) for (const [to, sql] of d.fks) if (have.has(to)) await E.query(sql);
   if (!without.includes('chat_attachments')) await E.query(fs.readFileSync(path.join(SERVER, 'db/migrations/059_chat_attachments.sql'), 'utf8'));
-  if (lybi) await apply077((t, v) => E.query(t, v), { concurrently: false, log: () => {} });
+  if (!lybi) return;
+  await apply077((t, v) => E.query(t, v), { concurrently: false, log: () => {} });
+  for (const f of ['076_builder_access', '082_whatsapp_events', '083_whatsapp_numbers', '085_whatsapp_phone_agents']) {
+    await E.query(fs.readFileSync(path.join(SERVER, `db/migrations/${f}.sql`), 'utf8'));
+  }
 }
 
 const one = async (sql, v) => (await E.query(sql, v)).rows[0];
@@ -266,6 +271,15 @@ async function traces(word) {
   for (const t of await tables()) {
     const { n } = await one(`SELECT count(*)::int AS n FROM ${t} x WHERE x::text LIKE $1`, [`%${word}%`]);
     if (n) out[t] = n;
+  }
+  return out;
+}
+/** { table: hashes of the rows that contain any of `words` } — to prove someone's rows are identical. */
+async function rowsWith(words) {
+  const out = {};
+  for (const t of await tables()) {
+    const { rows } = await E.query(`SELECT md5(x::text) AS h FROM ${t} x WHERE x::text LIKE ANY($1::text[]) ORDER BY 1`, [words.map(w => `%${w}%`)]);
+    if (rows.length) out[t] = rows.map(r => r.h).join();
   }
   return out;
 }
@@ -352,6 +366,62 @@ async function world(opts) {
   return { agents, ana, ben };
 }
 
+// ─── WhatsApp customers ────────────────────────────────────────────
+
+const PNID = '1000';
+let waNo = 0;
+/** A person's WhatsApp message as the webhook stores it. → its row */
+async function waIn(phone, word, text) {
+  const events = require('../whatsappWebhook/events');
+  const [row] = await events.store(events.eventsOf({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: PNID, display_phone_number: '97230000' }, contacts: [{ wa_id: phone, profile: { name: word } }],
+    messages: [{ id: `wamid.in.${++waNo}`, from: phone, type: 'text', timestamp: '1700000000', text: { body: text } }] } }] }] }));
+  return row;
+}
+/** Meta's delivery status of a message we sent. */
+async function waStatus(phone, wamid, status = 'read') {
+  const events = require('../whatsappWebhook/events');
+  await events.store([{ kind: 'status', wamid, status, phone_number_id: PNID, to_phone: phone, payload: { id: wamid, status, recipient_id: phone } }]);
+}
+/**
+ * One WhatsApp turn through the real events.js. `old`: as the rows were
+ * written before the link to the message; 'failed': …and the turn failed, so
+ * not even the conversation is on it.
+ */
+async function waTurn(c, text, { old = false } = {}) {
+  const events = require('../whatsappWebhook/events');
+  const row = await waIn(c.phone, c.word, text);
+  const u = await put('messages', { conversation_id: c.conv.id, role: 'user', content: text.trim() });
+  const a = await put('messages', { conversation_id: c.conv.id, role: 'assistant', content: `${c.word} reply` });
+  const wamid = `wamid.out.${++waNo}`;
+  await events.recordSent({ phoneNumberId: PNID, to: c.phone, text: `${c.word} reply`, wamid, replyTo: row.id, handledBy: 'agent', agentId: 'ag', conversationId: c.conv.id, messageId: a.id, payload: { request: { to: c.phone, body: c.word } } });
+  await waStatus(c.phone, wamid, 'delivered');
+  await waStatus(c.phone, wamid, 'read');
+  await events.markHandled(row.id, { handledBy: 'agent', agentId: 'ag', conversationId: old === 'failed' ? null : c.conv.id, messageId: old ? null : u.id });
+  return { row, u, a, wamid };
+}
+async function waCustomer(agents, word, phone, slug = 'acme') {
+  const user = await put('users', { external_id: `wa_${phone}`, name: word, phone, role: 'user', source: 'whatsapp', subscription: 'demo' });
+  const conv = await waConversation(agents, user, phone, slug);
+  await put('whatsapp_phone_agents', { phone_number_id: PNID, phone, agent_id: 'ag' });
+  return { user, conv, phone, word };
+}
+const waConversation = (agents, user, phone, slug = 'acme') => put('conversations', { user_id: user.id, agent_id: agents[slug], kind: 'user', channel: 'whatsapp', status: 'active', metadata: { kind: 'live', agentSlug: slug, whatsapp: { phone, phoneNumberId: PNID } } });
+/** Ana and Ben on WhatsApp, saying the SAME words, with every kind of row. */
+async function waWorld() {
+  await fresh();
+  const agents = await seedAgents();
+  await put('builder_agents', { id: 'ag', project_id: 'p', slug: 'acme' });
+  const ana = await waCustomer(agents, 'ANAWORD', '972500000001');
+  const ben = await waCustomer(agents, 'BENWORD', '972500000002');
+  const turns = {};
+  for (const c of [ana, ben]) {
+    turns[c.word] = { linked: await waTurn(c, 'my id is SECRETID'), old: await waTurn(c, '  old words OLDWORDS\n', { old: true }), failed: await waTurn(c, 'words FAILWORDS', { old: 'failed' }) };
+    await waIn(c.phone, c.word, 'never reached a conversation LOOSEWORDS'); // default reply: no conversation
+  }
+  return { agents, ana, ben, turns };
+}
+
 const refusal = async p => { try { await p; return null; } catch (e) { return e.code || e.message; } };
 
 // ─── Tests ─────────────────────────────────────────────────────────
@@ -400,6 +470,93 @@ async function coreTests() {
     check('evidence: who, what, how much, which tasks', ev.what === 'user' && ev.door === 'manage' && ev.actor === 'noa@x.y' && ev.user_id === ana.user.id && ev.conversation_ids.length === 3 && ev.counts.messages === 6 && ev.task_ids.length === 1, ev);
     check('evidence holds nothing personal', !/ANAWORD|manual_/.test(JSON.stringify(ev)));
     check('a second delete says there is no such user', (await refusal(del.deleteUser({ userId: ana.user.id, agentSlug: 'acme', door: 'manage' }))) === 'no_user');
+  }
+
+  section('C6. A WhatsApp customer: the log goes too (#1118)');
+  {
+    const ofBen = ['BENWORD', '972500000002'];
+    const logOf = phone => E.query('SELECT * FROM whatsapp_events WHERE from_phone = $1 OR to_phone = $1 ORDER BY id', [phone]).then(r => r.rows);
+    let w = await waWorld();
+    let before = await rowsWith(ofBen);
+    check('the fixture: 13 rows in the log per person, and a phone match', (await logOf(w.ana.phone)).length === 13 && before.whatsapp_phone_agents, (await logOf(w.ana.phone)).length);
+    let r = await del.deleteUser({ userId: w.ana.user.id, agentSlug: 'acme', door: 'manage', actor: 'noa@x.y', onlyAgent: true });
+    check('the person: no name, words or phone left anywhere — also what never reached a conversation', !Object.keys(await rowsWith(['ANAWORD', w.ana.phone])).length, await rowsWith(['ANAWORD', w.ana.phone]));
+    check('…every row of the other person, who said the same words, is identical', JSON.stringify(before) === JSON.stringify(await rowsWith(ofBen)));
+    check('…and it is counted', r.counts.whatsapp_events === 13 && r.counts.whatsapp_phone_agents === 1, r.counts);
+
+    w = await waWorld();
+    before = await rowsWith(ofBen);
+    const second = { ...w.ana, conv: await waConversation(w.agents, w.ana.user, w.ana.phone, 'other') };
+    const other = await waTurn(second, 'on another agent');
+    r = await del.deleteConversation({ conversationId: w.ana.conv.id, agentSlug: 'acme', door: 'chat' });
+    let left = await logOf(w.ana.phone);
+    check('a conversation: its log goes — linked, old, failed turns and their statuses', !left.some(x => /SECRETID|OLDWORDS|FAILWORDS/.test(x.text)) && r.counts.whatsapp_events === 12, [r.counts, left.map(x => [x.kind, x.text])]);
+    check("…her conversation with another agent keeps its log, and so do words that belong to no conversation", left.length === 5 && left.filter(x => x.conversation_id === second.conv.id).length === 2 && left.filter(x => x.kind === 'status' && x.wamid === other.wamid).length === 2 && left.some(x => /LOOSEWORDS/.test(x.text)), left.map(x => [x.kind, x.text]));
+    check('…the other person is identical', JSON.stringify(before) === JSON.stringify(await rowsWith(ofBen)));
+
+    for (const [kind, words] of [['linked', 'SECRETID'], ['old', 'OLDWORDS'], ['failed', 'FAILWORDS']]) {
+      w = await waWorld();
+      before = await rowsWith(ofBen);
+      const t = w.turns.ANAWORD[kind];
+      const was = (await logOf(w.ana.phone)).filter(x => x.id !== t.row.id && x.wamid !== t.wamid).map(x => JSON.stringify(x));
+      const id = { conversationId: w.ana.conv.id, agentSlug: 'acme', door: 'chat' };
+      r = await del.deleteMessages({ ...id, messageId: t.u.id, alsoMessageIds: [t.a.id] });
+      left = await logOf(w.ana.phone);
+      check(`one message and its reply (${kind}): both log rows and the statuses go`, !left.some(x => x.text && x.text.includes(words)) && r.counts.whatsapp_events === 4 && !r.counts.whatsapp_not_found, r.counts);
+      check('…her other rows and the other person are identical', JSON.stringify(was) === JSON.stringify(left.map(x => JSON.stringify(x))) && JSON.stringify(before) === JSON.stringify(await rowsWith(ofBen)));
+    }
+
+    w = await waWorld();
+    const id = { conversationId: w.ana.conv.id, agentSlug: 'acme', door: 'chat' };
+    const yes1 = await waTurn(w.ana, 'yes', { old: true });
+    const yes2 = await waTurn(w.ana, 'yes', { old: true });
+    r = await del.deleteMessages({ ...id, messageId: yes1.u.id });
+    check('two old rows with the same words: they cannot be told apart, so both log rows go', !(await logOf(w.ana.phone)).some(x => x.text === 'yes') && r.counts.whatsapp_events === 2, r.counts);
+    check('…the other message itself stays in the conversation', !!(await one('SELECT 1 FROM messages WHERE id = $1', [yes2.u.id])));
+    const now1 = await waTurn(w.ana, 'yes');
+    const now2 = await waTurn(w.ana, 'yes');
+    await del.deleteMessages({ ...id, messageId: now1.u.id });
+    check('two linked rows with the same words: only the right one goes', JSON.stringify((await logOf(w.ana.phone)).filter(x => x.text === 'yes').map(x => x.id)) === JSON.stringify([now2.row.id]));
+    const changed = await waTurn(w.ana, 'text CHANGEDLATER', { old: true });
+    await E.query(`UPDATE messages SET content = '[hidden]' WHERE id = $1`, [changed.u.id]);
+    r = await del.deleteMessages({ ...id, messageId: changed.u.id });
+    check('an old row whose message was changed since cannot be found: said in the result and the evidence', r.counts.whatsapp_not_found === 1 && (await one('SELECT counts c FROM customer_deletions ORDER BY id DESC LIMIT 1')).c.whatsapp_not_found === 1, r.counts);
+
+    // Deleted while the turn runs: what is written after it holds nothing of theirs.
+    const events = require('../whatsappWebhook/events');
+    for (const what of ['conversation', 'message']) {
+      w = await waWorld();
+      before = await rowsWith(ofBen);
+      const row = await waIn(w.ana.phone, w.ana.word, 'mid turn MIDWORDS');
+      const late = { conversationId: w.ana.conv.id, messageId: null };
+      if (what === 'message') {
+        const m = await put('messages', { conversation_id: w.ana.conv.id, role: 'user', content: 'something else' });
+        late.messageId = m.id;
+        await del.deleteMessages({ conversationId: w.ana.conv.id, agentSlug: 'acme', door: 'chat', messageId: m.id });
+      } else await del.deleteConversation({ conversationId: w.ana.conv.id, agentSlug: 'acme', door: 'chat' });
+      const n = (await one('SELECT count(*)::int n FROM whatsapp_events')).n;
+      await events.markHandled(row.id, { handledBy: 'agent', agentId: 'ag', error: 'ANAWORD failed', ...late });
+      await events.recordSent({ phoneNumberId: PNID, to: w.ana.phone, text: 'LATEREPLY', wamid: 'wamid.late', replyTo: row.id, handledBy: 'agent', ...late });
+      const claimed = await events.claimTriggerSend({ phoneNumberId: PNID, to: w.ana.phone, text: 'LATEREPLY', agentId: 'ag', ...late });
+      const e = await one('SELECT * FROM whatsapp_events WHERE id = $1', [row.id]);
+      check(`deleted mid-turn (${what}): the incoming row stays bare, nothing new is written`, e.handled_at && !e.text && !e.from_phone && !e.contact_name && !e.wamid && !e.handle_error && !e.conversation_id && !e.message_id && JSON.stringify(e.payload) === '{}'
+        && claimed === null && (await one('SELECT count(*)::int n FROM whatsapp_events')).n === n && !(await traces('LATEREPLY')).whatsapp_events, e);
+      check('…the other person is identical', JSON.stringify(before) === JSON.stringify(await rowsWith(ofBen)));
+    }
+
+    w = await waWorld();
+    const orphans = require('./clean-deletion-orphans');
+    const quietLog = { apply: true, log: () => {} };
+    before = await snapshot();
+    await orphans.scan((t, v) => E.query(t, v), quietLog);
+    check('the clean-up of old leftovers touches nothing of living customers', JSON.stringify(before) === JSON.stringify(await snapshot()));
+    before = await rowsWith(ofBen);
+    // As deletions left it until now: the person and the conversation gone, the log kept.
+    await E.query('DELETE FROM messages WHERE conversation_id = $1', [w.ana.conv.id]);
+    await E.query('DELETE FROM conversations WHERE id = $1', [w.ana.conv.id]);
+    await E.query('DELETE FROM users WHERE id = $1', [w.ana.user.id]);
+    await orphans.scan((t, v) => E.query(t, v), quietLog);
+    check('…and clears what earlier deletions left in the log', (await logOf(w.ana.phone)).length === 0 && JSON.stringify(before) === JSON.stringify(await rowsWith(ofBen)), (await logOf(w.ana.phone)).length);
   }
 
   section('C2. Deleting a conversation');
